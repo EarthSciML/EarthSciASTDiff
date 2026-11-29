@@ -35,8 +35,9 @@ const _GC_ROOT = joinpath(@__DIR__, "..", "..", "..")
     end
 
     # The rule: every guard of the outer coefficient stays outside the
-    # product — of a sum, a difference, a negation, a quotient's numerator
-    # and a product's factor — and nothing else is guarded.
+    # product — of a sum, a difference, a negation, a quotient's numerator,
+    # a product's factor and a branch of an `ifelse` that is not itself a
+    # guard — and nothing else is guarded.
     eop, elit = EarthSciASTDiff.op, EarthSciASTDiff.lit
     c = eop(">", VarExpr("h"), VarExpr("h0"))
     gd(a) = eop("ifelse", c, a, elit(0))
@@ -51,6 +52,12 @@ const _GC_ROOT = joinpath(@__DIR__, "..", "..", "..")
             eop("/", gd(a), b),
             eop("*", b, eop("+", gd(a), gd(elit(1)))),
             eop("/", eop("+", gd(a), eop("-", gd(b))), b),
+            # an `ifelse` with no literal-zero branch whose branch holds
+            # guards: open (h < 5) at both points, and closed at h = 2
+            # (h < 1.5), where its other branch is the plain product
+            eop("ifelse", eop("<", VarExpr("h"), elit(5)), eop("+", gd(a), gd(b)), b),
+            eop("ifelse", eop("<", VarExpr("h"), elit(1.5)), eop("+", gd(a), gd(b)), b),
+            eop("*", b, eop("ifelse", eop("<", VarExpr("h"), elit(5)), eop("-", gd(a)), b)),
         )
         @test at(gm(outer, y), 0.0) == 0
         @test at(gm(outer, y), 2.0) ≈ at(outer, 2.0) * 0.5

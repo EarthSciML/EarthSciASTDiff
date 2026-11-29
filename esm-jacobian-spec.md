@@ -1353,10 +1353,14 @@ The **composition** of `outer` (rows `R`, column `V` at `φ`) with `inner`
    (substituted), `G(outer.coef, y)` with `y = inner.coef`. A **guard** is
    an `ifelse` with a literal-zero branch; an expression **holds** one when
    it is one, or is a sum, difference, negation or product one of whose
-   terms or factors holds one, or a quotient whose numerator holds one.
-   `G(e, y)` is, in the first case that applies:
-   - `e` a guard: the product taken inside each of its branches, `ifelse(c,
-     a, 0) · y` → `ifelse(c, G(a, y), G(0, y))` = `ifelse(c, G(a, y), 0)`;
+   terms or factors holds one, a quotient whose numerator holds one, or an
+   `ifelse` one of whose branches holds one. `G(e, y)` is, in the first
+   case that applies:
+   - `e` a guard, or an `ifelse` a branch of which holds a guard: the
+     product taken inside each of its branches, `ifelse(c, a, b) · y` →
+     `ifelse(c, G(a, y), G(b, y))` (`ifelse(c, a, 0) · y` → `ifelse(c, G(a,
+     y), 0)`; `ifelse(c₂, g₁ + g₂, d) · y` → `ifelse(c₂, G(g₁, y) + G(g₂,
+     y), d · y)`);
    - `e` a product one of whose factors is a guard (the first such): the
      whole product taken inside that guard's branches, `x · ifelse(c, a, 0)
      · z · y` → `ifelse(c, G(x · a · z, y), 0)`;

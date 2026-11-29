@@ -681,7 +681,11 @@ pub(crate) fn dref(
         if is_zero(&t) {
             continue;
         }
-        terms.push(mul(vec![bind(&t, b), da]));
+        // `t` is a leaf or a reference to the derived definition `D.d_p`
+        // (`dparam`), so no guard of D's body shows here and this is the
+        // plain product; `guarded_mul` keeps it the composition's product
+        // should `t` ever be written out.
+        terms.push(guarded_mul(&bind(&t, b), da));
     }
     Ok(add(terms))
 }
@@ -1557,7 +1561,8 @@ fn is_guard(e: &Expr) -> bool {
 
 /// Whether `e` holds a guard that `guarded_mul` keeps outside a product with
 /// it: `e` is a guard, a sum, difference, negation or product with such a
-/// term or factor, or a quotient with such a numerator.
+/// term or factor, a quotient with such a numerator, or an `ifelse` with
+/// such a branch.
 fn holds_guard(e: &Expr) -> bool {
     if is_guard(e) {
         return true;
@@ -1567,26 +1572,36 @@ fn holds_guard(e: &Expr) -> bool {
         "+" | "-" | "*" => n.args.iter().any(holds_guard),
         "neg" => holds_guard(&n.args[0]),
         "/" => n.args.len() == 2 && holds_guard(&n.args[0]),
+        "ifelse" => n.args.len() == 3 && (holds_guard(&n.args[1]) || holds_guard(&n.args[2])),
         _ => false,
     }
 }
 
 /// `outer · inner`, with every guard of `outer` (an `ifelse` with a
 /// literal-zero branch) kept outside the product: `ifelse(c, a, 0) · y` is
-/// `ifelse(c, a · y, 0)`. A guard that is `outer` itself or the first such
-/// factor of a product takes the whole product into its branches; otherwise
-/// the product is taken into each term of a sum or difference, into a
-/// negation, into a quotient's numerator and into the first factor of a
-/// product that holds a guard, each guarded the same way in turn. The guard
-/// of a definition (`ifelse(s > 0, …/s, …)`, `ifelse(h > h₀, a/h, 0) +
-/// ifelse(h > h₀, b/h, 0)`) then also guards its composed derivative where
-/// the inner derivative `y` is not finite (spec §4.5, the composition,
-/// step 3).
+/// `ifelse(c, a · y, 0)`. A guard that is `outer` itself, an `ifelse` a
+/// branch of which holds a guard, or the first guard factor of a product
+/// takes the whole product into its branches; otherwise the product is taken
+/// into each term of a sum or difference, into a negation, into a quotient's
+/// numerator and into the first factor of a product that holds a guard, each
+/// guarded the same way in turn. The guard of a definition (`ifelse(s > 0,
+/// …/s, …)`, `ifelse(h > h₀, a/h, 0) + ifelse(h > h₀, b/h, 0)`) then also
+/// guards its composed derivative where the inner derivative `y` is not
+/// finite (spec §4.5, the composition, step 3).
+///
+/// `inner` is cloned once per guarded term, so the coefficient grows by one
+/// copy of `inner` per guard of `outer` (never with the nesting depth: a sum
+/// of sums puts one product at each leaf). In the named steps (`steps.rs`,
+/// `second_order.rs`) `inner` is a read of the inner band's named
+/// intermediate (`index(_du_div_1, i)`), a few nodes; an emitted coefficient
+/// that repeats a larger `inner` (an operator reference's argument band) is
+/// shared again by the emitted block's CSE templates and the evaluation
+/// model's hoisted observed.
 pub(crate) fn guarded_mul(outer: &Expr, inner: Expr) -> Expr {
     let Expr::Operator(n) = outer else {
         return mul(vec![outer.clone(), inner]);
     };
-    if is_guard(outer) {
+    if is_guard(outer) || (n.op == "ifelse" && holds_guard(outer)) {
         return op(
             "ifelse",
             vec![
@@ -2132,5 +2147,72 @@ mod name_tests {
         };
         assert_eq!(parse_shape_tag(&d, "6x4,2", "D.d_f.b1@6x4,2").unwrap(), sk);
         assert!(parse_shape_tag(&d, "6x4", "D.d_f.b1@6x4").is_err());
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    /// Every guard of the outer coefficient stays outside the product — of a
+    /// sum, a difference, a negation, a quotient's numerator, a product's
+    /// factor and a branch of an `ifelse` that is not itself a guard — and
+    /// nothing else is guarded (operator_refs.jl `guarded_mul`; the Julia
+    /// gated_column_test.jl cases). Values are EarthSciAST's evaluator's.
+    #[test]
+    fn guarded_mul_keeps_every_guard_outside() {
+        let v = |n: &str| Expr::Variable(n.into());
+        let num = Expr::Number;
+        let c = op(">", vec![v("h"), v("h0")]);
+        let gd = |a: Expr| op("ifelse", vec![c.clone(), a, Expr::Integer(0)]);
+        // 1/0 = inf where the guard closes
+        let y = op("/", vec![Expr::Integer(1), v("h")]);
+        let at = |e: &Expr, h: f64| {
+            let b: HashMap<String, f64> = [("h", h), ("h0", 1.0), ("a", 2.0), ("b", 3.0)]
+                .into_iter()
+                .map(|(k, x)| (k.to_string(), x))
+                .collect();
+            earthsci_ast::evaluate(&simp(e), &b).unwrap()
+        };
+        let lt = |x: f64| op("<", vec![v("h"), num(x)]);
+        let sum_ab = || op("+", vec![gd(v("a")), gd(v("b"))]);
+        let outers = [
+            sum_ab(),
+            op("-", vec![gd(v("a")), gd(v("b"))]),
+            op("-", vec![gd(v("a"))]),
+            op("/", vec![gd(v("a")), v("b")]),
+            op(
+                "*",
+                vec![v("b"), op("+", vec![gd(v("a")), gd(Expr::Integer(1))])],
+            ),
+            op(
+                "/",
+                vec![op("+", vec![gd(v("a")), op("-", vec![gd(v("b"))])]), v("b")],
+            ),
+            // an `ifelse` with no literal-zero branch whose branch holds
+            // guards: open (h < 5) at both points, and closed at h = 2
+            // (h < 1.5), where its other branch is the plain product
+            op("ifelse", vec![lt(5.0), sum_ab(), v("b")]),
+            op("ifelse", vec![lt(1.5), sum_ab(), v("b")]),
+            op(
+                "*",
+                vec![
+                    v("b"),
+                    op("ifelse", vec![lt(5.0), op("-", vec![gd(v("a"))]), v("b")]),
+                ],
+            ),
+        ];
+        for outer in &outers {
+            let g = guarded_mul(outer, y.clone());
+            assert_eq!(at(&g, 0.0), 0.0, "{}", skey(outer));
+            let (got, want) = (at(&g, 2.0), at(outer, 2.0) * 0.5);
+            assert!((got - want).abs() <= 1e-12 * want.abs(), "{got} vs {want}");
+        }
+        // an outer coefficient without a guard is a plain product
+        let plain = op("+", vec![v("a"), v("b")]);
+        assert_eq!(
+            skey(&guarded_mul(&plain, y.clone())),
+            skey(&mul(vec![plain, y]))
+        );
     }
 }
