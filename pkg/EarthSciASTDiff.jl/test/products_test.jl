@@ -20,6 +20,7 @@ const PRODUCT_AXES = (
     ("semiring_reduce", :states), ("tgrad_photolysis", :time),
     ("tgrad_named_steps", :time), ("tgrad_surface", :time), ("pre_operator", :states),
     ("array_ifelse", :states),
+    ("array_ifelse_cells", :states),
     ("forcing_bracket", :forcing), ("forcing_bracket", :parameters),
 )
 _axistag(wrt::Symbol) = wrt == :states ? "" : ".$wrt"

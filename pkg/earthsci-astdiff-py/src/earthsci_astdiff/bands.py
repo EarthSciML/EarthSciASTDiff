@@ -447,40 +447,64 @@ def _bands_array(out, e: Expr, v: str, ctx: Ctx, shape_u, scale, co: bool) -> No
     elif o == "index":
         names = [f"_r{k + 1}" for k in range(len(shape_u))]
         _scalar_bands(out, e, v, ctx, [(1, n) for n in shape_u], names, scale, co)
-    elif o == "ifelse" and len(e.args) == 3 and not is_array_expr(e.args[0], ctx):
+    elif (
+        o == "ifelse"
+        and len(e.args) == 3
+        and is_array_expr(e, ctx)
+        and not is_array_expr(e.args[0], ctx)
+        and not _pushable(e, ctx)
+    ):
         _bands_ifelse(out, e, v, ctx, shape_u, scale, co)
     else:
         if is_array_expr(e, ctx):
-            names = [f"_r{k + 1}" for k in range(len(shape_u))]
-            idx = [n for n in names]
-            body = _push_index(e, idx, ctx)
-            agg = ExprNode(
-                op="faq",
-                args=[],
-                output_idx=list(names),
-                expr=body,
-                ranges={n: [1, shape_u[k]] for k, n in enumerate(names)},
-            )
-            _bands_array(out, agg, v, ctx, shape_u, scale, co)
+            # generic elementwise op over whole arrays: read per cell
+            _bands_array(out, _cells(e, ctx, shape_u), v, ctx, shape_u, scale, co)
         else:
             names = [f"_r{k + 1}" for k in range(len(shape_u))]
             _scalar_bands(out, e, v, ctx, [(1, n) for n in shape_u], names, scale, co)
 
 
+def _cells(e: Expr, ctx: Ctx, shape_u) -> ExprNode:
+    """The elementwise array expression ``e`` read per cell (bands.jl
+    ``_cells``): the ``faq`` over the row variable's cells (``_r1…``) of
+    ``e`` with the index pushed inward."""
+    names = [f"_r{k + 1}" for k in range(len(shape_u))]
+    return ExprNode(
+        op="faq",
+        args=[],
+        output_idx=list(names),
+        expr=_push_index(e, list(names), ctx),
+        ranges={n: [1, shape_u[k]] for k, n in enumerate(names)},
+    )
+
+
 def _bands_ifelse(out, e: ExprNode, v: str, ctx: Ctx, shape_u, scale, co: bool) -> None:
-    """An array-level ``ifelse(c, a, b)`` with a scalar condition (bands.jl
-    ``_bands_ifelse!``, spec §3.5): it selects a whole array, so each branch
-    bands as itself at array level (a ``makearray`` or ``faq`` branch
-    included) and each of its bands is gated by the condition as the scalar
-    rule ``ifelse(c, d[a], d[b])`` gates it: ``ifelse(c, coef, 0)`` for
-    ``a``'s, ``ifelse(c, 0, coef)`` for ``b``'s. The condition carries no
-    derivative; its reads are structural, the sites of ``ifelse(c, 0, 0)``
-    broadcast over the rows (a band in the structure-only mode, a zero
-    dropped in the full one)."""
+    """An array-level ``ifelse(c, a, b)`` with a scalar condition that
+    cannot be read per cell (bands.jl ``_bands_ifelse!``, spec §3.5: a
+    branch holds a ``makearray`` or ``faq``). It selects a whole array, so
+    each branch bands as itself: at array level, or per cell (``_cells``)
+    where the array-level calculus refuses an elementwise branch (``u * w``,
+    ``u / w``), or broadcast where the branch is a scalar. Each of its bands
+    is gated by the condition as the scalar rule ``ifelse(c, d[a], d[b])``
+    gates it: ``ifelse(c, coef, 0)`` for ``a``'s, ``ifelse(c, 0, coef)``
+    for ``b``'s. The condition carries no derivative; its reads are
+    structural, the sites of ``ifelse(c, 0, 0)`` broadcast over the rows (a
+    band in the structure-only mode, a zero dropped in the full one)."""
     c = e.args[0]
+    rows = [(1, n) for n in shape_u]
+    names = [f"_r{k + 1}" for k in range(len(shape_u))]
     for k, x in ((1, e.args[1]), (2, e.args[2])):
         sub: list[Band] = []
-        _bands_array(sub, x, v, ctx, shape_u, scale, co)
+        if not is_array_expr(x, ctx):
+            _scalar_bands(sub, x, v, ctx, rows, names, scale, co)
+        elif _pushable(x, ctx):
+            try:
+                _bands_array(sub, x, v, ctx, shape_u, scale, co)
+            except BandError:
+                sub = []
+                _bands_array(sub, _cells(x, ctx, shape_u), v, ctx, shape_u, scale, co)
+        else:
+            _bands_array(sub, x, v, ctx, shape_u, scale, co)
         for b in sub:
             if co:
                 g = op("ifelse", c, b.coef, 0) if k == 1 else op("ifelse", c, 0, b.coef)
@@ -490,10 +514,7 @@ def _bands_ifelse(out, e: ExprNode, v: str, ctx: Ctx, shape_u, scale, co: bool) 
                 b = replace(b, coef=coef)
             out.append(b)
     if occurs_var(c, v):
-        names = [f"_r{k + 1}" for k in range(len(shape_u))]
-        _scalar_bands(
-            out, op("ifelse", c, 0, 0), v, ctx, [(1, n) for n in shape_u], names, scale, co
-        )
+        _scalar_bands(out, op("ifelse", c, 0, 0), v, ctx, rows, names, scale, co)
 
 
 def _bands_faq(out, e: ExprNode, v: str, ctx: Ctx, shape_u, scale, co: bool) -> None:
@@ -688,17 +709,44 @@ def _push_index(e: Expr, idx: list, ctx: Ctx, at=lambda _n: None) -> Expr:
     """Index-pushdown for bare elementwise array expressions: A ↦ index(A,
     idx…), or A ↦ index(A, at(A)…) where ``at`` gives the indices of an
     operand aligned by index-set name (``align_whole``; ``None`` reads it at
-    ``idx``)."""
+    ``idx``). A scalar read (``_scalar_read``) under an elementwise op is
+    read as written, the same in every cell; any other ``faq``,
+    ``makearray`` or ``index`` cannot take the index."""
     if isinstance(e, str):
         if not is_array(ctx, e):
             return e
         ix = at(e)
         return op("index", e, *(idx if ix is None else ix))
     if isinstance(e, ExprNode):
+        if _scalar_read(e, ctx):
+            return e
         if e.op in ("faq", "makearray", "index"):
             raise BandError(f"cannot push an index into `{e.op}` nested under an elementwise op")
         return map_children(e, lambda x: _push_index(x, idx, ctx, at))
     return e
+
+
+def _pushable(e: Expr, ctx: Ctx) -> bool:
+    """Whether ``_push_index`` can push an index into ``e`` (whether ``e``
+    can be read per cell; bands.jl ``_pushable``)."""
+    if not isinstance(e, ExprNode) or _scalar_read(e, ctx):
+        return True
+    return e.op not in ("faq", "makearray", "index") and all(_pushable(x, ctx) for x in e.args)
+
+
+def _scalar_read(e: Expr, ctx: Ctx) -> bool:
+    """``index(A, i…)`` reading array variable ``A`` at all of its
+    dimensions, at indices that are not arrays: a scalar (bands.jl
+    ``_scalar_read``)."""
+    return (
+        isinstance(e, ExprNode)
+        and e.op == "index"
+        and len(e.args) > 0
+        and isinstance(e.args[0], str)
+        and is_array(ctx, e.args[0])
+        and len(e.args) - 1 == len(ctx.shapes[e.args[0]])
+        and not any(is_array_expr(x, ctx) for x in e.args[1:])
+    )
 
 
 def align_whole(rhs: Expr, u: str, ctx: Ctx) -> Expr:

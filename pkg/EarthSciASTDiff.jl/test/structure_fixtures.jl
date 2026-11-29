@@ -10,4 +10,5 @@ const STRUCTURE_FIXTURES = (
     "contracting_observed", "tgrad_photolysis", "forcing_bracket",
     "filtered_scan", "semiring_reduce", "faq_operand_list", "pre_operator",
     "coupled_chem_advection", "onehot_clipped", "array_ifelse",
+    "array_ifelse_cells",
 )

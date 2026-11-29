@@ -24,6 +24,7 @@ const STATE_NAMES = (
     "minmod_adv", "contracting_observed", "tgrad_photolysis", "forcing_bracket",
     "filtered_scan", "semiring_reduce", "faq_operand_list",
     "pre_operator", "recurrence_sweep", "pbl_rank1", "array_ifelse",
+    "array_ifelse_cells",
 )
 # The native compiler declines a derived model whose coefficients carry a sum,
 # a filter or a non-`+` reduction (`compiler_refused_rule`); the interpreter

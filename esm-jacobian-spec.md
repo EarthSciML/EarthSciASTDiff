@@ -319,20 +319,31 @@ align by position, which needs equal rank. A `faq`, `makearray`, `index` or
 operator reference indexes its operands itself and is read as written.
 
 **An array-level `ifelse` with a scalar condition selects a whole array.**
-`ifelse(c, a, b)` whose branches are array-valued and whose condition `c` is
-not (`D(T) = ifelse(mask == 1, <a makearray/faq column operator>, 0)`) is not
-an elementwise op: each branch is differentiated at array level as itself
-(a `makearray` or `faq` branch included, which no per-cell index can be
-pushed into), and each band of `a` takes the coefficient `ifelse(c, coef,
-0)`, each band of `b` the coefficient `ifelse(c, 0, coef)` — the scalar
-rule `ifelse(c, d[a], d[b])` (§3.2) band by band. The pattern is the union
-of both branches' bands (§2); a branch that reads nothing (a literal)
-contributes none. The condition carries no derivative: its reads are
-structural, the sites of `ifelse(c, 0, 0)` broadcast over the state's
-cells, so a structure-only entry (§2.1) holds them and a full entry's zero
-coefficient MAY drop them. An array-valued condition makes the `ifelse`
-elementwise, read per cell like any elementwise op, and a branch holding a
-`makearray` or `faq` under it is refused. Fixture: `array_ifelse.esm`.
+An `ifelse` in an array-level position is read in one of three ways. A
+scalar-valued one (`D(c) = -k·c + ifelse(t > t0, e·r, 0)`, every operand
+scalar) is a scalar broadcast over the state's cells, like any scalar term.
+An array-valued one whose operands all take a per-cell index (array
+variables, scalars, and scalar reads `index(A, i…)` of an array at every one
+of its dimensions, which are read as written in every cell) is elementwise:
+read per cell like any elementwise op (`ifelse(m == 1, u·w, 0)` reads
+`ifelse(m == 1, u[i]·w[i], 0)`), so its coefficients are the scalar rule's
+(§3.2) at each cell. An array-valued `ifelse(c, a, b)` whose condition `c`
+is a scalar and one of whose branches holds a `makearray` or `faq`, into
+which no per-cell index can be pushed (`D(T) = ifelse(mask == 1, <a
+makearray/faq column operator>, 0)`), is differentiated branch by branch:
+each branch as itself — at array level, or per cell where it is elementwise
+and the array-level calculus refuses it (`u·w`, `u/w`, `T[1]·s` with
+respect to `T`), or as a broadcast where it is a scalar — and each band of
+`a` takes the coefficient `ifelse(c, coef, 0)`, each band of `b` the
+coefficient `ifelse(c, 0, coef)`: the scalar rule `ifelse(c, d[a], d[b])`
+band by band. The pattern is the union of both branches' bands (§2); a
+branch that reads nothing (a literal) contributes none. The condition
+carries no derivative: its reads are structural, the sites of `ifelse(c, 0,
+0)` broadcast over the state's cells, so a structure-only entry (§2.1) holds
+them and a full entry's zero coefficient MAY drop them. An array-valued
+condition makes the `ifelse` elementwise, read per cell, and a branch
+holding a `makearray` or `faq` under it is refused. Fixtures:
+`array_ifelse.esm`, `array_ifelse_cells.esm`.
 
 Contracted (reduced) `faq` indices with `reduce: "+"` (explicit or
 the default) differentiate per site of the faq body: a site whose

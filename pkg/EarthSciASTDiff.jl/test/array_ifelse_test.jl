@@ -46,3 +46,44 @@ end
         sysview(EarthSciAST.load_string(EarthSciASTDiff.JSON3.write(d)), "Col")
     )
 end
+
+# array_ifelse_cells (spec §3.5): an `ifelse` at array level read per cell,
+# broadcast, or branch by branch, its values those of the source.
+const _AIC_PATH = joinpath(@__DIR__, "..", "..", "..", "tests", "valid", "array_ifelse_cells.esm")
+
+@testset "array-level ifelse: per cell, broadcast, or branch by branch" begin
+    file = EarthSciAST.load_path(_AIC_PATH)
+    entries = jacobian_bands(sysview(file, "Col"))
+    key(en) = (en.u, en.v)
+    @test Set(key.(entries)) == Set(
+        [
+            ("c", "c"), ("c", "x"), ("x", "x"), ("u", "u"), ("u", "w"), ("w", "u"),
+            ("w", "w"), ("s", "s"), ("s", "temp"), ("temp", "temp"), ("temp", "x"),
+        ]
+    )
+    # a scalar-valued ifelse broadcasts: the scalar state `x` is read as
+    # itself in every row of `c` (no identity column `[_r1]`)
+    cx = only(en for en in entries if key(en) == ("c", "x"))
+    @test isempty(EarthSciASTDiff.serialize_band(cx)["col_idx"])
+    # `u`'s ifelse is read per cell: one band per column, the scalar rule's
+    # coefficient at the cell
+    @test count(en -> en.u == "u", entries) == 2
+    # the scalar read `temp[1]` of the else-branch of `s`'s ifelse is read
+    # as written: column `temp[1]` in every row
+    st = only(en for en in entries if key(en) == ("s", "temp"))
+    @test EarthSciASTDiff.serialize_band(st)["col_idx"] == [1]
+    # each condition true and false
+    for (m, thr, t0) in ((1.0, 0.0, -1.0), (0.0, 2.0, 1.0), (1.0, 2.0, 1.0), (0.0, 0.0, -1.0))
+        d = EarthSciASTDiff.JSON3.read(read(_AIC_PATH, String), Dict{String, Any})
+        vars = d["models"]["Col"]["variables"]
+        vars["m"]["default"] = m; vars["thr"]["default"] = thr; vars["t0"]["default"] = t0
+        f = EarthSciAST.load_string(EarthSciASTDiff.JSON3.write(d))
+        f!, u0, p, _, _ = tw_build(f)
+        for _ in 1:2
+            u = 0.3 .+ rand(length(u0))
+            res = doc_jacobian(f; u = u, p = p)
+            @test all(isfinite, nonzeros(res.J))
+            @test maximum(abs.(Matrix(res.J) .- Matrix(ad_jacobian(f!, u, p, 0.0)))) ≤ 1.0e-13
+        end
+    end
+end

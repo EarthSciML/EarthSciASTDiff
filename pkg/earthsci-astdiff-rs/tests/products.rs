@@ -23,7 +23,7 @@ use common::{load, root};
 const SS: (Wrt, Wrt) = (Wrt::States, Wrt::States);
 
 /// Every axis with a value golden (spec §9.6).
-const PRODUCT_AXES: [(&str, Wrt); 20] = [
+const PRODUCT_AXES: [(&str, Wrt); 21] = [
     ("bd_chem", Wrt::States),
     ("adv_interior", Wrt::States),
     ("contracted_ops", Wrt::States),
@@ -36,6 +36,7 @@ const PRODUCT_AXES: [(&str, Wrt); 20] = [
     ("semiring_reduce", Wrt::States),
     ("pre_operator", Wrt::States),
     ("array_ifelse", Wrt::States),
+    ("array_ifelse_cells", Wrt::States),
     ("tgrad_photolysis", Wrt::Time),
     ("tgrad_named_steps", Wrt::Time),
     ("tgrad_surface", Wrt::Time),

@@ -26,6 +26,7 @@ NAMES = (
     "recurrence_sweep",
     "pbl_rank1",
     "array_ifelse",
+    "array_ifelse_cells",
 )
 
 

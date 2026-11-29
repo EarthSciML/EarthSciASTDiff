@@ -1,0 +1,77 @@
+{
+  "esm": "1.1.0",
+  "metadata": {"name": "ArrayIfelseCells", "description": "Where an ifelse at array level is read per cell, broadcast, or branch by branch (spec §3.5). A scalar-valued ifelse in an array equation is a broadcast (c, its branches scalar, one reading the scalar state x). An array-valued ifelse with a scalar condition whose branches take a pushed index is read per cell, as any elementwise op (u: ifelse(m == 1, u*w, 0)). One with a makearray branch bands branch by branch, each branch gated by the condition: an elementwise branch the array-level calculus refuses is read per cell (w: u / w), a scalar read of a state under it is read as written (s: temp[1] * s, its condition temp[1] > thr structural), and a scalar branch is broadcast (temp: k * x)."},
+  "index_sets": {"z": {"kind": "interval", "size": 4}},
+  "models": {
+    "Col": {
+      "variables": {
+        "c": {"type": "unknown", "shape": ["z"], "default": 0.3},
+        "x": {"type": "unknown", "default": 0.9},
+        "u": {"type": "unknown", "shape": ["z"], "default": 0.4},
+        "w": {"type": "unknown", "shape": ["z"], "default": 0.6},
+        "s": {"type": "unknown", "shape": ["z"], "default": 0.5},
+        "temp": {"type": "unknown", "shape": ["z"], "default": 0.2},
+        "emis": {"type": "parameter", "default": 1.5},
+        "rate": {"type": "parameter", "default": 0.25},
+        "t0": {"type": "parameter", "default": -1.0},
+        "k": {"type": "parameter", "default": 2.0},
+        "m": {"type": "parameter", "default": 1.0},
+        "a": {"type": "parameter", "default": 0.7},
+        "thr": {"type": "parameter", "default": 0.0}
+      },
+      "equations": [
+        {"lhs": {"op": "D", "args": ["c"], "wrt": "t"},
+         "rhs": {"op": "+", "args": [
+           {"op": "*", "args": [-1, "k", "c"]},
+           {"op": "ifelse", "args": [{"op": ">", "args": ["t", "t0"]}, {"op": "*", "args": ["emis", "rate"]}, 0]},
+           {"op": "ifelse", "args": [{"op": ">", "args": ["t", "t0"]}, "x", 0]}]}},
+        {"lhs": {"op": "D", "args": ["x"], "wrt": "t"},
+         "rhs": {"op": "*", "args": [-1, "k", "x"]}},
+        {"lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+         "rhs": {"op": "ifelse", "args": [
+           {"op": "==", "args": ["m", 1]}, {"op": "*", "args": ["u", "w"]}, 0]}},
+        {"lhs": {"op": "D", "args": ["w"], "wrt": "t"},
+         "rhs": {"op": "ifelse", "args": [
+           {"op": "==", "args": ["m", 1]},
+           {"op": "makearray", "args": [],
+            "regions": [[[2, 3]], [[1, 1]], [[4, 4]]],
+            "values": [
+              {"op": "faq", "output_idx": ["i"], "args": ["w"],
+               "ranges": {"i": [2, 3]},
+               "expr": {"op": "*", "args": ["k", {"op": "+", "args": [
+                 {"op": "index", "args": ["w", {"op": "+", "args": ["i", 1]}]},
+                 {"op": "index", "args": ["w", {"op": "-", "args": ["i", 1]}]},
+                 {"op": "*", "args": [-2, {"op": "index", "args": ["w", "i"]}]}]}]}},
+              0.0, 0.0]},
+           {"op": "/", "args": ["u", "w"]}]}},
+        {"lhs": {"op": "D", "args": ["s"], "wrt": "t"},
+         "rhs": {"op": "ifelse", "args": [
+           {"op": ">", "args": [{"op": "index", "args": ["temp", 1]}, "thr"]},
+           {"op": "makearray", "args": [],
+            "regions": [[[2, 4]], [[1, 1]]],
+            "values": [
+              {"op": "faq", "output_idx": ["i"], "args": ["s"],
+               "ranges": {"i": [2, 4]},
+               "expr": {"op": "*", "args": ["a", {"op": "-", "args": [
+                 {"op": "index", "args": ["s", {"op": "-", "args": ["i", 1]}]},
+                 {"op": "index", "args": ["s", "i"]}]}]}},
+              0.0]},
+           {"op": "*", "args": [{"op": "index", "args": ["temp", 1]}, "s"]}]}},
+        {"lhs": {"op": "D", "args": ["temp"], "wrt": "t"},
+         "rhs": {"op": "ifelse", "args": [
+           {"op": "==", "args": ["m", 1]},
+           {"op": "makearray", "args": [],
+            "regions": [[[2, 3]], [[1, 1]], [[4, 4]]],
+            "values": [
+              {"op": "faq", "output_idx": ["i"], "args": ["temp"],
+               "ranges": {"i": [2, 3]},
+               "expr": {"op": "*", "args": ["k", {"op": "+", "args": [
+                 {"op": "index", "args": ["temp", {"op": "+", "args": ["i", 1]}]},
+                 {"op": "index", "args": ["temp", {"op": "-", "args": ["i", 1]}]},
+                 {"op": "*", "args": [-2, {"op": "index", "args": ["temp", "i"]}]}]}]}},
+              0.0, 0.0]},
+           {"op": "*", "args": ["k", "x"]}]}}
+      ]
+    }
+  }
+}

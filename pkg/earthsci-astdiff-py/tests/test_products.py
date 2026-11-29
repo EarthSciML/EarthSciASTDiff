@@ -48,6 +48,7 @@ PRODUCT_AXES = (
     ("semiring_reduce", "states"),
     ("pre_operator", "states"),
     ("array_ifelse", "states"),
+    ("array_ifelse_cells", "states"),
     ("tgrad_photolysis", "time"),
     ("tgrad_named_steps", "time"),
     ("tgrad_surface", "time"),
