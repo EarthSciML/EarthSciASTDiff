@@ -360,3 +360,23 @@ end
     @test cols == colsx
     @test g ≈ gx rtol = 1.0e-12
 end
+
+@testset "operator references: a scalar body's value parameters stay in its own pass" begin
+    E = EarthSciASTDiff
+    ip() = get(task_local_storage(), :esad_index_params, nothing)
+    E._with_index_params(Set(["k"])) do
+        @test ip() == Set(["k"])
+        E._no_defmode() do
+            @test ip() === nothing
+        end
+        @test ip() == Set(["k"])
+    end
+    @test ip() === nothing
+    # read outside that pass, `w[j + k]` reads a value: one-hot over w
+    ctx = E.Ctx(Dict("x" => 4), Dict("w" => [4]), Set{String}())
+    cidx = E.ASTExpr[E.op("+", E.VarExpr("j"), E.VarExpr("k"))]
+    hot(f) = f(() -> E._one_hot(cidx, E.lit(1), Tuple{String, Int, Int}[], Union{String, Int}["j"], "w", ctx))
+    inside = hot(g -> E._with_index_params(g, Set(["k"])))
+    nested = hot(g -> E._with_index_params(() -> E._no_defmode(g), Set(["k"])))
+    @test isempty(inside[3]) && length(nested[3]) == 1
+end

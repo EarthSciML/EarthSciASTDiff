@@ -53,3 +53,16 @@ end
         file; source_layout = (u0 = u0, p = p, var_map = bad_names)
     )
 end
+
+@testset "the built f! takes p by the view's names, the qualified ones, or some" begin
+    file = fixture("bd_chem.esm")
+    f!, u0, p, _, _ = tw_build(file)
+    du(pp) = (d = similar(u0); f!(d, u0, pp, 0.0); d)
+    want = du(p)
+    m = first(keys(file.models))
+    q = NamedTuple{Tuple(Symbol(m * "." * String(k)) for k in keys(p))}(Tuple(values(p)))
+    @test du(q) == want
+    k = first(keys(p))
+    @test du(NamedTuple{(k,)}((p[k],))) == want
+    @test du(merge(p, NamedTuple{(k,)}((2 * p[k],)))) != want
+end

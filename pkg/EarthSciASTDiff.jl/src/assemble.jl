@@ -303,7 +303,8 @@ _build_eval(src, model_name; kw...) = _tree_walk_build(src; kw...)
 # model's names are the caller's own: the keys of `param_arrays`,
 # `parameter_overrides`, `initial_conditions` and `const_arrays` that name
 # its variables are qualified on the way in, and `var_map` and `p` are given
-# back unqualified, with the returned `f!` taking `p` by those names. A
+# back unqualified, with the returned `f!` taking `p` by those names (or by
+# the qualified ones, or only some of them: the rest at their defaults). A
 # flattened system is built as it is, its names already scoped.
 const _NAMED_BUILD_KWARGS = (:param_arrays, :parameter_overrides, :initial_conditions, :const_arrays)
 _model_variable_names(input::EarthSciAST.EsmFile, m) = Set{String}(keys(input.models[m].variables))
@@ -320,10 +321,12 @@ function _tree_walk_build(input; model_name = nothing, kw...)
     if model_name !== nothing
         declared = _model_variable_names(input, String(model_name))
         q(k) = String(k) in declared ? String(model_name) * "." * String(k) : k
-        kw = (; (
-            k => (k in _NAMED_BUILD_KWARGS && v isa AbstractDict ? Dict(q(a) => x for (a, x) in v) : v)
-            for (k, v) in pairs(kw)
-        )...)
+        kw = (;
+            (
+                k => (k in _NAMED_BUILD_KWARGS && v isa AbstractDict ? Dict(q(a) => x for (a, x) in v) : v)
+                    for (k, v) in pairs(kw)
+            )...,
+        )
     end
     b = EarthSciAST.Internal.build(input; kw...)
     model_name === nothing && return (b.f!, b.u0, b.p, b.tspan, b.var_map)
@@ -336,9 +339,13 @@ function _tree_walk_build(input; model_name = nothing, kw...)
     p = NamedTuple{ks}(Tuple(values(b.p)))
     qk = keys(b.p)
     f0 = b.f!
-    # a parameter NamedTuple by the view's names is read by name (any order,
-    # any element type, e.g. dual numbers) and handed on by the qualified ones
-    f!(du, u, pp, t) = f0(du, u, pp isa NamedTuple ? NamedTuple{qk}(map(k -> getfield(pp, k), ks)) : pp, t)
+    p0 = b.p
+    # a parameter NamedTuple is read by name (any order, any element type,
+    # e.g. dual numbers) and handed on by the qualified names: each parameter
+    # by the view's name, else by its qualified one (as EarthSciAST's own
+    # `f!` takes it), else at the built default (a NamedTuple of some only)
+    pick(pp, k, q) = haskey(pp, k) ? pp[k] : haskey(pp, q) ? pp[q] : p0[q]
+    f!(du, u, pp, t) = f0(du, u, pp isa NamedTuple ? NamedTuple{qk}(map((k, q) -> pick(pp, k, q), ks, qk)) : pp, t)
     return (f!, b.u0, p, b.tspan, vm)
 end
 

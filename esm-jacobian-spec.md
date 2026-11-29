@@ -1349,7 +1349,16 @@ The **composition** of `outer` (rows `R`, column `V` at `φ`) with `inner`
    any other `φ_m` adds `φ_m == lo` (when `lo == hi`) or `lo <= φ_m`,
    `φ_m <= hi` to the composite's `where`;
 3. the column index is inner's, substituted; the coefficient is the
-   simplified `outer.coef · inner.coef` (substituted); `where` is outer's,
+   simplified guarded product of `outer.coef` and `inner.coef`
+   (substituted): when `outer.coef` is a guard — an `ifelse` with a
+   literal-zero branch — or a product one of whose factors is (the first
+   such), the product is taken inside each of its branches, `ifelse(c, a,
+   0) · y` → `ifelse(c, a · y, 0)` and `x · ifelse(c, a, 0) · z · y` →
+   `ifelse(c, x · a · z · y, 0)`, each branch's product guarded the same
+   way in turn; otherwise it is `outer.coef · inner.coef`. A definition's
+   guard (`ifelse(s > 0, …/s, …)`) then also guards its composed
+   derivative where `inner.coef` is not finite, as differentiating the
+   inlined right-hand side would (the `ifelse` rule of §3); `where` is outer's,
    then the conjuncts of step 2, then inner's (substituted). A `faq` inside
    inner that binds a name the substitution reads MUST be refused (capture);
 4. the `where` is then decided where the box decides it, to a fixpoint:

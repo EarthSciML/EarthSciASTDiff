@@ -552,7 +552,11 @@ impl RefLayer {
             )));
         }
         let site = Site::of(&Expr::Variable(p.to_string()));
-        let body = with_defparams(Some(ps), || dscalar_in(&d.body, &site, &SiteScan::plain()))?;
+        let body = with_defparams(Some(ps), || {
+            crate::reductions::with_index_params(None, || {
+                dscalar_in(&d.body, &site, &SiteScan::plain())
+            })
+        })?;
         let body = simp(&body);
         let t = if leafy(&body) {
             body
@@ -861,14 +865,13 @@ impl RefLayer {
             body_extents(n, &ctx)?.0
         };
         let ps: HashSet<String> = d.params.iter().cloned().collect();
+        // a scalar body's sites: its value parameters index like names; an
+        // array body's (or one reached from another definition's sites)
+        // reads none, so what is memoized never depends on where it was
+        // reached from (operator_refs.jl `_with_index_params`)
+        let ip = (d.rank == 0).then(|| d.value.clone());
         let raw = with_defparams(Some(ps), || {
-            if d.rank > 0 {
-                return ref_bands(&body, p, &ctx, &ext, co);
-            }
-            // a scalar body's sites: its value parameters index like names
-            crate::reductions::with_index_params(Some(d.value.clone()), || {
-                ref_bands(&body, p, &ctx, &ext, co)
-            })
+            crate::reductions::with_index_params(ip, || ref_bands(&body, p, &ctx, &ext, co))
         })?;
         let bs: Vec<Band> = merge_bands(raw).iter().map(normalize_band).collect();
         let mut out = Vec::new();
@@ -1437,7 +1440,11 @@ pub(crate) fn ref_value_bands(
         } else {
             vec![]
         };
-        let inner = with_defparams(None, || ref_bands(arg, v, ctx, &shape_p, co))?;
+        // outside the body neither D's parameters nor its value parameters
+        // are in scope (operator_refs.jl `_no_defmode`)
+        let inner = with_defparams(None, || {
+            crate::reductions::with_index_params(None, || ref_bands(arg, v, ctx, &shape_p, co))
+        })?;
         if inner.is_empty() {
             continue;
         }
@@ -1552,7 +1559,8 @@ fn is_guard(e: &Expr) -> bool {
 /// branch, `outer` itself or the first such factor of a product) kept
 /// outside the product: `ifelse(c, a, 0) · y` is `ifelse(c, a · y, 0)`. The
 /// guard of a definition (`ifelse(s > 0, …/s, …)`) then also guards its
-/// composed derivative where the inner derivative `y` is NaN (spec §3.6).
+/// composed derivative where the inner derivative `y` is NaN (spec §4.5,
+/// the composition, step 3).
 pub(crate) fn guarded_mul(outer: &Expr, inner: Expr) -> Expr {
     if let Expr::Operator(n) = outer {
         if is_guard(outer) {
@@ -1626,12 +1634,21 @@ pub(crate) fn compose(outer: &[Band], inner: &[Band], co: bool) -> R<Vec<Band>> 
             let mut dead = false;
             let jnames = crate::bands::join_names(b);
             let mut tie = Vec::new();
+            // the bare names joined row names have landed on: a second joined
+            // row name read at the same bare name (`w[i, i]`) is tied to it,
+            // so every name the join binds stays distinct
+            let mut landed: HashSet<String> = HashSet::new();
             for (d, r) in b.ridx.iter().enumerate() {
                 let (lo, hi) = b.rows[d];
                 if let RIdx::Name(n) = r {
-                    if jnames.contains(n) && !matches!(o.cidx[d], Expr::Variable(_)) {
-                        // a joined row name read at a non-bare index stays a
-                        // name of the composite (the join reads it):
+                    let bare = match &o.cidx[d] {
+                        Expr::Variable(x) => Some(x.clone()),
+                        _ => None,
+                    };
+                    if jnames.contains(n) && bare.as_ref().is_none_or(|x| landed.contains(x)) {
+                        // a joined row name read at a non-bare index (or at a
+                        // bare name another joined row name already reads)
+                        // stays a name of the composite (the join reads it):
                         // contracted over its row range, tied to the index by
                         // an equality (§3.5)
                         let f = if taken.contains(n) {
@@ -1645,6 +1662,9 @@ pub(crate) fn compose(outer: &[Band], inner: &[Band], co: bool) -> R<Vec<Band>> 
                         tie.push(op("==", vec![Expr::Variable(f), o.cidx[d].clone()]));
                     } else {
                         sigma.insert(n.clone(), o.cidx[d].clone());
+                        if let (true, Some(x)) = (jnames.contains(n), bare) {
+                            landed.insert(x);
+                        }
                     }
                 }
                 for (cmp, bound) in [(">=", lo), ("<=", hi)] {
@@ -1684,6 +1704,16 @@ pub(crate) fn compose(outer: &[Band], inner: &[Band], co: bool) -> R<Vec<Band>> 
                             )))
                         }
                     }
+                }
+                let names: Vec<String> = bj
+                    .names()
+                    .into_iter()
+                    .map(|n| jm.get(&n).cloned().unwrap_or(n))
+                    .collect();
+                if names.iter().collect::<HashSet<_>>().len() != names.len() {
+                    return Err(BandError(
+                        "a joined band composed with two of its join's names on one name".into(),
+                    ));
                 }
                 jn = BandJoin::merged(o.join.as_ref(), Some(&bj.renamed(&jm)))?;
             }
@@ -1982,6 +2012,43 @@ pub(crate) fn operators_blocks(doc: &mut Value, l: &Option<Rc<RefLayer>>) -> R<(
 #[cfg(test)]
 mod name_tests {
     use super::*;
+
+    /// An inner band joined over its rows (a, b), read by an outer band at
+    /// `w[i, i]`: the second joined row name is tied to `i`, so the join
+    /// binds two distinct names.
+    #[test]
+    fn compose_ties_a_repeated_joined_name() {
+        let v = |n: &str| Expr::Variable(n.into());
+        let rng = serde_json::json!({"from": "x"});
+        let inner = Band {
+            rows: vec![(1, 3), (1, 3)],
+            ridx: vec![RIdx::Name("a".into()), RIdx::Name("b".into())],
+            cidx: vec![v("a")],
+            coef: Expr::Integer(2),
+            contracted: vec![],
+            guard: None,
+            join: Some(crate::bands::BandJoin {
+                clauses: vec![serde_json::json!({"op": "==", "args": ["a", "b"]})],
+                ranges: vec![("a".into(), rng.clone()), ("b".into(), rng)],
+            }),
+        };
+        let outer = Band {
+            rows: vec![(1, 3)],
+            ridx: vec![RIdx::Name("i".into())],
+            cidx: vec![v("i"), v("i")],
+            coef: Expr::Integer(3),
+            contracted: vec![],
+            guard: None,
+            join: None,
+        };
+        let out = compose(&[outer], &[inner], true).unwrap();
+        assert_eq!(out.len(), 1);
+        let names = out[0].join.as_ref().unwrap().names();
+        assert_eq!(names.iter().collect::<HashSet<_>>().len(), 2, "{names:?}");
+        assert!(names.contains(&"i".to_string()));
+        let g = serde_json::to_string(&ser_expr(out[0].guard.as_ref().unwrap())).unwrap();
+        assert!(g.contains("=="), "{g}");
+    }
 
     #[test]
     fn derived_names_parse() {

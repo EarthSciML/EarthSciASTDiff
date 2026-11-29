@@ -19,7 +19,10 @@ band)`, `v` a target), each coefficient (full mode) a read of the band's
 named intermediate; `letter` the axis letter of the intermediates' names
 (`u`, `p`, `f`); `inters` every intermediate named so far, name → (observed,
 definition, 1: declared without a shape); `taken` the names an
-intermediate's name must be clear of.
+intermediate's name must be clear of. A layout is shared through
+`_STEP_CACHE`, so `lock` guards everything that fills `composed`, `inters`,
+`taken` and `busy` (`_steps_row`, `_steps_composed!`): two tasks on one
+layout take turns, and neither sees the other's half-composed observed.
 """
 struct _Steps
     letter::String
@@ -34,6 +37,7 @@ struct _Steps
     co::Bool
     composed::Dict{String, Vector{JacEntry}}
     busy::Set{String}
+    lock::ReentrantLock
 end
 
 # The layout of a pass over `targets`. `obs` is every observed definition
@@ -58,7 +62,7 @@ function _steps_setup(
     ctx2 = Ctx(ctx.index_sets, shapes, ctx.params, ctx.refs, ctx.origins, ctx.axes)
     return _Steps(
         letter, taken, Dict{String, Tuple{String, ASTExpr, Int}}(), tset, cols, Dict{String, ASTExpr}(n => obs[n] for n in sub), obs, ctx2,
-        Set{String}(scalars), co, Dict{String, Vector{JacEntry}}(), Set{String}()
+        Set{String}(scalars), co, Dict{String, Vector{JacEntry}}(), Set{String}(), ReentrantLock()
     )
 end
 
@@ -67,7 +71,10 @@ end
 # observed column composed with that observed's composed bands. Columns in
 # code-point order; within a column the direct bands, then the composites in
 # the order of the observed they pass through; merged and normalized.
-function _steps_row(st::_Steps, u::String, rhs::ASTExpr, inl, shape_u::Vector{Int})
+_steps_row(st::_Steps, u::String, rhs::ASTExpr, inl, shape_u::Vector{Int}) =
+    lock(() -> _steps_row_locked(st, u, rhs, inl, shape_u), st.lock)
+
+function _steps_row_locked(st::_Steps, u::String, rhs::ASTExpr, inl, shape_u::Vector{Int})
     ctx = st.ctx
     # inlined, and the operands of a whole-array term aligned with `u` by
     # index-set name (`_inline_row`), as on every axis
@@ -176,7 +183,10 @@ end
 # The composed bands of observed `o` onto the targets, computed once: the
 # bands of `o`'s own row (its definition over its shape, as a companion row
 # is written, §4.2) by `_steps_row`.
-function _steps_composed!(st::_Steps, o::String)::Vector{JacEntry}
+_steps_composed!(st::_Steps, o::String)::Vector{JacEntry} =
+    lock(() -> _steps_composed_locked!(st, o), st.lock)
+
+function _steps_composed_locked!(st::_Steps, o::String)::Vector{JacEntry}
     hit = get(st.composed, o, nothing)
     hit === nothing || return hit
     o in st.busy && throw(BandError("cyclic observed definition through `$o`"))
@@ -308,24 +318,39 @@ const _STEP_LETTER = Dict(:states => "u", :parameters => "p", :forcing => "f")
 
 # The named-steps layouts already built, keyed by the view, the axis, the
 # forcing set and the mode, so that the derived documents of a block read the
-# very intermediates its pass named. A few views at a time.
+# very intermediates its pass named. The most recently used few views at a
+# time (each layout holds its view's observed and extents, not the view), so
+# what the cache keeps alive is bounded. `_STEP_LOCK` guards the list: tasks
+# differentiating at once share it; each layout guards itself (`_Steps`).
 const _STEP_CACHE = Pair{Any, _Steps}[]
+const _STEP_LOCK = ReentrantLock()
+const _STEP_CACHE_SIZE = 8
 
 function _steps_pass(sv::SysView, ctx::Ctx, src_obs, recs, wrt::Symbol, forcing, targets, scalars, co::Bool)
+    # the forcing set as `forcing_names` reads it: one name (a string or a
+    # symbol) or a collection of names
     fl = forcing === nothing ? nothing :
-        forcing isa AbstractString ? [String(forcing)] : sort!(String[String(x) for x in forcing])
+        forcing isa Union{AbstractString, Symbol} ? [String(forcing)] :
+        sort!(String[String(x) for x in forcing])
     key = (wrt, fl, co)
-    for (k, st) in _STEP_CACHE
-        k[1] === sv && k[2] == key && return st
+    return lock(_STEP_LOCK) do
+        i = findfirst(kv -> kv[1][1] === sv && kv[1][2] == key, _STEP_CACHE)
+        if i !== nothing
+            # most recently used last
+            hit = _STEP_CACHE[i]
+            deleteat!(_STEP_CACHE, i)
+            push!(_STEP_CACHE, hit)
+            return hit[2]
+        end
+        rn = Set{String}(r.name for r in recs)
+        st = _steps_setup(
+            sv, ctx, Dict{String, ASTExpr}(k => v for (k, v) in src_obs if !(k in rn)),
+            targets, scalars, co; letter = _STEP_LETTER[wrt]
+        )
+        push!(_STEP_CACHE, (sv, key) => st)
+        length(_STEP_CACHE) > _STEP_CACHE_SIZE && popfirst!(_STEP_CACHE)
+        st
     end
-    rn = Set{String}(r.name for r in recs)
-    st = _steps_setup(
-        sv, ctx, Dict{String, ASTExpr}(k => v for (k, v) in src_obs if !(k in rn)),
-        targets, scalars, co; letter = _STEP_LETTER[wrt]
-    )
-    push!(_STEP_CACHE, (sv, key) => st)
-    length(_STEP_CACHE) > 8 && popfirst!(_STEP_CACHE)
-    return st
 end
 
 # ── the intermediates a band list reads ──────────────────────────────────────
@@ -363,14 +388,19 @@ of the other axes (§4.6). What a block's `intermediates` field and every
 derived document of the list carry.
 """
 function _intermediates(sv::SysView, entries; forcing = nothing, info = nothing)
+    # A name of the intermediates' form that is a variable of the view (a
+    # derived document's intermediate, now an ordinary observed of a document
+    # differentiated again) is that variable: this pass named its own
+    # intermediates clear of it (`_inter_name!`).
+    isinter(n) = !haskey(sv.variables, n) && _inter_parse(n) !== nothing
     work = String[]
     for en in entries, x in (en.band.coef, en.band.guard)
         x === nothing && continue
         for n in free_variables(x)
-            _inter_parse(n) === nothing || push!(work, n)
+            isinter(n) && push!(work, n)
             # a time pair's companion of a named intermediate (§4.4)
             o = _dt_observed(n)
-            o === nothing || _inter_parse(o) === nothing || push!(work, o)
+            o === nothing || !isinter(o) || push!(work, o)
         end
     end
     if isempty(work)
@@ -387,13 +417,13 @@ function _intermediates(sv::SysView, entries; forcing = nothing, info = nothing)
     # after that intermediate (`_dp__du_o_1_1`): the intermediates whose
     # observed is a source observed are resolved first, then those over them,
     # each level's passes taking the levels below as observed.
-    level(n) = (o = _inter_parse(n)[2]; _inter_parse(o) === nothing ? 0 : 1 + level(o))
+    level(n) = (o = _inter_parse(n)[2]; isinter(o) ? 1 + level(o) : 0)
     passes = Dict{Tuple{Symbol, Int}, _Steps}()
     # a nested name's own observed is an intermediate of the level below
     function chain!(acc, n)
         push!(acc, n)
         o = _inter_parse(n)[2]
-        _inter_parse(o) === nothing || chain!(acc, o)
+        isinter(o) && chain!(acc, o)
         return acc
     end
     pending = String[]
@@ -414,12 +444,14 @@ function _intermediates(sv::SysView, entries; forcing = nothing, info = nothing)
                 lv == 0 ? _steps_pass(sv, ctx, obs, recs, wrt, forcing, _targets(sv, wrt, forcing, obs), scalars, true) :
                     _steps_setup(sv, ctx, obs2, _targets(sv, wrt, forcing, obs), scalars, true; letter = _STEP_LETTER[wrt])
             end
-            haskey(st.inters, n) || _steps_composed!(st, o)
-            hit = get(st.inters, n, nothing)
+            hit = lock(st.lock) do
+                haskey(st.inters, n) || _steps_composed!(st, o)
+                get(st.inters, n, nothing)
+            end
             hit === nothing && throw(BandError("no named intermediate `$n` (observed `$o`, $(wrt))"))
             defs[n] = hit
             for m in free_variables(hit[2])
-                (_inter_parse(m) === nothing || haskey(defs, m)) && continue
+                (!isinter(m) || haskey(defs, m)) && continue
                 level(m) == lv ? push!(here, m) : chain!(pending, m)
             end
         end

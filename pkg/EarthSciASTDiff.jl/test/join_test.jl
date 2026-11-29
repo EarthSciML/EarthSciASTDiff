@@ -127,3 +127,34 @@ end
         end
     end
 end
+
+@testset "joins: ranges compare by content; a repeated bare name is tied" begin
+    E = EarthSciASTDiff
+    # one range spec, its keys in two orders
+    r1 = E.JSON3.read("""{"to": 3, "from": "x"}""")
+    r2 = Dict{String, Any}("from" => "x", "to" => 3)
+    j = E._merge_joins((Any["c1"], Pair{String, Any}["i" => r1]), (Any["c2"], Pair{String, Any}["i" => r2]))
+    @test j[1] == Any["c1", "c2"] && length(j[2]) == 1
+    @test_throws E.BandError E._merge_joins(
+        (Any[], Pair{String, Any}["i" => Any[1, 3]]), (Any[], Pair{String, Any}["i" => Any[1, 4]])
+    )
+    # an inner band joined over its rows (a, b), read by an outer band at
+    # w[i, i]: the second joined row name is tied to `i`, so the join binds
+    # two distinct names
+    ctx = E.Ctx(Dict("x" => 3), Dict("w" => [3, 3], "q" => [3]), Set{String}())
+    jr = Pair{String, Any}["a" => Dict{String, Any}("from" => "x"), "b" => Dict{String, Any}("from" => "x")]
+    inner = E.Band(
+        [(1, 3), (1, 3)], Union{String, Int}["a", "b"], E.ASTExpr[E.VarExpr("a")], E.lit(2),
+        Tuple{String, Int, Int}[], nothing, (Any[Dict{String, Any}("op" => "==", "args" => Any["a", "b"])], jr)
+    )
+    outer = E.Band(
+        [(1, 3)], Union{String, Int}["i"], E.ASTExpr[E.VarExpr("i"), E.VarExpr("i")], E.lit(3),
+        Tuple{String, Int, Int}[], nothing, nothing
+    )
+    out = E._compose([outer], [inner], "w", ctx, true)
+    @test length(out) == 1
+    b = only(out)
+    names = first.(b.join[2])
+    @test allunique(names) && "i" in names && length(names) == 2
+    @test b.guard !== nothing && occursin("==", E.skey(b.guard))
+end

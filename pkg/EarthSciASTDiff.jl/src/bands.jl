@@ -88,7 +88,9 @@ function _merge_joins(a, b)
     ranges = Dict{String, Any}()
     for (k, v) in Iterators.flatten((a[2], b[2]))
         old = get(ranges, k, nothing)
-        old === nothing || JSON3.write(old) == JSON3.write(v) || throw(
+        # by content: a range spec's keys in any order (a Dict's serialized
+        # order follows its hash layout)
+        old === nothing || isequal(_plain(old), _plain(v)) || throw(
             BandError("two joins bind the index `$k` over different ranges")
         )
         ranges[k] = v

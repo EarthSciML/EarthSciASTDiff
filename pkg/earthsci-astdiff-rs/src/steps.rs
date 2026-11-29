@@ -412,16 +412,21 @@ pub(crate) fn intermediates(
     bands: &[&Band],
     forcing: Option<&[String]>,
 ) -> R<Vec<(String, String, Expr, usize)>> {
+    // A name of the intermediates' form that is a variable of the view (a
+    // derived document's intermediate, now an ordinary observed of a document
+    // differentiated again) is that variable: this pass named its own
+    // intermediates clear of it (`inter_name`).
+    let isinter = |n: &str| !sv.variables.contains_key(n) && inter_parse(n).is_some();
     let mut work: Vec<String> = Vec::new();
     for b in bands {
         for x in std::iter::once(&b.coef).chain(b.guard.iter()) {
             for n in free_variables(x) {
-                if inter_parse(&n).is_some() {
+                if isinter(&n) {
                     work.push(n.clone());
                 }
                 // a time pair's companion of a named intermediate (§4.4)
                 if let Some(o) = dt_observed(&n) {
-                    if inter_parse(&o).is_some() {
+                    if isinter(&o) {
                         work.push(o);
                     }
                 }
@@ -448,21 +453,23 @@ pub(crate) fn intermediates(
     // after that intermediate (`_dp__du_o_1_1`): the intermediates whose
     // observed is a source observed are resolved first, then those over them,
     // each level's passes taking the levels below as observed (steps.jl).
-    fn level(n: &str) -> usize {
+    fn level(n: &str, isinter: &dyn Fn(&str) -> bool) -> usize {
         let (_, o) = inter_parse(n).expect("an intermediate name");
-        if inter_parse(&o).is_some() {
-            1 + level(&o)
+        if isinter(&o) {
+            1 + level(&o, isinter)
         } else {
             0
         }
     }
-    fn chain(acc: &mut Vec<String>, n: String) {
+    fn chain(acc: &mut Vec<String>, n: String, isinter: &dyn Fn(&str) -> bool) {
         let (_, o) = inter_parse(&n).expect("an intermediate name");
         acc.push(n);
-        if inter_parse(&o).is_some() {
-            chain(acc, o);
+        if isinter(&o) {
+            chain(acc, o, isinter);
         }
     }
+    let level = |n: &str| level(n, &isinter);
+    let chain = |acc: &mut Vec<String>, n: String| chain(acc, n, &isinter);
     let mut passes: HashMap<(Wrt, usize), Steps> = HashMap::new();
     let mut defs: BTreeMap<String, (String, Expr, usize)> = BTreeMap::new();
     let mut pending: Vec<String> = Vec::new();
@@ -505,7 +512,7 @@ pub(crate) fn intermediates(
                 BandError(format!("no named intermediate `{n}` (observed `{o}`)"))
             })?;
             for m in free_variables(&hit.1) {
-                if inter_parse(&m).is_none() || defs.contains_key(&m) {
+                if !isinter(&m) || defs.contains_key(&m) {
                     continue;
                 }
                 if level(&m) == lv {

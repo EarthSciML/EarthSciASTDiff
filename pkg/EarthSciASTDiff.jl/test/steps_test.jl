@@ -63,3 +63,54 @@ end
     @test EarthSciASTDiff.free_variables(rhs) ⊆ Set(["k", "i", "j", "_r1", "_r2"])
     @test "k" in EarthSciASTDiff.free_variables(rhs)
 end
+
+# A source observed spelled like a named intermediate (`_du_x_1`, as a derived
+# document's intermediate is once that document is differentiated again) is
+# an ordinary observed: this pass names its own intermediates clear of it.
+const _INTER_NAMED_DOC = """
+{"esm": "1.1.0", "metadata": {"name": "inter_named"},
+ "index_sets": {"x": {"kind": "interval", "size": 3}},
+ "models": {"M": {
+   "variables": {
+     "u": {"type": "unknown", "shape": ["x"], "default": [0.3, 0.5, 0.7]},
+     "_du_x_1": {"type": "unknown", "shape": ["x"]},
+     "k": {"type": "parameter", "default": 0.4}},
+   "equations": [
+     {"lhs": "_du_x_1", "rhs": {"op": "faq", "output_idx": ["i"], "args": [], "ranges": {"i": {"from": "x"}},
+       "expr": {"op": "*", "args": [2, {"op": "index", "args": ["u", "i"]}, {"op": "index", "args": ["u", "i"]}]}}},
+     {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": {"op": "faq", "output_idx": ["i"], "args": [], "ranges": {"i": {"from": "x"}},
+       "expr": {"op": "*", "args": [-1, "k", {"op": "index", "args": ["_du_x_1", "i"]}, {"op": "index", "args": ["u", "i"]}]}}}]}}}
+"""
+
+@testset "named steps: a source observed spelled like an intermediate" begin
+    file = EarthSciAST.load_string(_INTER_NAMED_DOC)
+    sv = sysview(file, "M")
+    inters = EarthSciASTDiff._intermediates(sv, jacobian_bands(sv))
+    @test all(x -> x[1] != "_du_x_1", inters) && any(x -> x[2] == "_du_x_1", inters)
+    doc = jacobian_document(file, "M")
+    @test haskey(doc["jacobians"], "M")
+    f!, u0, p, _, _ = tw_build(file)
+    @test Matrix(doc_jacobian(file).J) ≈ Matrix(ad_jacobian(f!, u0, p, 0.0)) rtol = 1.0e-12
+end
+
+@testset "named steps: one name as a string or a symbol" begin
+    file = fixture("forcing_bracket.esm")
+    sv = sysview(file, "Bracket")
+    ser(es) = stable_json(Any[serialize_band(en) for en in es])
+    for wrt in (:states, :parameters, :forcing)
+        @test ser(jacobian_bands(sv; wrt = wrt, forcing = :F)) == ser(jacobian_bands(sv; wrt = wrt, forcing = "F"))
+    end
+    @test ser(jacobian_bands(sysview(file, "Bracket"); wrt = :parameters, parameters = :k)) ==
+        ser(jacobian_bands(sysview(file, "Bracket"); wrt = :parameters, parameters = "k"))
+    @test jacobian_document(file, "Bracket"; wrt = :parameters, parameters = :k) ==
+        jacobian_document(file, "Bracket"; wrt = :parameters, parameters = ["k"])
+end
+
+@testset "named steps: tasks on one view share its layout" begin
+    file = fixture("diamond_chain.esm")
+    sv = sysview(file, "Chain")
+    want = stable_json(Any[serialize_band(en) for en in jacobian_bands(sysview(file, "Chain"))])
+    got = fetch.([Threads.@spawn stable_json(Any[serialize_band(en) for en in jacobian_bands(sv)]) for _ in 1:4])
+    @test all(==(want), got)
+    @test length(EarthSciASTDiff._STEP_CACHE) <= EarthSciASTDiff._STEP_CACHE_SIZE
+end

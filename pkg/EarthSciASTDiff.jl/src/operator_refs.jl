@@ -149,7 +149,15 @@ function _with_defparams(f, ps)
 end
 
 _with_defmode(f, params) = _with_defparams(f, Set{String}(params))
-_no_defmode(f) = _with_defparams(f, nothing)
+# Outside a body neither D's parameters nor its value parameters (below) are
+# in scope: a name that matches one is another variable.
+_no_defmode(f) = _with_defparams(() -> _with_index_params(f, nothing), nothing)
+
+# The value parameters of the scalar definition whose site bands are being
+# read (§3.6), which index like names there (`_one_hot`, reductions.jl);
+# `nothing` everywhere else. Set by `_def_bands!` for each body it reads, so
+# what it memoizes never depends on the definition it was reached from.
+_with_index_params(f, ip) = task_local_storage(f, :esad_index_params, ip)
 
 # ── definitions ─────────────────────────────────────────────────────────────
 
@@ -382,7 +390,9 @@ function _dparam!(L::RefLayer, D::_DefInfo, p::String)::ASTExpr
         BandError("`$(D.name)` is an array definition; its derivative is a band list")
     )
     body = _with_defmode(D.params) do
-        _simp(dscalar(D.body, Site(VarExpr(p))))
+        _with_index_params(nothing) do
+            _simp(dscalar(D.body, Site(VarExpr(p))))
+        end
     end
     T = if _leafy(body)
         body
@@ -632,10 +642,11 @@ function _def_bands!(L::RefLayer, D::_DefInfo, sk, p::String, co::Bool)::Vector{
     body = _specialized(D, sk)
     ctx = _def_ctx(L, D, sk)
     ext = D.rank == 0 ? Int[] : _body_extents(body, ctx)[1]
+    # a scalar body's sites: its value parameters index like names; an array
+    # body's (or one reached from another definition's sites) reads none
+    ip = D.rank == 0 ? Set{String}(D.value) : nothing
     raw = _with_defmode(D.params) do
-        D.rank > 0 && return _ref_bands(body, p, ctx, ext, co)
-        # a scalar body's sites: its value parameters index like names
-        task_local_storage(:esad_index_params, Set{String}(D.value)) do
+        _with_index_params(ip) do
             _ref_bands(body, p, ctx, ext, co)
         end
     end
@@ -1054,7 +1065,8 @@ _is_guard(e) = e isa OpExpr && e.op == "ifelse" && length(e.args) == 3 &&
 # branch, `outer` itself or the first such factor of a product) kept outside
 # the product: `ifelse(c, a, 0) · y` is `ifelse(c, a · y, 0)`. The guard of a
 # definition (`ifelse(s > 0, …/s, …)`) then also guards its composed
-# derivative where the inner derivative `y` is NaN (spec §3.6).
+# derivative where the inner derivative `y` is NaN (spec §4.5, the
+# composition, step 3).
 function guarded_mul(outer::ASTExpr, inner::ASTExpr)
     if _is_guard(outer)
         return op("ifelse", outer.args[1], guarded_mul(outer.args[2], inner), guarded_mul(outer.args[3], inner))
@@ -1098,10 +1110,15 @@ function _compose(outer::Vector{Band}, inner::Vector{Band}, v::String, ctx::Ctx,
         dead = false
         jnames = _join_names(b)
         tie = ASTExpr[]
+        # the bare names joined row names have landed on: a second joined
+        # row name read at the same bare name (`w[i, i]`) is tied to it, so
+        # every name the join binds stays distinct
+        landed = Set{String}()
         for (d, r) in enumerate(b.ridx)
             lo, hi = b.rows[d]
-            if r isa String && r in jnames && !(o.cidx[d] isa VarExpr)
-                # a joined row name read at a non-bare index stays a name of
+            if r isa String && r in jnames && (!(o.cidx[d] isa VarExpr) || o.cidx[d].name in landed)
+                # a joined row name read at a non-bare index (or at a bare
+                # name another joined row name already reads) stays a name of
                 # the composite (the join reads it): contracted over its
                 # row range, tied to the index by an equality (§3.5)
                 f = r in taken ? _fresh!(taken, r * "_c", "_c") : (push!(taken, r); r)
@@ -1110,6 +1127,7 @@ function _compose(outer::Vector{Band}, inner::Vector{Band}, v::String, ctx::Ctx,
                 push!(tie, op("==", VarExpr(f), o.cidx[d]))
             elseif r isa String
                 sigma[r] = o.cidx[d]
+                r in jnames && push!(landed, o.cidx[d].name)
             end
             for c in (op(">=", o.cidx[d], lit(lo)), op("<=", o.cidx[d], lit(hi)))
                 t = _fold_cmp(c)
@@ -1135,6 +1153,9 @@ function _compose(outer::Vector{Band}, inner::Vector{Band}, v::String, ctx::Ctx,
                 )
                 jm[n] = x.name
             end
+            allunique(values(jm)) || throw(
+                BandError("a joined band composed with two of its join's names on one name")
+            )
             jn = _merge_joins(o.join, _rename_join(b.join, jm))
         end
         g = _conj(o.guard, sub(b.guard))

@@ -369,17 +369,24 @@ def intermediates(sv, bands: list, forcing=None) -> list:
     from .recurrence import recurrences
     from .system import ctx_of, observed_defs
 
+    # A name of the intermediates' form that is a variable of the view (a
+    # derived document's intermediate, now an ordinary observed of a document
+    # differentiated again) is that variable: this pass named its own
+    # intermediates clear of it (``_inter_name``).
+    def isinter(n):
+        return n not in sv.variables and inter_parse(n) is not None
+
     work = []
     for b in bands:
         for x in (b.coef, b.guard):
             if x is None:
                 continue
             for n in free_variables(x):
-                if inter_parse(n) is not None:
+                if isinter(n):
                     work.append(n)
                 # a time pair's companion of a named intermediate (§4.4)
                 o = dt_observed(n)
-                if o is not None and inter_parse(o) is not None:
+                if o is not None and isinter(o):
                     work.append(o)
     if not work:
         return [(n, o, d, 0) for n, o, d in time_companions(sv, bands)]
@@ -395,12 +402,12 @@ def intermediates(sv, bands: list, forcing=None) -> list:
     # each level's passes taking the levels below as observed (steps.jl).
     def level(n):
         o = inter_parse(n)[1]
-        return 0 if inter_parse(o) is None else 1 + level(o)
+        return 1 + level(o) if isinter(o) else 0
 
     def chain(acc, n):
         acc.append(n)
         o = inter_parse(n)[1]
-        if inter_parse(o) is not None:
+        if isinter(o):
             chain(acc, o)
 
     passes: dict = {}
@@ -434,7 +441,7 @@ def intermediates(sv, bands: list, forcing=None) -> list:
             if hit is None:
                 raise BandError(f"no named intermediate `{n}` (observed `{o}`)")
             for m in free_variables(hit[1]):
-                if inter_parse(m) is None or m in defs:
+                if not isinter(m) or m in defs:
                     continue
                 if level(m) == lv:
                     here.append(m)
@@ -473,7 +480,8 @@ def guarded_mul(outer, inner):
     product) kept outside the product: ``ifelse(c, a, 0) · y`` is
     ``ifelse(c, a · y, 0)``. The guard of a definition
     (``ifelse(s > 0, …/s, …)``) then also guards its composed derivative
-    where the inner derivative ``y`` is NaN (spec §3.6)."""
+    where the inner derivative ``y`` is NaN (spec §4.5, the composition,
+    step 3)."""
     if _is_guard(outer):
         return op(
             "ifelse",
@@ -531,10 +539,19 @@ def compose(outer: list, inner: list, co: bool) -> list:
             dead = False
             jnames = join_names(b)
             tie = []
+            # the bare names joined row names have landed on: a second joined
+            # row name read at the same bare name (`w[i, i]`) is tied to it,
+            # so every name the join binds stays distinct
+            landed = set()
             for d, r in enumerate(b.ridx):
                 lo, hi = b.rows[d]
-                if isinstance(r, str) and r in jnames and not isinstance(o.cidx[d], str):
-                    # a joined row name read at a non-bare index stays a name
+                if (
+                    isinstance(r, str)
+                    and r in jnames
+                    and (not isinstance(o.cidx[d], str) or o.cidx[d] in landed)
+                ):
+                    # a joined row name read at a non-bare index (or at a bare
+                    # name another joined row name already reads) stays a name
                     # of the composite (the join reads it): contracted over
                     # its row range, tied to the index by an equality (§3.5)
                     if r in taken:
@@ -547,6 +564,8 @@ def compose(outer: list, inner: list, co: bool) -> list:
                     tie.append(op("==", f, o.cidx[d]))
                 elif isinstance(r, str):
                     sigma[r] = o.cidx[d]
+                    if r in jnames:
+                        landed.add(o.cidx[d])
                 x = _int_lit(o.cidx[d])
                 for cmp, bound in ((">=", lo), ("<=", hi)):
                     if x is not None:
@@ -576,6 +595,10 @@ def compose(outer: list, inner: list, co: bool) -> list:
                             "a joined band composed at a non-bare index is not supported"
                         )
                     jm[n] = x
+                if len(set(jm.values())) != len(jm):
+                    raise BandError(
+                        "a joined band composed with two of its join's names on one name"
+                    )
                 jn = merge_joins(o.join, rename_join(b.join, jm))
             g = conj(o.guard, sub(b.guard))
             if conds:

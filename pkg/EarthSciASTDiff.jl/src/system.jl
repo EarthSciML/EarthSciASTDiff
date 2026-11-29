@@ -32,11 +32,12 @@ SysView(variables, equations, index_sets, domain, data_sources) =
 SysView(variables, equations, index_sets, domain, data_sources, refs) =
     SysView(variables, equations, index_sets, domain, data_sources, refs, nothing)
 
-# The view with its parameter set (§4.3) chosen: `nothing` keeps it.
+# The view with its parameter set (§4.3) chosen: `nothing` keeps it; one
+# name (a string or a symbol, as `forcing` takes it) or a collection of names.
 _with_parameters(sv::SysView, ::Nothing) = sv
 _with_parameters(sv::SysView, ps) = SysView(
     sv.variables, sv.equations, sv.index_sets, sv.domain, sv.data_sources, sv.refs,
-    sort!(unique!(String[String(p) for p in (ps isa AbstractString ? [ps] : ps)]))
+    sort!(unique!(String[String(p) for p in (ps isa Union{AbstractString, Symbol} ? [ps] : ps)]))
 )
 
 # `expanded_model` is EarthSciAST's explicit expansion utility, re-exported
