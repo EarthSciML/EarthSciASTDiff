@@ -168,3 +168,56 @@ for name in ("coupled_chem_advection", "lift_same_size_index_sets")
     write(path, stable_json(doc))
     println("wrote ", path, " (", length(entries), " stored entries)")
 end
+# `zero_power_product.points.json`: the power rule at a zero base (spec §3,
+# `^`), J at the singular point m[1] = 0 (exponents 0 and a state exponent
+# there, where the unguarded rule forms 0·0^(−1) and 0·log(0)) and at a point
+# away from it. Every entry must be finite and match central differences of
+# the source right-hand side, checked here before the golden is written.
+let name = "zero_power_product"
+    file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
+    # The native compiler declines a non-`+` reduction in a derived model.
+    bkw = (compiler = :interpreter,)
+    f!, u0, p0, _, vm = tw_build(file; bkw...)
+    rn = first.(sort(collect(vm); by = last))
+    t = 0.0
+    function fd(u, j; h = 1.0e-6)
+        up, um = copy(u), copy(u)
+        up[j] += h; um[j] -= h
+        dp, dm = zeros(length(u)), zeros(length(u))
+        f!(dp, up, p0, t); f!(dm, um, p0, t)
+        return (dp .- dm) ./ (2h)
+    end
+    points = Any[]
+    for m1 in (0.0, 0.3)
+        u = copy(u0)
+        u[vm["m[1]"]] = m1
+        res = doc_jacobian(file; u = u, t = t, build_kwargs = bkw)
+        @assert res.rownames == rn
+        I, J, V = findnz(res.J)
+        all(isfinite, V) || error("$name: a non-finite entry at m[1] = $m1")
+        for j in unique(J)
+            c = fd(u, j)
+            for k in findall(==(j), J)
+                isapprox(V[k], c[I[k]]; rtol = 1.0e-6, atol = 1.0e-8) || error(
+                    "$name: J[$(rn[I[k]]), $(rn[j])] = $(V[k]) at m[1] = $m1, central differences $(c[I[k]])"
+                )
+            end
+        end
+        entries = sort!(Any[Any[rn[I[k]], rn[J[k]], V[k]] for k in eachindex(I)]; by = e -> (e[1], e[2]))
+        push!(
+            points, OrderedDict{String, Any}(
+                "u" => OrderedDict{String, Any}(rn[i] => u[i] for i in eachindex(rn)),
+                "entries" => entries,
+            )
+        )
+    end
+    doc = OrderedDict{String, Any}(
+        "description" => "Exact derivatives of $name.esm at the singular point m[1] = 0 and at a point away from it, where they match central differences (checked by scripts/regenerate-value-goldens.jl); params at the document defaults.",
+        "params" => OrderedDict{String, Any}(String(k) => v for (k, v) in pairs(p0)),
+        "t" => t,
+        "points" => points,
+    )
+    path = joinpath(root, "tests", "goldens", "$name.points.json")
+    write(path, stable_json(doc))
+    println("wrote ", path, " (", sum(p -> length(p["entries"]), points), " stored entries)")
+end
