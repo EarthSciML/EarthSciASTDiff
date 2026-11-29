@@ -86,4 +86,5 @@ end
     include("guarded_quotient_test.jl")
     include("zero_power_test.jl")
     include("array_ifelse_test.jl")
+    include("gated_column_test.jl")
 end

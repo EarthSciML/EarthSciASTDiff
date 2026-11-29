@@ -474,22 +474,60 @@ def _is_guard(e) -> bool:
     )
 
 
+def _holds_guard(e) -> bool:
+    """Whether ``e`` holds a guard that ``guarded_mul`` keeps outside a
+    product with it: ``e`` is a guard, a sum, difference, negation or
+    product with such a term or factor, a quotient with such a numerator,
+    or an ``ifelse`` with such a branch."""
+    if _is_guard(e):
+        return True
+    if not isinstance(e, ExprNode):
+        return False
+    if e.op in ("+", "-", "*"):
+        return any(_holds_guard(a) for a in e.args)
+    if e.op == "neg":
+        return _holds_guard(e.args[0])
+    if e.op == "/" and len(e.args) == 2:
+        return _holds_guard(e.args[0])
+    if e.op == "ifelse" and len(e.args) == 3:
+        return _holds_guard(e.args[1]) or _holds_guard(e.args[2])
+    return False
+
+
 def guarded_mul(outer, inner):
-    """``outer · inner``, with a guard of ``outer`` (an ``ifelse`` with a
-    literal-zero branch, ``outer`` itself or the first such factor of a
-    product) kept outside the product: ``ifelse(c, a, 0) · y`` is
-    ``ifelse(c, a · y, 0)``. The guard of a definition
-    (``ifelse(s > 0, …/s, …)``) then also guards its composed derivative
-    where the inner derivative ``y`` is NaN (spec §4.5, the composition,
-    step 3)."""
-    if _is_guard(outer):
+    """``outer · inner``, with every guard of ``outer`` (an ``ifelse`` with a
+    literal-zero branch) kept outside the product: ``ifelse(c, a, 0) · y`` is
+    ``ifelse(c, a · y, 0)``. A guard that is ``outer`` itself, an
+    ``ifelse`` a branch of which holds a guard, or the first guard factor of
+    a product takes the whole product into its branches; otherwise the
+    product is taken into each term of a sum or difference, into a negation,
+    into a quotient's numerator and into the first factor of a product that
+    holds a guard, each guarded the same way in turn. The guard of a
+    definition (``ifelse(s > 0, …/s, …)``, ``ifelse(h > h₀, a/h, 0) +
+    ifelse(h > h₀, b/h, 0)``) then also guards its composed derivative where
+    the inner derivative ``y`` is not finite (spec §4.5, the composition,
+    step 3).
+
+    ``inner`` is not copied: every guarded term holds the one ``inner``
+    object, so the coefficient grows by one product per guard of ``outer``
+    (never with the nesting depth: a sum of sums puts one product at each
+    leaf). In the named steps ``inner`` is a read of the inner band's named
+    intermediate (``index(_du_div_1, i)``), a few nodes; an emitted
+    coefficient that repeats a larger ``inner`` is shared again by the
+    emitted block's CSE templates and the evaluation model's hoisted
+    observed."""
+    if _is_guard(outer) or (
+        isinstance(outer, ExprNode) and outer.op == "ifelse" and _holds_guard(outer)
+    ):
         return op(
             "ifelse",
             outer.args[0],
             guarded_mul(outer.args[1], inner),
             guarded_mul(outer.args[2], inner),
         )
-    if isinstance(outer, ExprNode) and outer.op == "*":
+    if not _holds_guard(outer):
+        return mul(outer, inner)
+    if outer.op == "*":
         k = next((i for i, a in enumerate(outer.args) if _is_guard(a)), None)
         if k is not None:
             g = outer.args[k]
@@ -498,7 +536,12 @@ def guarded_mul(outer, inner):
                 return guarded_mul(mul(*outer.args[:k], x, *outer.args[k + 1 :]), inner)
 
             return op("ifelse", g.args[0], branch(g.args[1]), branch(g.args[2]))
-    return mul(outer, inner)
+        k = next(i for i, a in enumerate(outer.args) if _holds_guard(a))
+        return mul(*outer.args[:k], guarded_mul(outer.args[k], inner), *outer.args[k + 1 :])
+    if outer.op == "/":
+        return op("/", guarded_mul(outer.args[0], inner), outer.args[1])
+    # ``+``, ``-`` (either arity), ``neg``
+    return op(outer.op, *(guarded_mul(a, inner) for a in outer.args))
 
 
 def compose(outer: list, inner: list, co: bool) -> list:
