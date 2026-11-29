@@ -14,7 +14,10 @@ SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 # floor only to a published release. 0.15 is the floor: its `operators` block
 # and `apply_operator` references are what derived documents carry, and its
 # flatten keeps references (with bodies closed) instead of expanding them.
-EarthSciAST = "0.15"
+# 0.16 builds the derived documents whose setup variables read nothing that
+# moves with a state (EarthSciAST#819); on 0.15 the tests that build them
+# skip (test/runtests.jl `ESAST_SETUP_GEOMETRY`).
+EarthSciAST = "0.15, 0.16"
 JSON3 = "1"
 OrderedCollections = "1, 2.0"
 SparseArrays = "1.10"

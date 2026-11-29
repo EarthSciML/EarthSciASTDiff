@@ -161,6 +161,7 @@ end
 
 @testset "second order: the contraction document against ForwardDiff over ForwardDiff" begin
     for (name, wrt) in SECOND_ORDER
+        needs_setup_geometry(name, wrt) && (@test_skip "$name $wrt needs EarthSciAST 0.16"; continue)
         file = fixture("$name.esm")
         hv = _hpair(file, wrt; build_kwargs = _hkw(name))
         u = _hpoint(length(hv.rownames))
