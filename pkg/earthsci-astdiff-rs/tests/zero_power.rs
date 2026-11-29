@@ -1,7 +1,8 @@
-//! The power rule at a zero base with a zero exponent (spec §3, `^`): in a
-//! product over ions of `m^stoich` with a parameter exponent, an absent ion
-//! (`m = 0`) whose exponent is 0 made `x·b^(x−1)` = `0·0^(−1)` NaN, where
-//! the derivative of `b^0` is 0. The shared golden
+//! The power rule at a zero base (spec §3, `^`): in a product over ions of
+//! `m^stoich` with a parameter exponent, an absent ion (`m = 0`) whose
+//! exponent is 0 made `x·b^(x−1)` = `0·0^(−1)` NaN, where the derivative of
+//! `b^0` is 0; with a state exponent, `b^x·log(b)` = `0·(−Inf)` made the
+//! derivative in `x` NaN, where it is 0. The shared golden
 //! (`tests/goldens/zero_power_product.points.json`) holds the exact
 //! derivatives at the singular point and at a point away from it, where they
 //! match central differences; the Julia and Python bindings check it too.
@@ -51,16 +52,46 @@ fn the_shared_points() {
     }
 }
 
+fn pow(b: Value, x: Value) -> Expr {
+    serde_json::from_value::<Expr>(serde_json::json!({"op": "^", "args": [b, x]})).unwrap()
+}
+
+/// `e` at the scalar point `env`, by EarthSciAST's evaluator.
+fn value(e: &Expr, env: &[(&str, f64)]) -> f64 {
+    let b: HashMap<String, f64> = env.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+    earthsci_ast::evaluate(e, &b).unwrap()
+}
+
 /// A literal exponent 0 gives 0, another literal the usual form, and an
-/// exponent that is not a literal the guarded form.
+/// exponent that is not a literal the guarded form, which is 0 at b = 0,
+/// x = 0 and x·b^(x−1) elsewhere.
 #[test]
 fn the_rule() {
-    let pow = |x: Expr| {
-        serde_json::from_value::<Expr>(serde_json::json!({"op": "^", "args": ["b", x]})).unwrap()
-    };
     let b = Site::of(&Expr::Variable("b".into()));
-    let d = |x: Expr| serde_json::to_string(&dscalar(&pow(x), &b).unwrap()).unwrap();
-    assert_eq!(d(Expr::Integer(0)), "0");
-    assert!(!d(Expr::Integer(3)).contains("ifelse"));
-    assert!(d(Expr::Variable("x".into())).contains("ifelse"));
+    let d = |x: Value| dscalar(&pow("b".into(), x), &b).unwrap();
+    let s = |e: Expr| serde_json::to_string(&e).unwrap();
+    assert_eq!(s(d(0.into())), "0");
+    assert!(!s(d(3.into())).contains("ifelse"));
+    assert!(s(d("x".into())).contains("ifelse"));
+    assert_eq!(value(&d("x".into()), &[("b", 0.0), ("x", 0.0)]), 0.0);
+    let v = value(&d("x".into()), &[("b", 0.5), ("x", 1.5)]);
+    assert!((v - 1.5 * 0.5f64.powf(0.5)).abs() <= 1e-14 * v.abs(), "{v}");
+}
+
+/// A literal base as written; a base that is not a literal guarded in the
+/// logarithm, which is 0 at b = 0 (where b^x is constant in x) and
+/// b^x·log(b) elsewhere.
+#[test]
+fn the_exponent_term() {
+    let x = Site::of(&Expr::Variable("x".into()));
+    let d = |b: Value| dscalar(&pow(b, "x".into()), &x).unwrap();
+    let s = |e: Expr| serde_json::to_string(&e).unwrap();
+    assert!(!s(d(2.into())).contains("ifelse"));
+    assert!(s(d("b".into())).contains("ifelse"));
+    for xv in [0.0, 1.5] {
+        assert_eq!(value(&d("b".into()), &[("b", 0.0), ("x", xv)]), 0.0);
+    }
+    let v = value(&d("b".into()), &[("b", 0.5), ("x", 1.5)]);
+    let want = 0.5f64.powf(1.5) * 0.5f64.ln();
+    assert!((v - want).abs() <= 1e-14 * want.abs(), "{v} vs {want}");
 }

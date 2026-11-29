@@ -140,12 +140,26 @@ fn dscalar_op(e: &Expr, n: &ExpressionNode, s: &Site, sc: &SiteScan) -> R {
                 );
                 mul(vec![x.clone(), op("^", vec![b.clone(), e]), db])
             };
+            // b^x·log(b) is 0·(−Inf) = NaN at b = 0, where b^x is constant in
+            // x (0 for x > 0, 1 at x = 0): a base that is not a literal is
+            // guarded in the logarithm, b^x·log(ifelse(b == 0, 1, b)), which
+            // is 0 there and never forms log(0). The repeated x and b are
+            // shared subtrees, which the emitted documents' CSE extracts once
+            // (spec §4.1).
             let t2 = if is_zero(&dx) {
                 lit(0)
             } else {
+                let lb = if matches!(b, Expr::Integer(_) | Expr::Number(_)) {
+                    b.clone()
+                } else {
+                    op(
+                        "ifelse",
+                        vec![op("==", vec![b.clone(), lit(0)]), lit(1), b.clone()],
+                    )
+                };
                 mul(vec![
                     op("^", vec![b.clone(), x.clone()]),
-                    op("log", vec![b.clone()]),
+                    op("log", vec![lb]),
                     dx,
                 ])
             };

@@ -92,7 +92,17 @@ def dscalar(e: Expr, s: Site) -> Expr:
             t1 = mul(x, op("^", b, add(x, -1)), db)
         else:
             t1 = mul(x, op("^", b, op("ifelse", op("==", x, 0), 1, add(x, -1))), db)
-        t2 = 0 if is_zero(dx) else mul(op("^", b, x), op("log", b), dx)
+        # b^x·log(b) is 0·(−Inf) = NaN at b = 0, where b^x is constant in x
+        # (0 for x > 0, 1 at x = 0): a base that is not a literal is guarded in
+        # the logarithm, b^x·log(ifelse(b == 0, 1, b)), which is 0 there and
+        # never forms log(0). The repeated x and b are shared subtrees, which
+        # the emitted documents' CSE extracts once (spec §4.1).
+        if is_zero(dx):
+            t2 = 0
+        elif isinstance(b, (int, float)) and not isinstance(b, bool):
+            t2 = mul(op("^", b, x), op("log", b), dx)
+        else:
+            t2 = mul(op("^", b, x), op("log", op("ifelse", op("==", b, 0), 1, b)), dx)
         return add(t1, t2)
     if o == "exp":
         return mul(e, d(a[0]))

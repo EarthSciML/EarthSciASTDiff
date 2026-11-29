@@ -1,7 +1,8 @@
-# The power rule at a zero base with a zero exponent (spec §3, `^`): in a
-# product over ions of m^stoich with a parameter exponent, an absent ion
-# (m = 0) whose exponent is 0 made x·b^(x−1) = 0·0^(−1) NaN, where the
-# derivative of b^0 is 0. The shared fixture's derivative must be finite
+# The power rule at a zero base (spec §3, `^`): in a product over ions of
+# m^stoich with a parameter exponent, an absent ion (m = 0) whose exponent is
+# 0 made x·b^(x−1) = 0·0^(−1) NaN, where the derivative of b^0 is 0; with a
+# state exponent, b^x·log(b) = 0·(−Inf) made the derivative in x NaN, where
+# it is 0. The shared fixture's derivative must be finite
 # everywhere and equal the exact one: 0 at the singular point, and away from
 # it the values central differences give (tests/goldens/
 # zero_power_product.points.json, checked against them when written). The
@@ -36,4 +37,14 @@ const _ZP_ROOT = joinpath(@__DIR__, "..", "..", "..")
     @test occursin("ifelse", EarthSciASTDiff.skey(d("x")))
     @test evaluate_expr(d("x"), Dict("b" => 0.0, "x" => 0.0)) == 0.0
     @test evaluate_expr(d("x"), Dict("b" => 0.5, "x" => 1.5)) ≈ 1.5 * 0.5^0.5
+    # The exponent term: a literal base as written, a base that is not a
+    # literal guarded in the logarithm, which is 0 at b = 0 (where b^x is
+    # constant in x) and b^x·log(b) elsewhere.
+    dx(b) = dscalar(EarthSciAST.expression_from_json(Dict("op" => "^", "args" => Any[b, "x"])), Site(VarExpr("x")))
+    @test !occursin("ifelse", EarthSciASTDiff.skey(dx(2)))
+    @test occursin("ifelse", EarthSciASTDiff.skey(dx("b")))
+    for x in (0.0, 1.5)
+        @test evaluate_expr(dx("b"), Dict("b" => 0.0, "x" => x)) == 0.0
+    end
+    @test evaluate_expr(dx("b"), Dict("b" => 0.5, "x" => 1.5)) ≈ 0.5^1.5 * log(0.5)
 end

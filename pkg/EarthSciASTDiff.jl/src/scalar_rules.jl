@@ -163,7 +163,18 @@ function _dscalar_op(e::OpExpr, s::Site, occ::_Occ)::ASTExpr
         else
             mul(x, op("^", b, op("ifelse", op("==", x, lit(0)), lit(1), add(x, lit(-1)))), db)
         end
-        t2 = iszero_lit(dx) ? lit(0) : mul(op("^", b, x), op("log", b), dx)
+        # b^x·log(b) is 0·(−Inf) = NaN at b = 0, where b^x is constant in x
+        # (0 for x > 0, 1 at x = 0): a base that is not a literal is guarded in
+        # the logarithm, b^x·log(ifelse(b == 0, 1, b)), which is 0 there and
+        # never forms log(0). The repeated x and b are shared subtrees, which
+        # the emitted documents' CSE extracts once (spec §4.1).
+        t2 = if iszero_lit(dx)
+            lit(0)
+        elseif b isa NumExpr || b isa IntExpr
+            mul(op("^", b, x), op("log", b), dx)
+        else
+            mul(op("^", b, x), op("log", op("ifelse", op("==", b, lit(0)), lit(1), b)), dx)
+        end
         return add(t1, t2)
     elseif o == "exp"
         return mul(e, d(a[1]))

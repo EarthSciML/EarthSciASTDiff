@@ -2,7 +2,7 @@
   "esm": "1.1.0",
   "metadata": {
     "name": "zero_power_product",
-    "description": "A product over ions of m^stoich (esm-jacobian-spec \u00a73, `^`): a[e] = prod_i m[i]^stoich[e, i] with a parameter exponent. At the default state m[1] = 0, an absent ion; where stoich[e, 1] = 0 the term x\u00b7b^(x\u22121) of the power rule is 0\u00b70^(\u22121) = NaN, while the derivative of b^0 is 0. The derivative must be finite and exact there, and match central differences away from it."
+    "description": "A product over ions of m^stoich (esm-jacobian-spec \u00a73, `^`): a[e] = prod_i m[i]^stoich[e, i] with a parameter exponent. At the default state m[1] = 0, an absent ion; where stoich[e, 1] = 0 the term x\u00b7b^(x\u22121) of the power rule is 0\u00b70^(\u22121) = NaN, while the derivative of b^0 is 0. The derivative must be finite and exact there, and match central differences away from it. A second case raises an ion to a state exponent, c' = m[1]^q: at m[1] = 0 the exponent term b^x\u00b7log(b) of the power rule is 0\u00b7(\u2212Inf) = NaN, while the derivative of 0^q in q is 0."
   },
   "index_sets": {
     "ion": {
@@ -57,6 +57,14 @@
         "k": {
           "type": "parameter",
           "default": 0.1
+        },
+        "q": {
+          "type": "unknown",
+          "default": 2.0
+        },
+        "c": {
+          "type": "unknown",
+          "default": 0.0
         }
       },
       "equations": [
@@ -145,6 +153,45 @@
                 ]
               }
             }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "q"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              -1,
+              "k",
+              "q"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "c"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "^",
+            "args": [
+              {
+                "op": "index",
+                "args": [
+                  "m",
+                  1
+                ]
+              },
+              "q"
+            ]
           }
         }
       ]
