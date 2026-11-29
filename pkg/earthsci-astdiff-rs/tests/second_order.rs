@@ -23,7 +23,7 @@ use common::{cells_env, load, root};
 
 const SS: (Wrt, Wrt) = (Wrt::States, Wrt::States);
 
-const SECOND_ORDER: [(&str, (Wrt, Wrt)); 17] = [
+const SECOND_ORDER: [(&str, (Wrt, Wrt)); 19] = [
     ("bd_chem", SS),
     ("arrhenius_chem", SS),
     ("arrhenius_chem", (Wrt::States, Wrt::Parameters)),
@@ -41,6 +41,8 @@ const SECOND_ORDER: [(&str, (Wrt, Wrt)); 17] = [
     ("pre_operator", SS),
     ("recurrence_sweep", SS),
     ("recurrence_sweep", (Wrt::States, Wrt::Parameters)),
+    ("tgrad_data_fixed", (Wrt::States, Wrt::Parameters)),
+    ("tgrad_data_fixed", (Wrt::Time, Wrt::Parameters)),
 ];
 
 fn tag((a1, a2): (Wrt, Wrt)) -> String {
@@ -386,4 +388,24 @@ fn refusals() {
     assert!(e2
         .iter()
         .all(|en| en.band.contracted.iter().any(|c| c.0.starts_with("_oh"))));
+}
+
+/// An observed declared without a shape spanning the union of its operands'
+/// index sets (esm-spec §4.3.4) is a column of the parameters pairs:
+/// structural goldens, byte-identical to the reference.
+#[test]
+fn undeclared_observed_over_the_union_of_index_sets() {
+    let file = load("tgrad_data_fixed");
+    for wrt in [(Wrt::States, Wrt::Parameters), (Wrt::Time, Wrt::Parameters)] {
+        let entries = jacobian_bands2(&file, None, wrt).unwrap();
+        assert_eq!(
+            ser(&entries),
+            golden(&format!("tgrad_data_fixed.{}.bands.json", tag(wrt)))
+        );
+        let block = jacobian_block2(&file, None, wrt, None, true, 12).unwrap();
+        assert_eq!(
+            stable_json(&block),
+            golden(&format!("tgrad_data_fixed.{}.block.json", tag(wrt)))
+        );
+    }
 }

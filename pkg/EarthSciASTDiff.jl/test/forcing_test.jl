@@ -121,88 +121,104 @@ end
 end
 
 @testset "forcing: values against ForwardDiff through the RHS" begin
-    file = fixture("forcing_bracket.esm")
-    _, u00, _, _, vm0 = tw_build(file)
-    rows = first.(sort(collect(vm0), by = last))
-    u = [0.2 + 0.6 * abs(sin(2.3 * i)) for i in eachindex(u00)]
-    for (wrt, names) in ((:forcing, ["F", "G"]), (:parameters, ["E"]))
-        pf = _promoted(BRACKET, "Bracket", names)
-        f!, uf, pp, _, vm = tw_build(pf)
-        x = copy(uf)
-        for (i, r) in enumerate(rows)
-            x[vm[r]] = u[i]
-        end
-        # t = 0.37: w = 0.37; t = 2.0: w = 0 exactly (the record time)
-        for t in (0.37, 2.0)
-            Jad = ForwardDiff.jacobian((du, y) -> f!(du, y, pp, t), similar(x), x)
-            res = doc_jacobian(file; wrt = wrt, u = u, t = t)
-            @test res.rownames == rows
-            checked = 0
-            for (j, cn) in enumerate(res.colnames)
-                haskey(vm, cn) || continue
-                for (i, r) in enumerate(rows)
-                    ad = Jad[vm[r], vm[cn]]
-                    @test res.J[i, j] ≈ ad atol = 1.0e-12 * max(1.0, abs(ad))
-                    ad != 0 && @test res.pattern[i, j]   # global ⊇ local
-                end
-                checked += 1
+    if ESAST_SETUP_GEOMETRY
+        file = fixture("forcing_bracket.esm")
+        _, u00, _, _, vm0 = tw_build(file)
+        rows = first.(sort(collect(vm0), by = last))
+        u = [0.2 + 0.6 * abs(sin(2.3 * i)) for i in eachindex(u00)]
+        for (wrt, names) in ((:forcing, ["F", "G"]), (:parameters, ["E"]))
+            pf = _promoted(BRACKET, "Bracket", names)
+            f!, uf, pp, _, vm = tw_build(pf)
+            x = copy(uf)
+            for (i, r) in enumerate(rows)
+                x[vm[r]] = u[i]
             end
-            shapes = Dict(jacobian_columns(sysview(file, "Bracket"); wrt = wrt))
-            @test checked == sum(n -> prod(shapes[n]), names)   # every promoted cell
+            # t = 0.37: w = 0.37; t = 2.0: w = 0 exactly (the record time)
+            for t in (0.37, 2.0)
+                Jad = ForwardDiff.jacobian((du, y) -> f!(du, y, pp, t), similar(x), x)
+                res = doc_jacobian(file; wrt = wrt, u = u, t = t)
+                @test res.rownames == rows
+                checked = 0
+                for (j, cn) in enumerate(res.colnames)
+                    haskey(vm, cn) || continue
+                    for (i, r) in enumerate(rows)
+                        ad = Jad[vm[r], vm[cn]]
+                        @test res.J[i, j] ≈ ad atol = 1.0e-12 * max(1.0, abs(ad))
+                        ad != 0 && @test res.pattern[i, j]   # global ⊇ local
+                    end
+                    checked += 1
+                end
+                shapes = Dict(jacobian_columns(sysview(file, "Bracket"); wrt = wrt))
+                @test checked == sum(n -> prod(shapes[n]), names)   # every promoted cell
+            end
         end
-    end
-    # the scalar parameter columns against ForwardDiff over `p`
-    f!, u0, p, _, _ = tw_build(file)
-    res = doc_jacobian(file; wrt = :parameters, u = u, p = p, t = 0.37)
-    Jp = ForwardDiff.jacobian(collect(Float64, p)) do q
-        du = similar(q, length(u)); f!(du, u, NamedTuple{keys(p)}(Tuple(q)), 0.37); du
-    end
-    for (k, n) in enumerate(keys(p))
-        j = findfirst(==(String(n)), res.colnames)
-        @test Vector(res.J[:, j]) ≈ Jp[:, k] atol = 1.0e-12
+        # the scalar parameter columns against ForwardDiff over `p`
+        f!, u0, p, _, _ = tw_build(file)
+        res = doc_jacobian(file; wrt = :parameters, u = u, p = p, t = 0.37)
+        Jp = ForwardDiff.jacobian(collect(Float64, p)) do q
+            du = similar(q, length(u)); f!(du, u, NamedTuple{keys(p)}(Tuple(q)), 0.37); du
+        end
+        for (k, n) in enumerate(keys(p))
+            j = findfirst(==(String(n)), res.colnames)
+            @test Vector(res.J[:, j]) ≈ Jp[:, k] atol = 1.0e-12
+        end
+    else
+        @test_skip "needs EarthSciAST 0.16 (EarthSciAST#819)"
     end
 end
 
 @testset "forcing: value goldens reproduce" begin
-    golden_dir = joinpath(@__DIR__, "..", "..", "..", "tests", "goldens")
-    file = fixture("forcing_bracket.esm")
-    for wrt in FORCING_AXES, sfx in ("", ".w0")
-        g = EarthSciASTDiff.JSON3.read(
-            read(joinpath(golden_dir, "forcing_bracket.$wrt$sfx.jvals.json"), String)
-        )
-        res0 = doc_jacobian(file; wrt = wrt)
-        u = [Float64(g.u[Symbol(n)]) for n in res0.rownames]
-        res = doc_jacobian(file; wrt = wrt, u = u, t = Float64(g.t))
-        I, J, V = findnz(res.J)
-        got = Dict((res.rownames[I[k]], res.colnames[J[k]]) => V[k] for k in eachindex(I))
-        want = Dict((String(e[1]), String(e[2])) => Float64(e[3]) for e in g.entries)
-        @test keys(got) == keys(want)
-        @test all(isapprox(got[k], want[k]; rtol = 1.0e-10, atol = 1.0e-14) for k in keys(want))
+    if ESAST_SETUP_GEOMETRY
+        golden_dir = joinpath(@__DIR__, "..", "..", "..", "tests", "goldens")
+        file = fixture("forcing_bracket.esm")
+        for wrt in FORCING_AXES, sfx in ("", ".w0")
+            g = EarthSciASTDiff.JSON3.read(
+                read(joinpath(golden_dir, "forcing_bracket.$wrt$sfx.jvals.json"), String)
+            )
+            res0 = doc_jacobian(file; wrt = wrt)
+            u = [Float64(g.u[Symbol(n)]) for n in res0.rownames]
+            res = doc_jacobian(file; wrt = wrt, u = u, t = Float64(g.t))
+            I, J, V = findnz(res.J)
+            got = Dict((res.rownames[I[k]], res.colnames[J[k]]) => V[k] for k in eachindex(I))
+            want = Dict((String(e[1]), String(e[2])) => Float64(e[3]) for e in g.entries)
+            @test keys(got) == keys(want)
+            @test all(isapprox(got[k], want[k]; rtol = 1.0e-10, atol = 1.0e-14) for k in keys(want))
+        end
+    else
+        @test_skip "needs EarthSciAST 0.16 (EarthSciAST#819)"
     end
 end
 
 @testset "parameters: array-parameter columns are real (no silent drop)" begin
-    file = fixture("forcing_bracket.esm")
-    res = doc_jacobian(file; wrt = :parameters, t = 0.37)
-    for i in 1:4
-        j = findfirst(==("E[$i]"), res.colnames)
-        @test j !== nothing
-        @test res.J[findfirst(==("c[$i]"), res.rownames), j] == 1.0
+    if ESAST_SETUP_GEOMETRY
+        file = fixture("forcing_bracket.esm")
+        res = doc_jacobian(file; wrt = :parameters, t = 0.37)
+        for i in 1:4
+            j = findfirst(==("E[$i]"), res.colnames)
+            @test j !== nothing
+            @test res.J[findfirst(==("c[$i]"), res.rownames), j] == 1.0
+        end
+        @test res.colnames ==
+            EarthSciASTDiff._column_names(jacobian_columns(sysview(file, "Bracket"); wrt = :parameters))
+    else
+        @test_skip "needs EarthSciAST 0.16 (EarthSciAST#819)"
     end
-    @test res.colnames ==
-        EarthSciASTDiff._column_names(jacobian_columns(sysview(file, "Bracket"); wrt = :parameters))
 end
 
 @testset "forcing: the Jᵀλ document is the transposed product" begin
-    file = fixture("forcing_bracket.esm")
-    _, u0, p, _, _ = tw_build(file)
-    u = u0 .* (0.5 .+ rand(length(u0)))
-    λ = randn(length(u0))
-    for wrt in FORCING_AXES
-        J = doc_jacobian(file; wrt = wrt, u = u, p = p, t = 0.37)
-        g, cols = doc_vjp(file, λ; wrt = wrt, u = u, p = p, t = 0.37)
-        @test cols == J.colnames
-        @test g ≈ Matrix(J.J)' * λ atol = 1.0e-13
+    if ESAST_SETUP_GEOMETRY
+        file = fixture("forcing_bracket.esm")
+        _, u0, p, _, _ = tw_build(file)
+        u = u0 .* (0.5 .+ rand(length(u0)))
+        λ = randn(length(u0))
+        for wrt in FORCING_AXES
+            J = doc_jacobian(file; wrt = wrt, u = u, p = p, t = 0.37)
+            g, cols = doc_vjp(file, λ; wrt = wrt, u = u, p = p, t = 0.37)
+            @test cols == J.colnames
+            @test g ≈ Matrix(J.J)' * λ atol = 1.0e-13
+        end
+    else
+        @test_skip "needs EarthSciAST 0.16 (EarthSciAST#819)"
     end
 end
 
@@ -332,10 +348,14 @@ end
 end
 
 @testset "forcing: rectangular axes carry no structure class" begin
-    file = fixture("forcing_bracket.esm")
-    @test doc_jacobian(file; wrt = :forcing).structure === nothing
-    @test doc_jacobian(file; wrt = :parameters).structure === nothing
-    @test doc_jacobian(file).structure isa Symbol
+    if ESAST_SETUP_GEOMETRY
+        file = fixture("forcing_bracket.esm")
+        @test doc_jacobian(file; wrt = :forcing).structure === nothing
+        @test doc_jacobian(file; wrt = :parameters).structure === nothing
+        @test doc_jacobian(file).structure isa Symbol
+    else
+        @test_skip "needs EarthSciAST 0.16 (EarthSciAST#819)"
+    end
 end
 
 @testset "forcing: the evaluation document keeps array defaults row-major" begin
@@ -350,4 +370,22 @@ end
     for n in ("E", "F", "G")
         @test back.models["JacobianEval"].variables[n].default == sv.variables[n].default
     end
+end
+
+@testset "parameters: a chosen parameter set (spec §4.3)" begin
+    file = fixture("forcing_bracket.esm")
+    sv = sysview(file, "Bracket")
+    golden_dir = joinpath(@__DIR__, "..", "..", "..", "tests", "goldens")
+    sub = jacobian_bands(sv; wrt = :parameters, parameters = ["E", "k"])
+    @test stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in sub]) ==
+        read(joinpath(golden_dir, "forcing_bracket.parameters-subset.bands.json"), String)
+    @test stable_json(jacobian_document(file, "Bracket"; wrt = :parameters, parameters = ["E", "k"])["jacobians"]["Bracket"]) ==
+        read(joinpath(golden_dir, "forcing_bracket.parameters-subset.block.json"), String)
+    @test sort(unique([en.v for en in sub])) == ["E", "k"]
+    # the chosen columns' entries are the full set's
+    full = jacobian_bands(sv; wrt = :parameters)
+    @test [EarthSciASTDiff.serialize_band(en) for en in full if en.v in ("E", "k")] ==
+        [EarthSciASTDiff.serialize_band(en) for en in sub]
+    @test_throws EarthSciASTDiff.BandError jacobian_bands(sv; wrt = :parameters, parameters = ["F"])
+    @test_throws EarthSciASTDiff.BandError jacobian_bands(sv; wrt = :parameters, parameters = ["c"])
 end

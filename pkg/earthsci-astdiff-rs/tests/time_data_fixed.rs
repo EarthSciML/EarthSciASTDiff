@@ -110,7 +110,7 @@ fn elementwise_read_at_a_cell_refuses_what_it_cannot_read() {
         1
     );
     let block = jacobian_block(&capture, Some("Box"), Wrt::Time, true, 12).unwrap();
-    let rhs = &block["companions"][0]["rhs"];
+    let rhs = &block["intermediates"][0]["rhs"];
     assert_eq!(rhs["output_idx"], json!(["_r1", "_r2"]));
     assert!(stable_json(rhs).contains("\"j\""));
     // the full index of an array inside the definition is a scalar
@@ -126,15 +126,21 @@ fn elementwise_read_at_a_cell_refuses_what_it_cannot_read() {
 
 #[test]
 fn companion_extents_are_read_or_refused() {
-    // operands of different extents: an undeclared shape is their union by
-    // index-set name, which extents alone cannot give
+    // operands over different index sets: an undeclared shape is their
+    // union by index-set name, in order of first appearance (esm-spec
+    // §4.3.4): `jr = Ea·cos(…) + Eb` spans [x, y], and its companion is read
+    // at the row's cell
     let mixed = variant(|m| {
         let cos = jr_t()["args"][1].clone();
         m["equations"][0]["rhs"] =
             json!({"op": "+", "args": [{"op": "*", "args": ["Ea", cos]}, "Eb"]});
     });
-    let err = jacobian_bands(&mixed, Some("Box"), Wrt::Time).unwrap_err();
-    assert!(err.to_string().contains("cannot be read"), "{err}");
+    let es = jacobian_bands(&mixed, Some("Box"), Wrt::Time).unwrap();
+    let reads = es
+        .iter()
+        .map(|en| earthsci_astdiff::serialize_band(en).to_string())
+        .collect::<String>();
+    assert!(reads.contains("_dt_jr\",\"i\",\"j\""), "{reads}");
 }
 
 #[test]
@@ -190,7 +196,7 @@ fn undeclared_observed_defined_by_an_array_reference() {
         ["a"]
     );
     let block = jacobian_block(&file, Some("M"), Wrt::Time, true, 12).unwrap();
-    let names: Vec<&str> = block["companions"]
+    let names: Vec<&str> = block["intermediates"]
         .as_array()
         .unwrap()
         .iter()
@@ -237,7 +243,7 @@ fn companions_keep_the_chain_as_named_steps() {
         fs::read_to_string(root().join("tests/goldens/tgrad_named_steps.time.bands.json")).unwrap();
     assert_eq!(text, want);
     let block = jacobian_block(&file, Some("Column"), Wrt::Time, true, 12).unwrap();
-    let comps = block["companions"].as_array().unwrap();
+    let comps = block["intermediates"].as_array().unwrap();
     let names: Vec<&str> = comps.iter().map(|c| c["name"].as_str().unwrap()).collect();
     let of: Vec<&str> = comps.iter().map(|c| c["of"].as_str().unwrap()).collect();
     assert_eq!(names, ["_dt_Tb", "_dt_kr", "_dt_w"]);
@@ -262,7 +268,7 @@ fn companions_keep_the_chain_as_named_steps() {
         12,
     )
     .unwrap();
-    let pnames: Vec<&str> = pblk["companions"]
+    let pnames: Vec<&str> = pblk["intermediates"]
         .as_array()
         .unwrap()
         .iter()
@@ -278,7 +284,7 @@ fn companion_name_is_clear_of_the_source() {
     d["models"]["Column"]["variables"]["_dt_w"] = json!({"type": "parameter", "default": 1.0});
     let file = earthsci_ast::load_string(&d.to_string()).expect("variant loads");
     let block = jacobian_block(&file, Some("Column"), Wrt::Time, true, 12).unwrap();
-    let names: Vec<&str> = block["companions"]
+    let names: Vec<&str> = block["intermediates"]
         .as_array()
         .unwrap()
         .iter()

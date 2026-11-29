@@ -78,7 +78,7 @@ end
 # entries without coefficients, for every model fixture above and the
 # flattened coupled document (the list the tests check, shared with them)
 include(joinpath(root, "pkg", "EarthSciASTDiff.jl", "test", "structure_fixtures.jl"))
-for name in (STRUCTURE_FIXTURES..., "recurrence_sweep", "pbl_rank1")
+for name in (STRUCTURE_FIXTURES..., "recurrence_sweep", "pbl_rank1", "diamond_chain")
     src = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     sv = name == "coupled_chem_advection" ? sysview(EarthSciAST.flatten(src)) :
         sysview(src, first(keys(src.models)))
@@ -120,6 +120,43 @@ let name = "two_shape_stencil"
     write(evpath, stable_json(first(EarthSciASTDiff._evaluation_document(sv, entries))))
     println("wrote ", path, ", ", evpath)
 end
+# a scalar definition read through its array parameters, at a use whose
+# bindings read the row index (spec §3.6): band definitions per site,
+# `pair.d_w.s<k>@<shape>`, composed at the use
+let name = "ref_array_param"
+    flat = EarthSciAST.flatten(EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm")))
+    sv = sysview(flat)
+    entries = jacobian_bands(sv)
+    path = joinpath(root, "tests", "goldens", "$name.bands.json")
+    write(path, stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in entries]))
+    evpath = joinpath(root, "tests", "goldens", "$name.evaldoc.json")
+    write(evpath, stable_json(first(EarthSciASTDiff._evaluation_document(sv, entries))))
+    # second order: a reference in a first-order coefficient whose bindings
+    # read the band's row names
+    p2 = joinpath(root, "tests", "goldens", "$name.states-states.bands.json")
+    src = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
+    e2 = jacobian_bands2(src, "M"; wrt = (:states, :states))
+    write(p2, stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in e2]))
+    println("wrote ", path, ", ", evpath, ", ", p2)
+end
+# An observed declared without a shape spanning the union of its operands'
+# index sets (esm-spec §4.3.4: `src = Ea + Eb` over [x, y]) on the
+# parameters pairs: bands and block only (no evaluator reads it yet).
+let name = "tgrad_data_fixed"
+    src = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
+    m = first(keys(src.models))
+    for wrt in ((:states, :parameters), (:time, :parameters))
+        tag = "$(wrt[1])-$(wrt[2])"
+        e2 = jacobian_bands2(src, m; wrt = wrt)
+        write(
+            joinpath(root, "tests", "goldens", "$name.$tag.bands.json"),
+            stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in e2])
+        )
+        doc = jacobian_document(src, m; wrt = Pair(wrt...))
+        write(joinpath(root, "tests", "goldens", "$name.$tag.block.json"), stable_json(doc["jacobians"][m]))
+    end
+    println("wrote ", name, ".{states,time}-parameters.{bands,block}.json")
+end
 # Time bands with data held fixed (spec §4.2): the band list only, which
 # every binding must reproduce byte for byte (tests/README.md).
 let name = "tgrad_data_fixed"
@@ -147,6 +184,54 @@ let name = "makearray_of_reads"
     write(path, stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in entries]))
     println("wrote ", path)
 end
+# A regrid through a spatial overlap join (spec §3.5): the bands of the
+# states and parameters axes, their evaluation documents, and the Jv / Jᵀλ
+# documents of both, all carrying the join (tests/README.md).
+let name = "join_regrid"
+    file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
+    sv = sysview(file, "Regrid")
+    for wrt in (:states, :parameters)
+        tag = wrt == :states ? "" : ".$wrt"
+        gold(kind) = joinpath(root, "tests", "goldens", "$name$tag.$kind.json")
+        entries = jacobian_bands(sv; wrt = wrt)
+        write(gold("bands"), stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in entries]))
+        write(gold("block"), stable_json(jacobian_document(file, "Regrid"; wrt = wrt)["jacobians"]["Regrid"]))
+        evdoc, _ = EarthSciASTDiff._evaluation_document(sv, entries)
+        write(gold("evaldoc"), stable_json(evdoc))
+        for (kind, build) in (("jvp", jvp_document), ("vjp", vjp_document))
+            doc, _ = build(file; wrt = wrt)
+            write(gold("$kind.evaldoc"), stable_json(doc))
+        end
+        println("wrote ", name, tag, ".{bands,block,evaldoc,jvp.evaldoc,vjp.evaldoc}.json")
+    end
+end
+# A derivative through two joined sums (spec §3.5): the band lists of the
+# states and parameters axes, each band through both joins carrying both
+# joins' clauses.
+let name = "join_two_levels"
+    file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
+    sv = sysview(file, "Regrid")
+    for (wrt, tag) in ((:states, ""), (:parameters, ".parameters"))
+        entries = jacobian_bands(sv; wrt = wrt)
+        write(
+            joinpath(root, "tests", "goldens", "$name$tag.bands.json"),
+            stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in entries])
+        )
+    end
+    println("wrote ", name, "{,.parameters}.bands.json")
+end
+# A chosen parameter set (spec §4.3): the forcing fixture's parameters axis
+# over `E` and `k` only.
+let name = "forcing_bracket"
+    file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
+    sv = sysview(file, "Bracket")
+    gold(kind) = joinpath(root, "tests", "goldens", "$name.parameters-subset.$kind.json")
+    entries = jacobian_bands(sv; wrt = :parameters, parameters = ["E", "k"])
+    write(gold("bands"), stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in entries]))
+    doc = jacobian_document(file, "Bracket"; wrt = :parameters, parameters = ["E", "k"])
+    write(gold("block"), stable_json(doc["jacobians"]["Bracket"]))
+    println("wrote ", name, ".parameters-subset.{bands,block}.json")
+end
 # the other axes: `<name>.<axis>.*` goldens. Time-derivative bands (spec §4.2)
 # for the fixtures whose right-hand side reads `t` explicitly; forcing and
 # parameter bands (spec §4.3, array parameters as real columns) for the
@@ -155,6 +240,7 @@ end
 for (name, wrt) in (
         ("tgrad_photolysis", :time),
         ("tgrad_named_steps", :time),
+        ("tgrad_surface", :time),
         ("forcing_bracket", :forcing),
         ("forcing_bracket", :parameters),
         ("recurrence_sweep", :parameters),
@@ -221,6 +307,7 @@ for (name, wrt) in (
         ("forcing_bracket", :states), ("filtered_scan", :states),
         ("semiring_reduce", :states), ("tgrad_photolysis", :time),
         ("tgrad_named_steps", :time),
+        ("tgrad_surface", :time),
         ("pre_operator", :states),
         ("forcing_bracket", :forcing), ("forcing_bracket", :parameters),
         ("recurrence_sweep", :states), ("recurrence_sweep", :parameters),
@@ -253,6 +340,8 @@ for (name, wrt) in (
         ("pre_operator", (:states, :states)),
         ("recurrence_sweep", (:states, :states)),
         ("recurrence_sweep", (:states, :parameters)),
+        ("tgrad_data_fixed", (:states, :parameters)),
+        ("tgrad_data_fixed", (:time, :parameters)),
     )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     forms = wrt == (:states, :states) ? (:contract, :symmetric) : (:contract,)

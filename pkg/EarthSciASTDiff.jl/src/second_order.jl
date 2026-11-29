@@ -68,8 +68,8 @@ jacobian_bands2(file::EarthSciAST.EsmFile, model_name; kw...) =
     jacobian_bands2(sysview(file, model_name); kw...)
 jacobian_bands2(flat::EarthSciAST.FlattenedSystem; kw...) =
     jacobian_bands2(sysview(flat); kw...)
-jacobian_bands2(sv::SysView; wrt = (:states, :states), forcing = nothing) =
-    last(_bands2(sv, _axis_pair(wrt)..., forcing))
+jacobian_bands2(sv::SysView; wrt = (:states, :states), forcing = nothing, parameters = nothing) =
+    last(_bands2(_with_parameters(sv, parameters), _axis_pair(wrt)..., forcing))
 
 # (extended first-order system, second-order entries). The first-order pass
 # inlines the observed that move with EITHER axis: one that reads only
@@ -91,6 +91,15 @@ function _bands2(sv::SysView, a1::Symbol, a2::Symbol, forcing, memo::_FirstOrder
             tp = JacEntry2[JacEntry2(en.u, en.v, en.w, _intern_band(t, en.band), en.ncol) for en in tp]
             return ExtendedBands(Recurrence[], JacEntry[], JacEntry[], Int[], Dict{String, String}()), tp
         end
+    end
+    # A pair with no active recurrence keeps both axes' named steps (§4.4).
+    pp = _pair_steps_bands(sv, a1, a2, forcing, memo, t2)
+    if pp !== nothing
+        e1, ps = pp
+        a2 in (:parameters, :forcing) && foreach(_check_closed_col2, ps)
+        t = _Interner()
+        ps = JacEntry2[JacEntry2(en.u, en.v, en.w, _intern_band(t, en.band), en.ncol) for en in ps]
+        return e1, ps
     end
     e1 = _first_order_ext!(memo, sv, a1, a2, forcing, t2)
     tset = union(Set{String}(t2), Set{String}(r.name for r in e1.recurrences))
@@ -114,6 +123,70 @@ function _bands2(sv::SysView, a1::Symbol, a2::Symbol, forcing, memo::_FirstOrder
     return e1, out
 end
 
+# A pair `[a1, a2]` (a1 not `"time"`) by named steps (§4.4, §4.6): the `a1`
+# pass keeps its named steps, and its named intermediates are observed of a
+# named-steps pass over the `a2` targets. Each first-order coefficient's
+# bands with respect to an `a2` target are its own; with respect to an
+# observed or intermediate that moves with `a2`, they are composed with that
+# column's composed `a2` bands — nothing is inlined. The first-order column
+# indices come first in every band's `cidx` (the pair's `col_idx`). Bands of
+# one entry and second column are combined and merged as on a first-order
+# row. `nothing` when a recurrence is active on either axis: that pair keeps
+# the inlining path.
+function _pair_steps_bands(sv::SysView, a1::Symbol, a2::Symbol, forcing, memo, t2)
+    info = _rec_info!(memo, sv)
+    if !isempty(info.recs)
+        t1 = _targets(sv, a1, forcing, info.obs)
+        isempty(_active(info.recs, info.obs, union(Set{String}(t1), Set{String}(t2)))) || return nothing
+    end
+    ext = _extended_pass(sv, info.ctx, info.obs, a1, forcing, String[]; info = info)
+    e1 = ext.rows
+    inter = Dict{String, ASTExpr}(
+        n => d for (n, _, d, k) in _intermediates(sv, e1; forcing = forcing, info = info) if k == 1
+    )
+    rn = Set{String}(r.name for r in info.recs)
+    obs = Dict{String, ASTExpr}(k => v for (k, v) in info.obs if !(k in rn))
+    merge!(obs, inter)
+    st = _steps_setup(
+        sv, info.ctx, obs, t2, _declared_scalars(sv, info.obs), true; letter = _STEP_LETTER[a2]
+    )
+    ctx = st.ctx
+    out = JacEntry2[]
+    for en in e1
+        b = en.band
+        n = length(b.cidx)
+        coef = _with_layer(ctx.refs) do
+            inline_observed(
+                b.coef, st.inline; shapes = ctx.shapes, axes = ctx.axes,
+                rank_obs = merge(info.obs, inter), scalars = st.scalars
+            )
+        end
+        b0 = _rebuild(b; coef = coef)
+        bycol = Dict{String, Vector{Band}}()
+        for x in sort!(String[v for v in free_variables(coef) if v in st.targets || v in st.cols])
+            bs = _coef_bands(b0, x, ctx)
+            if x in st.targets
+                append!(get!(bycol, x, Band[]), bs)
+                continue
+            end
+            inner = _steps_composed!(st, x)
+            outer = Band[_rebuild(y; cidx = y.cidx[(n + 1):end]) for y in bs]
+            for w in sort!(unique(String[e.v for e in inner]))
+                ib = Band[e.band for e in inner if e.v == w]
+                for z in _compose(outer, ib, w, ctx, true)
+                    push!(get!(bycol, w, Band[]), _steps_sum_free(_rebuild(z; cidx = vcat(b.cidx, z.cidx)), true))
+                end
+            end
+        end
+        for w in sort!(collect(keys(bycol)))
+            for y in merge_bands(_steps_combine(bycol[w], true))
+                push!(out, JacEntry2(en.u, en.v, w, normalize_band(y), n))
+            end
+        end
+    end
+    return ext, out
+end
+
 # One band per site of `w` in a first-order coefficient, broadcast over the
 # entry's rows: `_scalar_bands!` with the entry's contracted names bound too.
 # A coefficient may hold operator references (operator_refs.jl): scalar ones
@@ -126,23 +199,34 @@ function _coef_bands(b::Band, w::String, ctx::Ctx)
     return _with_layer(L) do
         out = Band[]
         for (rows2, body) in clip_regions(b.coef, b.ridx, b.rows)
-            body2, ps = _abstract_refs(L, body, ctx)
+            # a band's row and contracted names index its coefficient as an
+            # enclosing faq's would: a reference reading them is an
+            # intermediate over them (§3.6)
+            scope = Pair{String, Any}[]
+            for (k, r) in enumerate(b.ridx)
+                r isa String && push!(scope, r => Any[rows2[k][1], rows2[k][2]])
+            end
+            for (n, lo, hi) in b.contracted
+                push!(scope, n => Any[lo, hi])
+            end
+            body2, ps = _abstract_refs(L, body, ctx; v = w, scope = scope)
             if isempty(ps)
                 append!(out, _coef_site_bands(b, [(rows2, body)], w, ctx))
                 continue
             end
             shapes = copy(ctx.shapes); origins = copy(ctx.origins)
-            for (n, (_, ext, org)) in ps
-                shapes[n] = ext; origins[n] = org
+            for (n, P) in ps
+                shapes[n] = P.ext; origins[n] = P.org
             end
             ctx2 = Ctx(ctx.index_sets, shapes, ctx.params, L, origins, ctx.axes)
             fv = free_variables(body2)
             got = Band[]
             w in fv && append!(got, _coef_site_bands(b, [(rows2, body2)], w, ctx2))
-            for (n, (r, _, _)) in ps
-                (n in fv && w in free_variables(r)) || continue
-                inner = _ref_value_bands(L, r, w, ctx, true)
+            for (n, P) in ps
+                (n in fv && w in free_variables(P.ref)) || continue
+                inner = _ref_value_bands(L, P.ref, w, ctx, true)
                 isempty(inner) && continue
+                inner = Band[_one_hot_band(_with_scope(x, P), w, ctx) for x in inner]
                 # the bands of the coefficient with respect to the
                 # intermediate, their columns its cells only
                 outer = Band[
@@ -153,8 +237,7 @@ function _coef_bands(b::Band, w::String, ctx::Ctx)
                     push!(got, _rebuild(x; cidx = vcat(b.cidx, x.cidx)))
                 end
             end
-            restore = Dict{String, ASTExpr}(n => r for (n, (r, _, _)) in ps)
-            append!(out, Band[_restore(x, restore) for x in got])
+            append!(out, Band[_restore(x, ps) for x in got])
         end
         return out
     end
@@ -180,7 +263,7 @@ function _coef_site_bands(b::Band, pieces, w::String, ctx::Ctx)
             c2, coef2, contracted = _one_hot(c2, coef2, vcat(b.contracted, extra), b.ridx, w, ctx)
             push!(
                 out, Band(
-                    rows2, b.ridx, vcat(b.cidx, c2), coef2, contracted, _conj(b.guard, g)
+                    rows2, b.ridx, vcat(b.cidx, c2), coef2, contracted, _conj(b.guard, g), b.join
                 )
             )
         end
@@ -232,6 +315,10 @@ function serialize_band(en::JacEntry2)
     isempty(b.contracted) ||
         (d["contracted"] = Any[Any[n, lo, hi] for (n, lo, hi) in b.contracted])
     b.guard === nothing || (d["where"] = _ser_expr(b.guard))
+    if b.join !== nothing
+        d["join"] = b.join[1]
+        d["join_ranges"] = OrderedDict{String, Any}(b.join[2]...)
+    end
     return d
 end
 
@@ -266,8 +353,8 @@ function _jacobian_block(
         through ? nothing : _structure2(e1.rows, entries, sv, a1, memo), cse, cse_min_nodes
     )
     through && (block["recurrences"] = _recurrences_field(e1.recurrences))
-    comps = _time_companions(sv, entries; info = _rec_info!(memo, sv))
-    isempty(comps) || (block["companions"] = _companions_field(comps))
+    comps = _intermediates(sv, entries; forcing = forcing, info = _rec_info!(memo, sv))
+    isempty(comps) || (block["intermediates"] = _companions_field(comps))
     return block
 end
 

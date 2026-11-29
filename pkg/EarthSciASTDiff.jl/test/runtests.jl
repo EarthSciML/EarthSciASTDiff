@@ -24,6 +24,20 @@ tw_build(input; kw...) = EarthSciASTDiff._tree_walk_build(input; kw...)
 
 include("docvals.jl")
 
+# EarthSciAST before 0.16 refuses to build a setup variable that reads
+# something moving with a state through a chain (fixed by EarthSciAST#819,
+# released in 0.16.0), which the documents built from these fixtures carry:
+# on 0.15 the tests that build them skip.
+const ESAST_SETUP_GEOMETRY = pkgversion(EarthSciAST) >= v"0.16"
+# the second-order (fixture, axis pair)s whose documents need it
+const SETUP_GEOMETRY_PAIRS = (
+    ("forcing_bracket", (:time, :parameters)),
+    ("tgrad_named_steps", (:time, :parameters)),
+    ("tgrad_data_fixed", (:states, :parameters)),
+    ("tgrad_data_fixed", (:time, :parameters)),
+)
+needs_setup_geometry(name, wrt) = !ESAST_SETUP_GEOMETRY && (name, wrt) in SETUP_GEOMETRY_PAIRS
+
 # The native compiler declines a model whose coefficients carry a filtered or
 # non-`+` faq node (`compiler_refused_rule`); the interpreter evaluates them.
 _hkw(name) = name in ("filtered_scan", "semiring_reduce") ?
@@ -66,6 +80,9 @@ end
     include("scatter_test.jl")
     include("source_layout_test.jl")
     include("operator_refs_test.jl")
+    include("steps_test.jl")
+    include("join_test.jl")
     include("makearray_of_reads_test.jl")
+    include("guarded_quotient_test.jl")
     include("zero_power_test.jl")
 end

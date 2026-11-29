@@ -31,6 +31,9 @@ class SysView:
     # flattened system carries none. The derived documents copy the entries a
     # data-fed parameter names (spec §8.1).
     data_sources: object = None
+    # the parameter set (spec §4.3): the columns of the parameters axis,
+    # None for every parameter outside the forcing set
+    parameters: object = None
 
 
 def _only_model(file: EsmFile) -> str:
@@ -39,7 +42,7 @@ def _only_model(file: EsmFile) -> str:
     return next(iter(file.models))
 
 
-def sysview(obj, model_name: str | None = None, data_sources=None) -> SysView:
+def sysview(obj, model_name: str | None = None, data_sources=None, parameters=None) -> SysView:
     """View a model of an ``EsmFile``, or a ``FlattenedSystem``, for differentiation.
 
     **Parameters**
@@ -53,11 +56,23 @@ def sysview(obj, model_name: str | None = None, data_sources=None) -> SysView:
       (spec §8.1). ``None`` keeps the input's own: an ``EsmFile``'s, none for
       a flattened system, which does not carry them, so pass the flattened
       document's when its parameters read data.
+    - ``parameters`` — the parameter set (spec §4.3): the names whose cells
+      are the columns of the ``"parameters"`` axis. ``None`` keeps the
+      input's own, for an ``EsmFile`` or flattened system every parameter
+      outside the forcing set.
     """
-    if isinstance(obj, SysView):
-        if data_sources is None:
-            return obj
-        return dataclasses.replace(obj, data_sources=data_sources)
+    if not isinstance(obj, SysView):
+        obj = _sysview(obj, model_name, data_sources)
+    elif data_sources is not None:
+        obj = dataclasses.replace(obj, data_sources=data_sources)
+    if parameters is None:
+        return obj
+    if isinstance(parameters, str):
+        parameters = [parameters]
+    return dataclasses.replace(obj, parameters=sorted({str(p) for p in parameters}))
+
+
+def _sysview(obj, model_name, data_sources) -> SysView:
     if isinstance(obj, EsmFile):
         expanded = expand_document(obj)
         name = model_name if model_name is not None else _only_model(expanded)
@@ -206,7 +221,75 @@ def ctx_of(sv: SysView) -> Ctx:
                 axes[str(n)] = [str(x) for x in shape]
         if _var_type(var) == "parameter":
             params.add(str(n))
+    _undeclared_axes(shapes, axes, sv, isets)
     return Ctx(isets, shapes, params, axes)
+
+
+_NOT_ELEMENTWISE = {"faq", "makearray", "const", "reshape", "transpose", "concat", "broadcast"}
+_REF_OPS = {"apply_operator", "apply_expression_template"}
+
+
+def _undeclared_axes(shapes: dict, axes: dict, sv, isets: dict) -> None:
+    """esm-spec §4.3.4: an observed declared without a shape and defined by a
+    bare elementwise equation spans the UNION of its named operands' index
+    sets, in order of first appearance. When every array operand on its
+    value path names its index sets, the observed takes them as its axes and
+    extents; otherwise it keeps none (system.jl ``_undeclared_axes!``)."""
+    defs: dict = {}
+    for eq in sv.equations:
+        n = lhs_definition(eq)
+        if n is None:
+            continue
+        var = sv.variables.get(n)
+        if var is not None and getattr(var, "shape", None) is None:
+            defs[n] = eq.rhs
+    if not defs:
+        return
+    memo: dict = {}
+
+    def ax(e, seen):
+        if isinstance(e, str):
+            if e in axes:
+                return axes[e]
+            if e in shapes:
+                return None
+            if e not in defs:
+                return []
+            if e in memo:
+                return memo[e]
+            if e in seen:
+                return None
+            seen.add(e)
+            r = ax(defs[e], seen)
+            seen.discard(e)
+            memo[e] = r
+            return r
+        if isinstance(e, ExprNode):
+            if e.op == "index":
+                b = e.args[0]
+                if not isinstance(b, str):
+                    return None
+                bx = ax(b, seen)
+                if bx is None:
+                    return None
+                return [] if len(e.args) - 1 == len(bx) else None
+            if e.op in _NOT_ELEMENTWISE or e.op in _REF_OPS:
+                return None
+            out: list = []
+            for a in e.args:
+                r = ax(a, seen)
+                if r is None:
+                    return None
+                out += [x for x in r if x not in out]
+            return out
+        return []
+
+    for n in sorted(defs):
+        r = ax(n, set())
+        if not r or not all(x in isets for x in r):
+            continue
+        axes[n] = r
+        shapes[n] = [isets[x] for x in r]
 
 
 def lhs_state(eq) -> str | None:

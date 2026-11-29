@@ -95,8 +95,12 @@ Cross-language test surface for EarthSciASTDiff (mirrors EarthSciAST's
     loss rate `jr = J0·max(0, cos(ω t))` declared without a shape and read at
     a cell (`index(jr, i, j)`), and a source `src = Ea + Eb` of parameters
     only, with operands of different rank, which the time axis must not
-    follow. Its only golden, `tgrad_data_fixed.time.bands.json`, is checked
-    byte for byte by every binding
+    follow. Its time golden, `tgrad_data_fixed.time.bands.json`, is checked
+    byte for byte by every binding. On the (states, parameters) and (time,
+    parameters) pairs `src` spans the union of its operands' index sets
+    (esm-spec §4.3.4), [x, y]: bands, blocks and hvp documents byte for
+    byte, and values (`*.hvals.json`) minted on EarthSciAST main plus
+    EarthSciAST#819 (the Julia tests need both until #819 is released)
   - `tgrad_named_steps.esm` — time companions (spec §4.2): a scalar
     time-interpolation weight `w`, an array blend `Tb` of two temperature
     records by `w`, a rate `kr` of `Tb`, a state `c` reading `kr` at its
@@ -107,6 +111,42 @@ Cross-language test surface for EarthSciASTDiff (mirrors EarthSciAST's
     are checked byte for byte (values to 1e-10) by every binding, and each
     checks `f_t` against a central difference in `t` of the source
     right-hand side
+  - `tgrad_surface.esm` — a time-dependent source that exists only at the
+    surface (a `makearray` region one cell thick along `lev`) divided by an
+    observed pressure thickness read at level 1: its time companion is one
+    `faq` over the shape reading a `makearray` of that region, never a
+    whole-shape gate. Its `.time.{bands,block,evaldoc,jvp.evaldoc,
+    vjp.evaldoc,jvals}.json` goldens are checked byte for byte by every
+    binding, and the Julia reference checks `f_t` against a central
+    difference in `t`
+  - `ref_array_param.esm` — a scalar operator definition read through its
+    array parameters (spec §3.6): at sites directly, under a sum over `i` in
+    its body, and through a nested definition it passes one to whole, used
+    inside each row's own `faq` with bindings that read the row index, once
+    with an array-expression argument. Its `.bands.json` and `.evaldoc.json`
+    goldens (derived definitions `pair.d_w.s<k>@<shape>`) are checked byte
+    for byte by Julia and Rust (Python expands references at load); the
+    Julia reference checks points and values against the expanded system
+  - `join_regrid.esm` — a regrid through a spatial overlap join (spec
+    §3.5): six points binned into four cells, the join of the points'
+    (X, Y) and the cells' envelopes the sum's only gate, reading a state
+    and an array parameter. Its `.{bands,block,evaldoc,jvp.evaldoc,
+    vjp.evaldoc}.json` and `.parameters.*` goldens are checked byte for byte
+    by every binding; the Julia reference checks the values against central
+    differences of the source and Jᵀλ against them
+  - `join_two_levels.esm` — a derivative through two joined sums (spec
+    §3.5): `join_regrid`'s six points binned into four cells, then the four
+    cells binned into two coarse cells by a second overlap join of the cell
+    centres and the coarse envelopes. Its `.bands.json` and
+    `.parameters.bands.json` goldens (bands through both joins carry both
+    joins' clauses) are checked byte for byte by every binding; the Julia
+    reference checks the state and parameter columns against central
+    differences of the source
+  - `diamond_chain.esm` — named steps (spec §4.6): twelve levels of two
+    observed, each reading both of the level below (2^12 paths when
+    inlined). Its structure-only golden, `diamond_chain.structure.bands.json`,
+    is checked byte for byte by every binding, and the Julia reference
+    checks its points against the inlined right-hand side's
   - `elementwise_aligned.esm` — an elementwise observed read at a cell whose
     array operands are aligned by index-set name (esm-spec §4.3.4): `w` over
     `[x, y]` is `c·q + k + r`, with `q` over `[y]` (the second axis, so
@@ -160,6 +200,13 @@ Cross-language test surface for EarthSciASTDiff (mirrors EarthSciAST's
   state (Julia-produced via `scripts/regenerate-value-goldens.jl`); bindings'
   value tests must reproduce the exact (row, col) key set and every
   value to 1e-10 relative — bit-equality across runtimes is not required.
+  - `guarded_quotient.esm` — a guarded quotient, as MOSAIC's MTEM
+    sulfate-poor log gamma is (spec §3.6): `lg = x[1]/s` with `s = 0`, read
+    only through `g = ifelse(s > 0, 10^lg, 1)`. The composed derivative of
+    `g` through `lg` must keep the guard outside the product with `_du_lg`,
+    which is NaN there. Its golden, `guarded_quotient.points.json`, holds
+    the exact derivatives with the guard holding (`c = 0`) and open
+    (`c = 1`, matching central differences); every binding checks them
   - `zero_power_product.esm` — a product over ions of `m^stoich` with a
     parameter exponent (spec §3, `^`) at a state where one ion is absent
     (`m[1] = 0`) and some exponents are 0, where `x·b^(x−1)` would be

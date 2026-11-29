@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use earthsci_ast::extension::types::RangeSpec;
 use earthsci_ast::free_variables;
+use earthsci_ast::RegionBound;
 use earthsci_ast::{Expr, ExpressionNode};
 use serde_json::{json, Map, Value};
 
@@ -166,7 +167,7 @@ fn refuse(o: &str) -> BandError {
 /// read at build time (operands of different extents, whose union needs
 /// index-set names; a partial `index` read) is refused: its companion has
 /// no shape.
-fn obs_extents(
+pub(crate) fn obs_extents(
     o: &str,
     sv: &SysView,
     obs: &HashMap<String, Expr>,
@@ -177,11 +178,13 @@ fn obs_extents(
     if let Some(s) = ctx.shapes.get(o) {
         return Ok(s.clone());
     }
-    let Some(var) = sv.variables.get(o) else {
-        return Ok(Vec::new());
-    };
-    if var.shape.is_some() {
-        return Ok(Vec::new()); // declared `[]`: a scalar
+    // a named intermediate (a time pair's `a2` steps, §4.4) is no variable
+    // of the view: declared without a shape, its extents are its
+    // definition's
+    match sv.variables.get(o) {
+        None if !obs.contains_key(o) => return Ok(Vec::new()),
+        Some(var) if var.shape.is_some() => return Ok(Vec::new()), // declared `[]`
+        _ => {}
     }
     let Some(def) = obs.get(o) else {
         return Ok(Vec::new());
@@ -285,7 +288,7 @@ fn expr_extents(
     Ok(out)
 }
 
-fn faq_over(names: &[String], shape: &[i64], body: Expr) -> Expr {
+pub(crate) fn faq_over(names: &[String], shape: &[i64], body: Expr) -> Expr {
     let ranges: HashMap<String, RangeSpec> = names
         .iter()
         .zip(shape)
@@ -300,7 +303,7 @@ fn faq_over(names: &[String], shape: &[i64], body: Expr) -> Expr {
     })
 }
 
-fn index_of(name: &str, idx: Vec<Expr>) -> Expr {
+pub(crate) fn index_of(name: &str, idx: Vec<Expr>) -> Expr {
     let mut args = vec![Expr::Variable(name.to_string())];
     args.extend(idx);
     op("index", args)
@@ -341,7 +344,7 @@ pub(crate) fn companion_bands(cs: &mut Companions, o: &str) -> R<Vec<Band>> {
 /// The row index names of a companion row: the definition's own output
 /// indices when it is a `faq` naming one per dimension, else `_r<d>` clear
 /// of every name of the definition.
-fn row_names_of(def: &Expr, k: usize) -> Vec<String> {
+pub(crate) fn row_names_of(def: &Expr, k: usize) -> Vec<String> {
     if let Expr::Operator(n) = def {
         if n.op == "faq" {
             let oi = n.output_idx.clone().unwrap_or_default();
@@ -404,6 +407,11 @@ pub(crate) fn time_row_bands(
         let shape_v = cs.ctx.shapes.get(v).cloned().unwrap_or_default();
         let name = cs.names[v].clone();
         for b in &bs {
+            if b.join.is_some() {
+                return Err(BandError(
+                    "a time companion read through a joined faq node is not supported".into(),
+                ));
+            }
             out.push(through_companion(b, v, &name, &shape_v, cs.co)?);
         }
     }
@@ -434,6 +442,7 @@ pub(crate) fn through_companion(b: &Band, o: &str, name: &str, shape: &[i64], co
             } else {
                 None
             },
+            join: None,
         });
     }
     let read = if b.cidx.is_empty() {
@@ -464,6 +473,7 @@ pub(crate) fn through_companion(b: &Band, o: &str, name: &str, shape: &[i64], co
             coef: term,
             contracted: Vec::new(),
             guard: b.guard.clone(),
+            join: None,
         });
     }
     let ranges: HashMap<String, RangeSpec> = b
@@ -487,6 +497,7 @@ pub(crate) fn through_companion(b: &Band, o: &str, name: &str, shape: &[i64], co
         coef: sum,
         contracted: Vec::new(),
         guard: None,
+        join: None,
     })
 }
 
@@ -598,26 +609,22 @@ fn companion_definition(bs: &[Band], shape: &[i64]) -> Expr {
                 .collect()
         }
     };
-    let mut ts = Vec::new();
+    // each band: its box over the shape and its term (row names unified,
+    // gated by its `where` only)
+    let mut boxes: Vec<Vec<(i64, i64)>> = Vec::new();
+    let mut terms: Vec<Expr> = Vec::new();
     for b in bs {
         let mut m = HashMap::new();
-        let mut conds = Vec::new();
+        let mut bx = Vec::new();
         for d in 0..k {
-            let (lo, hi) = b.rows[d];
-            let x = Expr::Variable(names[d].clone());
             match &b.ridx[d] {
                 RIdx::Name(r) => {
                     if *r != names[d] {
-                        m.insert(r.clone(), x.clone());
+                        m.insert(r.clone(), Expr::Variable(names[d].clone()));
                     }
-                    if lo > 1 {
-                        conds.push(op(">=", vec![x.clone(), Expr::Integer(lo)]));
-                    }
-                    if hi < shape[d] {
-                        conds.push(op("<=", vec![x.clone(), Expr::Integer(hi)]));
-                    }
+                    bx.push(b.rows[d]);
                 }
-                RIdx::Fixed(c) => conds.push(op("==", vec![x.clone(), Expr::Integer(*c)])),
+                RIdx::Fixed(c) => bx.push((*c, *c)),
             }
         }
         let coef = if m.is_empty() {
@@ -625,26 +632,129 @@ fn companion_definition(bs: &[Band], shape: &[i64]) -> Expr {
         } else {
             subst_free(&b.coef, &m)
         };
-        if let Some(g) = &b.guard {
-            let g = if m.is_empty() {
-                g.clone()
-            } else {
-                subst_free(g, &m)
-            };
-            conds.extend(conjuncts(&g));
-        }
-        ts.push(gate(coef, conds));
+        let conds = match &b.guard {
+            None => Vec::new(),
+            Some(g) => {
+                let g = if m.is_empty() {
+                    g.clone()
+                } else {
+                    subst_free(g, &m)
+                };
+                conjuncts(&g)
+            }
+        };
+        boxes.push(bx);
+        terms.push(gate(coef, conds));
     }
-    faq_over(&names, shape, sum(ts))
+    let faq_box = |bx: &[(i64, i64)], body: Expr| -> Expr {
+        let ranges: HashMap<String, RangeSpec> = names
+            .iter()
+            .zip(bx)
+            .map(|(n, (lo, hi))| (n.clone(), RangeSpec::Interval([*lo, *hi])))
+            .collect();
+        Expr::operator(ExpressionNode {
+            op: "faq".into(),
+            output_idx: Some(names.clone()),
+            expr: Some(Box::new(body)),
+            ranges: Some(ranges),
+            ..Default::default()
+        })
+    };
+    let full: Vec<(i64, i64)> = shape.iter().map(|n| (1, *n)).collect();
+    if boxes.iter().all(|bx| *bx == full) {
+        return faq_box(&full, sum(terms));
+    }
+    // A region narrower than the shape: a `makearray`, never a whole-shape
+    // gate (a reader built per cell, a lane program, needs the region). The
+    // boxes are cut at every box's bounds into disjoint cells, each the sum
+    // of the bands that cover it, over zero where none does
+    // (companions.jl `_companion_definition`).
+    let cuts: Vec<Vec<i64>> = (0..k)
+        .map(|d| {
+            let mut c = vec![1, shape[d] + 1];
+            for bx in &boxes {
+                c.push(bx[d].0);
+                c.push(bx[d].1 + 1);
+            }
+            c.sort();
+            c.dedup();
+            c
+        })
+        .collect();
+    let mut regions = Vec::new();
+    let mut values = Vec::new();
+    let mut ncells: i64 = 0;
+    // cells in lexicographic order, the first dimension slowest
+    let mut pos = vec![0usize; k];
+    'cells: loop {
+        let cell: Vec<(i64, i64)> = (0..k)
+            .map(|d| (cuts[d][pos[d]], cuts[d][pos[d] + 1] - 1))
+            .collect();
+        let cover: Vec<usize> = boxes
+            .iter()
+            .enumerate()
+            .filter(|(_, bx)| (0..k).all(|d| bx[d].0 <= cell[d].0 && cell[d].1 <= bx[d].1))
+            .map(|(i, _)| i)
+            .collect();
+        if !cover.is_empty() {
+            ncells += cell.iter().map(|(lo, hi)| hi - lo + 1).product::<i64>();
+            regions.push(cell.iter().map(|(lo, hi)| [*lo, *hi]).collect::<Vec<_>>());
+            values.push(faq_box(
+                &cell,
+                sum(cover.iter().map(|&i| terms[i].clone()).collect()),
+            ));
+        }
+        let mut d = k;
+        loop {
+            if d == 0 {
+                break 'cells;
+            }
+            d -= 1;
+            pos[d] += 1;
+            if pos[d] + 1 < cuts[d].len() {
+                break;
+            }
+            pos[d] = 0;
+        }
+    }
+    if ncells < shape.iter().product::<i64>() {
+        regions.insert(0, shape.iter().map(|n| [1, *n]).collect());
+        values.insert(0, Expr::Integer(0));
+    }
+    region_array(regions, values, shape)
+}
+
+/// An array over `shape` given by `makearray` regions: one `faq` over the
+/// whole extent whose body reads the `makearray` at its own cell, so the
+/// definition stays an array aggregate (a lane program builds an observed
+/// only from one) while each region keeps its own box. Its names are
+/// `_m<d>`, `_` appended until clear of every name of the regions' values
+/// (companions.jl `_region_array`).
+pub(crate) fn region_array(regions: Vec<Vec<[i64; 2]>>, values: Vec<Expr>, shape: &[i64]) -> Expr {
+    let mut taken = HashSet::new();
+    for v in &values {
+        all_names(v, &mut taken);
+    }
+    let names: Vec<String> = (1..=shape.len())
+        .map(|d| fresh(&mut taken, &format!("_m{d}"), "_"))
+        .collect();
+    let ma = makearray_of(regions, values);
+    let mut args = vec![ma];
+    args.extend(names.iter().map(|n| Expr::Variable(n.clone())));
+    faq_over(&names, shape, op("index", args))
 }
 
 /// The companions the band list `bands` reads, directly or through other
 /// companions' definitions, as `(name, observed, definition)` in the
-/// observed's name order — what the block's `companions` field and every
+/// observed's name order — what the block's `intermediates` field and every
 /// derived document of the list carry (spec §4.2, §8.1). Empty unless some
 /// coefficient (or `where`) reads a companion name, which no source name
 /// can be.
-pub(crate) fn time_companions(sv: &SysView, bands: &[&Band]) -> R<Vec<(String, String, Expr)>> {
+pub(crate) fn time_companions(
+    sv: &SysView,
+    bands: &[&Band],
+    extra: &HashMap<String, Expr>,
+) -> R<Vec<(String, String, Expr)>> {
     let mut out = Vec::new();
     if bands.is_empty() {
         return Ok(out);
@@ -673,6 +783,10 @@ pub(crate) fn time_companions(sv: &SysView, bands: &[&Band]) -> R<Vec<(String, S
     for r in &recs {
         obs2.remove(&r.name);
     }
+    // a time pair's `a2` intermediates are observed of the time pass (§4.4)
+    obs2.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
+    let mut obs = obs;
+    obs.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
     let t: HashSet<String> = ["t".to_string()].into_iter().collect();
     let moving = moving_observed(&obs2, &t);
     if moving.is_empty() {
@@ -722,31 +836,41 @@ pub(crate) fn time_companions(sv: &SysView, bands: &[&Band]) -> R<Vec<(String, S
 pub(crate) fn add_companions(
     model: &mut Map<String, Value>,
     sv: &SysView,
-    comps: &[(String, String, Expr)],
+    comps: &[(String, String, Expr, usize)],
 ) {
     if let Some(Value::Object(vars)) = model.get_mut("variables") {
-        for (n, o, _) in comps {
+        for (n, o, _, extra) in comps {
             let mut d = Map::new();
             d.insert("type".into(), json!("unknown"));
-            if let Some(shp) = sv.variables[o].shape.as_ref().filter(|s| !s.is_empty()) {
-                d.insert("shape".into(), json!(shp));
+            // a named step of another axis (§4.6) is declared without a
+            // shape: its definition gives its extents
+            if *extra == 0 {
+                if let Some(shp) = sv
+                    .variables
+                    .get(o)
+                    .and_then(|v| v.shape.as_ref())
+                    .filter(|s| !s.is_empty())
+                {
+                    d.insert("shape".into(), json!(shp));
+                }
             }
             vars.insert(n.clone(), Value::Object(d));
         }
     }
     if let Some(Value::Array(eqs)) = model.get_mut("equations") {
-        for (n, _, d) in comps {
+        for (n, _, d, _) in comps {
             eqs.push(json!({"lhs": n, "rhs": ser_expr(d)}));
         }
     }
 }
 
-/// The block's `companions` field (spec §4.2): `[{name, of, rhs}]`.
-pub(crate) fn companions_field(comps: &[(String, String, Expr)]) -> Value {
+/// The block's `intermediates` field (spec §4, §4.2, §4.6): `[{name, of,
+/// rhs}]`.
+pub(crate) fn companions_field(comps: &[(String, String, Expr, usize)]) -> Value {
     Value::Array(
         comps
             .iter()
-            .map(|(n, o, d)| json!({"name": n, "of": o, "rhs": ser_expr(d)}))
+            .map(|(n, o, d, _)| json!({"name": n, "of": o, "rhs": ser_expr(d)}))
             .collect(),
     )
 }
@@ -758,9 +882,10 @@ pub(crate) fn companions_field(comps: &[(String, String, Expr)]) -> Value {
 /// partials commute: ∂²f/∂t∂x = ∂/∂t (∂f/∂x). Each first-order entry of the
 /// `a2` axis has its coefficient's time bands taken by the time pass's own
 /// rule — the observed that move with `t` are columns composed with their
-/// companions, never inlined. The `a2` pass already inlines the observed
-/// that move with `a2`; one that moves only with `t` stays an opaque read
-/// there and is reached through its companion. `None` when a recurrence is
+/// companions, never inlined. The `a2` pass keeps its named steps (§4.6),
+/// and its named intermediates are observed of the time pass: one that
+/// moves with `t` is a column composed with its own companion. `None` when a
+/// recurrence is
 /// active on either axis: that pair keeps the inlining path, as the time
 /// axis does.
 #[allow(clippy::too_many_arguments)]
@@ -781,12 +906,25 @@ pub(crate) fn time_pair_bands(
             return Ok(None);
         }
     }
-    let e2 = memo.bands(sv, ctx, obs, a2, None, forcing, &[])?;
+    // the a2 pass keeps its named steps (§4.6): its coefficients read named
+    // intermediates, which are observed of the time pass here, each moving
+    // with `t` a column composed with its own companion — never inlined
+    let _ = &memo;
+    let e2 = crate::jacobian::extended_pass(sv, ctx, obs, a2, forcing, &[], true)?.rows;
+    let eb: Vec<&Band> = e2.iter().map(|en| &en.band).collect();
+    let inter: HashMap<String, Expr> = crate::steps::intermediates(sv, &eb, forcing)?
+        .into_iter()
+        .filter(|x| x.3 == 1)
+        .map(|(n, _, d, _)| (n, d))
+        .collect();
     let mut nr = obs.clone();
     for r in &recs {
         nr.remove(&r.name);
     }
-    let mut cs = companion_setup(sv, ctx, nr, obs.clone(), &declared_scalars(sv, obs), true)?;
+    nr.extend(inter.iter().map(|(k, v)| (k.clone(), v.clone())));
+    let mut rank = obs.clone();
+    rank.extend(inter);
+    let mut cs = companion_setup(sv, ctx, nr, rank, &declared_scalars(sv, obs), true)?;
     let mut out = Vec::new();
     for en in e2.iter() {
         for b in time_coef_bands(&mut cs, &en.band)? {
@@ -936,6 +1074,26 @@ fn sum_same_box2(bs: Vec<Band>) -> Vec<Band> {
     out
 }
 
+/// A `makearray` node of integer regions (`[lo, hi]` per dimension) and
+/// their values.
+pub(crate) fn makearray_of(regions: Vec<Vec<[i64; 2]>>, values: Vec<Expr>) -> Expr {
+    Expr::operator(ExpressionNode {
+        op: "makearray".into(),
+        regions: Some(
+            regions
+                .into_iter()
+                .map(|r| {
+                    r.into_iter()
+                        .map(|[lo, hi]| [RegionBound::Int(lo), RegionBound::Int(hi)])
+                        .collect()
+                })
+                .collect(),
+        ),
+        values: Some(values),
+        ..Default::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -949,6 +1107,7 @@ mod tests {
             coef: Expr::Integer(1),
             contracted: Vec::new(),
             guard: None,
+            join: None,
         };
         assert!(through_companion(&b, "jr", "_dt_jr", &[3, 2], true).is_err());
         assert!(through_companion(&b, "jr", "_dt_jr", &[3], true).is_ok());
