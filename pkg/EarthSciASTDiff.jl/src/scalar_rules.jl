@@ -151,8 +151,30 @@ function _dscalar_op(e::OpExpr, s::Site, occ::_Occ)::ASTExpr
         return add(t1, t2)
     elseif o == "^" || o == "pow"
         b, x = a[1], a[2]; db, dx = d(b), d(x)
-        t1 = iszero_lit(db) ? lit(0) : mul(x, op("^", b, add(x, lit(-1))), db)
-        t2 = iszero_lit(dx) ? lit(0) : mul(op("^", b, x), op("log", b), dx)
+        # x·b^(x−1) is 0·0^(−1) = NaN at b = 0, x = 0, where the derivative of
+        # b^0 is 0: a literal exponent 0 gives 0, any other literal the usual
+        # form, and an exponent that is not a literal is guarded in the
+        # exponent, x·b^(ifelse(x == 0, 1, x − 1)), so no evaluator (one that
+        # computes both branches of an ifelse included) forms 0^(−1) (spec §3).
+        t1 = if iszero_lit(db) || iszero_lit(x)
+            lit(0)
+        elseif x isa NumExpr || x isa IntExpr
+            mul(x, op("^", b, add(x, lit(-1))), db)
+        else
+            mul(x, op("^", b, op("ifelse", op("==", x, lit(0)), lit(1), add(x, lit(-1)))), db)
+        end
+        # b^x·log(b) is 0·(−Inf) = NaN at b = 0, where b^x is constant in x
+        # (0 for x > 0, 1 at x = 0): a base that is not a literal is guarded in
+        # the logarithm, b^x·log(ifelse(b == 0, 1, b)), which is 0 there and
+        # never forms log(0). The repeated x and b are shared subtrees, which
+        # the emitted documents' CSE extracts once (spec §4.1).
+        t2 = if iszero_lit(dx)
+            lit(0)
+        elseif b isa NumExpr || b isa IntExpr
+            mul(op("^", b, x), op("log", b), dx)
+        else
+            mul(op("^", b, x), op("log", op("ifelse", op("==", b, lit(0)), lit(1), b)), dx)
+        end
         return add(t1, t2)
     elseif o == "exp"
         return mul(e, d(a[1]))

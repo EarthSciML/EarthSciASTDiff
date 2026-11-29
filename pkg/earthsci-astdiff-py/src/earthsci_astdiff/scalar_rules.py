@@ -81,8 +81,28 @@ def dscalar(e: Expr, s: Site) -> Expr:
     if o in ("^", "pow"):
         b, x = a[0], a[1]
         db, dx = d(b), d(x)
-        t1 = 0 if is_zero(db) else mul(x, op("^", b, add(x, -1)), db)
-        t2 = 0 if is_zero(dx) else mul(op("^", b, x), op("log", b), dx)
+        # x·b^(x−1) is 0·0^(−1) = NaN at b = 0, x = 0, where the derivative of
+        # b^0 is 0: a literal exponent 0 gives 0, any other literal the usual
+        # form, and an exponent that is not a literal is guarded in the
+        # exponent, x·b^(ifelse(x == 0, 1, x − 1)), so no evaluator (one that
+        # computes both branches of an ifelse included) forms 0^(−1) (spec §3).
+        if is_zero(db) or is_zero(x):
+            t1 = 0
+        elif isinstance(x, (int, float)) and not isinstance(x, bool):
+            t1 = mul(x, op("^", b, add(x, -1)), db)
+        else:
+            t1 = mul(x, op("^", b, op("ifelse", op("==", x, 0), 1, add(x, -1))), db)
+        # b^x·log(b) is 0·(−Inf) = NaN at b = 0, where b^x is constant in x
+        # (0 for x > 0, 1 at x = 0): a base that is not a literal is guarded in
+        # the logarithm, b^x·log(ifelse(b == 0, 1, b)), which is 0 there and
+        # never forms log(0). The repeated x and b are shared subtrees, which
+        # the emitted documents' CSE extracts once (spec §4.1).
+        if is_zero(dx):
+            t2 = 0
+        elif isinstance(b, (int, float)) and not isinstance(b, bool):
+            t2 = mul(op("^", b, x), op("log", b), dx)
+        else:
+            t2 = mul(op("^", b, x), op("log", op("ifelse", op("==", b, 0), 1, b)), dx)
         return add(t1, t2)
     if o == "exp":
         return mul(e, d(a[0]))
