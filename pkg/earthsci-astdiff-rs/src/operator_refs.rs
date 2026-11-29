@@ -1555,25 +1555,52 @@ fn is_guard(e: &Expr) -> bool {
         && (is_zero(&n.args[1]) || is_zero(&n.args[2])))
 }
 
-/// `outer · inner`, with a guard of `outer` (an `ifelse` with a literal-zero
-/// branch, `outer` itself or the first such factor of a product) kept
-/// outside the product: `ifelse(c, a, 0) · y` is `ifelse(c, a · y, 0)`. The
-/// guard of a definition (`ifelse(s > 0, …/s, …)`) then also guards its
-/// composed derivative where the inner derivative `y` is NaN (spec §4.5,
-/// the composition, step 3).
+/// Whether `e` holds a guard that `guarded_mul` keeps outside a product with
+/// it: `e` is a guard, a sum, difference, negation or product with such a
+/// term or factor, or a quotient with such a numerator.
+fn holds_guard(e: &Expr) -> bool {
+    if is_guard(e) {
+        return true;
+    }
+    let Expr::Operator(n) = e else { return false };
+    match n.op.as_str() {
+        "+" | "-" | "*" => n.args.iter().any(holds_guard),
+        "neg" => holds_guard(&n.args[0]),
+        "/" => n.args.len() == 2 && holds_guard(&n.args[0]),
+        _ => false,
+    }
+}
+
+/// `outer · inner`, with every guard of `outer` (an `ifelse` with a
+/// literal-zero branch) kept outside the product: `ifelse(c, a, 0) · y` is
+/// `ifelse(c, a · y, 0)`. A guard that is `outer` itself or the first such
+/// factor of a product takes the whole product into its branches; otherwise
+/// the product is taken into each term of a sum or difference, into a
+/// negation, into a quotient's numerator and into the first factor of a
+/// product that holds a guard, each guarded the same way in turn. The guard
+/// of a definition (`ifelse(s > 0, …/s, …)`, `ifelse(h > h₀, a/h, 0) +
+/// ifelse(h > h₀, b/h, 0)`) then also guards its composed derivative where
+/// the inner derivative `y` is not finite (spec §4.5, the composition,
+/// step 3).
 pub(crate) fn guarded_mul(outer: &Expr, inner: Expr) -> Expr {
-    if let Expr::Operator(n) = outer {
-        if is_guard(outer) {
-            return op(
-                "ifelse",
-                vec![
-                    n.args[0].clone(),
-                    guarded_mul(&n.args[1], inner.clone()),
-                    guarded_mul(&n.args[2], inner),
-                ],
-            );
-        }
-        if n.op == "*" {
+    let Expr::Operator(n) = outer else {
+        return mul(vec![outer.clone(), inner]);
+    };
+    if is_guard(outer) {
+        return op(
+            "ifelse",
+            vec![
+                n.args[0].clone(),
+                guarded_mul(&n.args[1], inner.clone()),
+                guarded_mul(&n.args[2], inner),
+            ],
+        );
+    }
+    if !holds_guard(outer) {
+        return mul(vec![outer.clone(), inner]);
+    }
+    match n.op.as_str() {
+        "*" => {
             if let Some(k) = n.args.iter().position(is_guard) {
                 let Expr::Operator(g) = &n.args[k] else {
                     unreachable!("a guard is an operator")
@@ -1589,9 +1616,26 @@ pub(crate) fn guarded_mul(outer: &Expr, inner: Expr) -> Expr {
                     vec![g.args[0].clone(), branch(&g.args[1]), branch(&g.args[2])],
                 );
             }
+            let k = n
+                .args
+                .iter()
+                .position(holds_guard)
+                .expect("a factor holds the guard");
+            let mut f: Vec<Expr> = n.args[..k].to_vec();
+            f.push(guarded_mul(&n.args[k], inner));
+            f.extend(n.args[k + 1..].iter().cloned());
+            mul(f)
         }
+        "/" => op("/", vec![guarded_mul(&n.args[0], inner), n.args[1].clone()]),
+        // `+`, `-` (either arity), `neg`
+        _ => op(
+            &n.op,
+            n.args
+                .iter()
+                .map(|a| guarded_mul(a, inner.clone()))
+                .collect(),
+        ),
     }
-    mul(vec![outer.clone(), inner])
 }
 
 pub(crate) fn compose(outer: &[Band], inner: &[Band], co: bool) -> R<Vec<Band>> {

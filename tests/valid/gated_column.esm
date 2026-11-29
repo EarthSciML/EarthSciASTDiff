@@ -1,0 +1,400 @@
+{
+  "esm": "1.1.0",
+  "metadata": {
+    "name": "gated_column",
+    "description": "A gated column (EarthSciASTDiff#90; esm-jacobian-spec \u00a74.5, the composition, step 3), as CISM's ice-temperature column is: the layer thicknesses dz = thck\u00b7dsig, the face fluxes flux = kappa (T[f+1] \u2212 T[f]) / dz[f] and their divergence div are observed, and the tendency reads div only through two terms gated on the ice thickness, dTdt = ifelse(thck > thklim, div, 0) / rhoc \u2212 ifelse(thck > thklim, q div, 0). At thck = 0 the gate is closed and dTdt is 0, while div and its derivatives are not finite (1/dz with dz = 0). The derivative of dTdt through div is a sum of two guarded terms, ifelse(c, 1, 0)/rhoc \u2212 ifelse(c, q, 0), and its product with the composed derivative of div must keep each guard outside, never 0 times the NaN of _du_div."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 4
+    },
+    "face": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Ice": {
+      "variables": {
+        "T": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.0,
+            2.0,
+            3.0,
+            5.0
+          ]
+        },
+        "thck": {
+          "type": "unknown",
+          "default": 0.0
+        },
+        "thklim": {
+          "type": "parameter",
+          "default": 1.0
+        },
+        "kappa": {
+          "type": "parameter",
+          "default": 0.5
+        },
+        "q": {
+          "type": "parameter",
+          "default": 0.1
+        },
+        "rhoc": {
+          "type": "parameter",
+          "default": 2.0
+        },
+        "dsig": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            0.1,
+            0.2,
+            0.3,
+            0.4
+          ]
+        },
+        "dz": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "flux": {
+          "type": "unknown",
+          "shape": [
+            "face"
+          ]
+        },
+        "div": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "dTdt": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "dz",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "l"
+            ],
+            "args": [],
+            "ranges": {
+              "l": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "thck",
+                {
+                  "op": "index",
+                  "args": [
+                    "dsig",
+                    "l"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "flux",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "f"
+            ],
+            "args": [],
+            "ranges": {
+              "f": {
+                "from": "face"
+              }
+            },
+            "expr": {
+              "op": "/",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    "kappa",
+                    {
+                      "op": "-",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "T",
+                            {
+                              "op": "+",
+                              "args": [
+                                "f",
+                                1
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "op": "index",
+                          "args": [
+                            "T",
+                            "f"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "dz",
+                    "f"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "div",
+          "rhs": {
+            "op": "makearray",
+            "args": [],
+            "regions": [
+              [
+                [
+                  1,
+                  1
+                ]
+              ],
+              [
+                [
+                  2,
+                  3
+                ]
+              ],
+              [
+                [
+                  4,
+                  4
+                ]
+              ]
+            ],
+            "values": [
+              {
+                "op": "/",
+                "args": [
+                  {
+                    "op": "index",
+                    "args": [
+                      "flux",
+                      1
+                    ]
+                  },
+                  {
+                    "op": "index",
+                    "args": [
+                      "dz",
+                      1
+                    ]
+                  }
+                ]
+              },
+              {
+                "op": "faq",
+                "output_idx": [
+                  "i"
+                ],
+                "args": [],
+                "ranges": {
+                  "i": [
+                    2,
+                    3
+                  ]
+                },
+                "expr": {
+                  "op": "/",
+                  "args": [
+                    {
+                      "op": "-",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "flux",
+                            "i"
+                          ]
+                        },
+                        {
+                          "op": "index",
+                          "args": [
+                            "flux",
+                            {
+                              "op": "-",
+                              "args": [
+                                "i",
+                                1
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "dz",
+                        "i"
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "op": "/",
+                "args": [
+                  {
+                    "op": "-",
+                    "args": [
+                      {
+                        "op": "index",
+                        "args": [
+                          "flux",
+                          3
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "op": "index",
+                    "args": [
+                      "dz",
+                      4
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "dTdt",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "i"
+            ],
+            "args": [],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "-",
+              "args": [
+                {
+                  "op": "/",
+                  "args": [
+                    {
+                      "op": "ifelse",
+                      "args": [
+                        {
+                          "op": ">",
+                          "args": [
+                            "thck",
+                            "thklim"
+                          ]
+                        },
+                        {
+                          "op": "index",
+                          "args": [
+                            "div",
+                            "i"
+                          ]
+                        },
+                        0.0
+                      ]
+                    },
+                    "rhoc"
+                  ]
+                },
+                {
+                  "op": "ifelse",
+                  "args": [
+                    {
+                      "op": ">",
+                      "args": [
+                        "thck",
+                        "thklim"
+                      ]
+                    },
+                    {
+                      "op": "*",
+                      "args": [
+                        "q",
+                        {
+                          "op": "index",
+                          "args": [
+                            "div",
+                            "i"
+                          ]
+                        }
+                      ]
+                    },
+                    0.0
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "T"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "dTdt"
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "thck"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              -1,
+              "q",
+              "thck"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
