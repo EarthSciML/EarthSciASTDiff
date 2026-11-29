@@ -1350,15 +1350,34 @@ The **composition** of `outer` (rows `R`, column `V` at `φ`) with `inner`
    `φ_m <= hi` to the composite's `where`;
 3. the column index is inner's, substituted; the coefficient is the
    simplified guarded product of `outer.coef` and `inner.coef`
-   (substituted): when `outer.coef` is a guard — an `ifelse` with a
-   literal-zero branch — or a product one of whose factors is (the first
-   such), the product is taken inside each of its branches, `ifelse(c, a,
-   0) · y` → `ifelse(c, a · y, 0)` and `x · ifelse(c, a, 0) · z · y` →
-   `ifelse(c, x · a · z · y, 0)`, each branch's product guarded the same
-   way in turn; otherwise it is `outer.coef · inner.coef`. A definition's
-   guard (`ifelse(s > 0, …/s, …)`) then also guards its composed
-   derivative where `inner.coef` is not finite, as differentiating the
-   inlined right-hand side would (the `ifelse` rule of §3); `where` is outer's,
+   (substituted), `G(outer.coef, y)` with `y = inner.coef`. A **guard** is
+   an `ifelse` with a literal-zero branch; an expression **holds** one when
+   it is one, or is a sum, difference, negation or product one of whose
+   terms or factors holds one, a quotient whose numerator holds one, or an
+   `ifelse` one of whose branches holds one. `G(e, y)` is, in the first
+   case that applies:
+   - `e` a guard, or an `ifelse` a branch of which holds a guard: the
+     product taken inside each of its branches, `ifelse(c, a, b) · y` →
+     `ifelse(c, G(a, y), G(b, y))` (`ifelse(c, a, 0) · y` → `ifelse(c, G(a,
+     y), 0)`; `ifelse(c₂, g₁ + g₂, d) · y` → `ifelse(c₂, G(g₁, y) + G(g₂,
+     y), d · y)`);
+   - `e` a product one of whose factors is a guard (the first such): the
+     whole product taken inside that guard's branches, `x · ifelse(c, a, 0)
+     · z · y` → `ifelse(c, G(x · a · z, y), 0)`;
+   - `e` a product one of whose factors holds a guard (the first such):
+     `G` of that factor in its place, `x · (g₁ + g₂) · y` → `x · G(g₁ +
+     g₂, y)`;
+   - `e` a quotient whose numerator holds a guard: `G(n, y) / d`;
+   - `e` a sum, difference or negation that holds a guard: `G` of each
+     term, `(g₁ − g₂) · y` → `G(g₁, y) − G(g₂, y)` (a term that holds no
+     guard is the plain product `t · y`);
+   - otherwise `e · y`.
+
+   A definition's guard (`ifelse(s > 0, …/s, …)`, or a gated tendency
+   `ifelse(h > h₀, div, 0)/ρ − ifelse(h > h₀, q·div, 0)` whose observed
+   `div` holds `1/h`) then also guards its composed derivative where
+   `inner.coef` is not finite, as differentiating the inlined right-hand
+   side would (the `ifelse` rule of §3), never `0 · NaN`; `where` is outer's,
    then the conjuncts of step 2, then inner's (substituted). A `faq` inside
    inner that binds a name the substitution reads MUST be refused (capture);
 4. the `where` is then decided where the box decides it, to a fixpoint:

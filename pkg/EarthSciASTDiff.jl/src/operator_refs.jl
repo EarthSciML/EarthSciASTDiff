@@ -455,7 +455,11 @@ function _dref(e::OpExpr, s::Site, d)
         )
         T = _dparam!(L, D, p)
         iszero_lit(T) && continue
-        push!(terms, mul(_bind(T, B), db))
+        # `T` is a leaf or a reference to the derived definition `D.d_p`
+        # (`_dparam!`), so no guard of D's body shows here and this is the
+        # plain product; `guarded_mul` keeps it the composition's product
+        # should `T` ever be written out.
+        push!(terms, guarded_mul(_bind(T, B), db))
     end
     return add(terms...)
 end
@@ -1061,25 +1065,60 @@ the outer box as far as it can be (`_split_guard`).
 _is_guard(e) = e isa OpExpr && e.op == "ifelse" && length(e.args) == 3 &&
     (iszero_lit(e.args[2]) || iszero_lit(e.args[3]))
 
-# `outer · inner`, with a guard of `outer` (an `ifelse` with a literal-zero
-# branch, `outer` itself or the first such factor of a product) kept outside
-# the product: `ifelse(c, a, 0) · y` is `ifelse(c, a · y, 0)`. The guard of a
-# definition (`ifelse(s > 0, …/s, …)`) then also guards its composed
-# derivative where the inner derivative `y` is NaN (spec §4.5, the
-# composition, step 3).
+# Whether `e` holds a guard that `guarded_mul` keeps outside a product with
+# it: `e` is a guard, a sum, difference, negation or product with such a
+# term or factor, a quotient with such a numerator, or an `ifelse` with such
+# a branch.
+function _holds_guard(e)
+    _is_guard(e) && return true
+    e isa OpExpr || return false
+    e.op in ("+", "-", "*") && return any(_holds_guard, e.args)
+    e.op == "neg" && return _holds_guard(e.args[1])
+    e.op == "/" && length(e.args) == 2 && return _holds_guard(e.args[1])
+    e.op == "ifelse" && length(e.args) == 3 && return _holds_guard(e.args[2]) || _holds_guard(e.args[3])
+    return false
+end
+
+# `outer · inner`, with every guard of `outer` (an `ifelse` with a
+# literal-zero branch) kept outside the product: `ifelse(c, a, 0) · y` is
+# `ifelse(c, a · y, 0)`. A guard that is `outer` itself, an `ifelse` a
+# branch of which holds a guard, or the first guard factor of a product
+# takes the whole product into its branches; otherwise the product is taken
+# into each term of a sum or difference, into a negation, into a quotient's
+# numerator and into the first factor of a product that holds a guard, each
+# guarded the same way in turn. The guard of a definition (`ifelse(s > 0,
+# …/s, …)`, `ifelse(h > h₀, a/h, 0) + ifelse(h > h₀, b/h, 0)`) then also
+# guards its composed derivative where the inner derivative `y` is not
+# finite (spec §4.5, the composition, step 3).
+#
+# `inner` is not copied: every guarded term holds the one `inner` object,
+# so the product is one `mul` node per term over a shared `inner`, and the
+# coefficient grows by one product per guard of `outer` (never with the
+# nesting depth: a sum of sums puts one product at each leaf). In the named
+# steps (steps.jl, second_order.jl) `inner` is a read of the inner band's
+# named intermediate (`index(_du_div_1, i)`), a few nodes; an emitted
+# coefficient that repeats a larger `inner` (an operator reference's
+# argument band) is shared again by the emitted block's `cse_templates` and
+# the evaluation model's `hoist_observed`.
 function guarded_mul(outer::ASTExpr, inner::ASTExpr)
-    if _is_guard(outer)
+    if _is_guard(outer) || (outer isa OpExpr && outer.op == "ifelse" && _holds_guard(outer))
         return op("ifelse", outer.args[1], guarded_mul(outer.args[2], inner), guarded_mul(outer.args[3], inner))
     end
-    if outer isa OpExpr && outer.op == "*"
+    _holds_guard(outer) || return mul(outer, inner)
+    if outer.op == "*"
         k = findfirst(_is_guard, outer.args)
         if k !== nothing
             g = outer.args[k]
             branch(x) = guarded_mul(mul(outer.args[1:(k - 1)]..., x, outer.args[(k + 1):end]...), inner)
             return op("ifelse", g.args[1], branch(g.args[2]), branch(g.args[3]))
         end
+        k = findfirst(_holds_guard, outer.args)
+        return mul(outer.args[1:(k - 1)]..., guarded_mul(outer.args[k], inner), outer.args[(k + 1):end]...)
+    elseif outer.op == "/"
+        return op("/", guarded_mul(outer.args[1], inner), outer.args[2])
     end
-    return mul(outer, inner)
+    # `+`, `-` (either arity), `neg`
+    return op(outer.op, ASTExpr[guarded_mul(a, inner) for a in outer.args]...)
 end
 
 function _compose(outer::Vector{Band}, inner::Vector{Band}, v::String, ctx::Ctx, co::Bool)

@@ -223,3 +223,64 @@ let name = "zero_power_product"
     write(path, stable_json(doc))
     println("wrote ", path, " (", sum(p -> length(p["entries"]), points), " stored entries)")
 end
+# `gated_column.points.json`: a tendency gated on the ice thickness that
+# reads an observed divergence through two guarded terms (spec §4.5, the
+# composition, step 3; EarthSciASTDiff#90), J and Jᵀλ at thck = 0, where the
+# gate is closed and the divergence and its derivatives are not finite, and
+# at thck = 3, where it is open. J must be finite and match central
+# differences of the source right-hand side, and Jᵀλ must be J's transpose
+# times λ, checked here before the golden is written.
+let name = "gated_column"
+    file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
+    f!, u0, p0, _, vm = tw_build(file)
+    rn = first.(sort(collect(vm); by = last))
+    t = 0.0
+    function fd(u, j; h = 1.0e-6)
+        up, um = copy(u), copy(u)
+        up[j] += h; um[j] -= h
+        dp, dm = zeros(length(u)), zeros(length(u))
+        f!(dp, up, p0, t); f!(dm, um, p0, t)
+        return (dp .- dm) ./ (2h)
+    end
+    λ = [0.5 + 0.25 * k for k in eachindex(rn)]
+    points = Any[]
+    for thck in (0.0, 3.0)
+        u = copy(u0)
+        u[vm["thck"]] = thck
+        res = doc_jacobian(file; u = u, t = t)
+        @assert res.rownames == rn
+        I, J, V = findnz(res.J)
+        all(isfinite, V) || error("$name: a non-finite entry at thck = $thck")
+        for j in eachindex(rn)
+            c = fd(u, j)
+            for i in eachindex(rn)
+                isapprox(res.J[i, j], c[i]; rtol = 1.0e-6, atol = 1.0e-8) || error(
+                    "$name: J[$(rn[i]), $(rn[j])] = $(res.J[i, j]) at thck = $thck, central differences $(c[i])"
+                )
+            end
+        end
+        g, gn = doc_vjp(file, λ; u = u, t = t)
+        @assert gn == rn
+        all(isfinite, g) || error("$name: a non-finite Jᵀλ at thck = $thck")
+        isapprox(g, transpose(Matrix(res.J)) * λ; rtol = 1.0e-12, atol = 1.0e-14) ||
+            error("$name: Jᵀλ at thck = $thck is not J's transpose times λ")
+        entries = sort!(Any[Any[rn[I[k]], rn[J[k]], V[k]] for k in eachindex(I)]; by = e -> (e[1], e[2]))
+        push!(
+            points, OrderedDict{String, Any}(
+                "u" => OrderedDict{String, Any}(rn[i] => u[i] for i in eachindex(rn)),
+                "entries" => entries,
+                "vjp" => Any[Any[rn[i], g[i]] for i in eachindex(rn)],
+            )
+        )
+    end
+    doc = OrderedDict{String, Any}(
+        "description" => "Exact derivatives of $name.esm with the gate closed (thck = 0, where the divergence the tendency reads is not finite) and open (thck = 3): J, matching central differences, and Jᵀλ (checked by scripts/regenerate-value-goldens.jl); params at the document defaults.",
+        "params" => OrderedDict{String, Any}(String(k) => v for (k, v) in pairs(p0)),
+        "t" => t,
+        "lambda" => OrderedDict{String, Any}(rn[i] => λ[i] for i in eachindex(rn)),
+        "points" => points,
+    )
+    path = joinpath(root, "tests", "goldens", "$name.points.json")
+    write(path, stable_json(doc))
+    println("wrote ", path, " (", sum(p -> length(p["entries"]), points), " stored entries)")
+end
