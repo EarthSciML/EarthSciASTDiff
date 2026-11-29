@@ -2,7 +2,7 @@
   "esm": "1.1.0",
   "metadata": {
     "name": "gated_column",
-    "description": "A gated column (EarthSciASTDiff#90; esm-jacobian-spec \u00a74.5, the composition, step 3), as CISM's ice-temperature column is: the layer thicknesses dz = thck\u00b7dsig, the face fluxes flux = kappa (T[f+1] \u2212 T[f]) / dz[f] and their divergence div are observed, and the tendency reads div only through two terms gated on the ice thickness, dTdt = ifelse(thck > thklim, div, 0) / rhoc \u2212 ifelse(thck > thklim, q div, 0). At thck = 0 the gate is closed and dTdt is 0, while div and its derivatives are not finite (1/dz with dz = 0). The derivative of dTdt through div is a sum of two guarded terms, ifelse(c, 1, 0)/rhoc \u2212 ifelse(c, q, 0), and its product with the composed derivative of div must keep each guard outside, never 0 times the NaN of _du_div."
+    "description": "A gated column (EarthSciASTDiff#90; esm-jacobian-spec \u00a74.5, the composition, step 3), as CISM's ice-temperature column is: the layer thicknesses dz = thck (1 + thck) dsig (CISM's thck\u00b7dsig, made nonlinear in thck so that its derivative reads a state: EarthSciAST 0.15 cannot build a derived document whose whole-array intermediate reads only parameters), the face fluxes flux = kappa (T[f+1] \u2212 T[f]) / dz[f] and their divergence div are observed, and the tendency reads div only through two terms gated on the ice thickness, dTdt = ifelse(thck > thklim, div, 0) / rhoc \u2212 ifelse(thck > thklim, q div, 0). At thck = 0 the gate is closed and dTdt is 0, while div and its derivatives are not finite (1/dz with dz = 0). The derivative of dTdt through div is a sum of two guarded terms, ifelse(c, 1, 0)/rhoc \u2212 ifelse(c, q, 0), and its product with the composed derivative of div must keep each guard outside, never 0 times the NaN of _du_div."
   },
   "index_sets": {
     "lev": {
@@ -104,6 +104,13 @@
               "op": "*",
               "args": [
                 "thck",
+                {
+                  "op": "+",
+                  "args": [
+                    1,
+                    "thck"
+                  ]
+                },
                 {
                   "op": "index",
                   "args": [

@@ -219,7 +219,10 @@ Cross-language test surface for EarthSciASTDiff (mirrors EarthSciAST's
     entry is finite
   - `gated_column.esm` — a column tendency gated on the ice thickness, as
     CISM's ice-temperature column is (EarthSciASTDiff#90): observed layer
-    thicknesses `dz = thck·dsig`, face fluxes `kappa (T[f+1] − T[f])/dz[f]`
+    thicknesses `dz = thck (1 + thck) dsig` (CISM's `thck·dsig`, made
+    nonlinear in `thck` so that `∂dz/∂thck` reads a state: EarthSciAST 0.15
+    cannot build a derived document whose whole-array intermediate reads
+    only parameters), face fluxes `kappa (T[f+1] − T[f])/dz[f]`
     and their divergence `div`, read only through two gated terms,
     `ifelse(thck > thklim, div, 0)/rhoc − ifelse(thck > thklim, q·div, 0)`.
     At `thck = 0` the gate is closed while `div` and its composed derivative
@@ -229,7 +232,7 @@ Cross-language test surface for EarthSciASTDiff (mirrors EarthSciAST's
     `gated_column.points.json` (written by
     `scripts/regenerate-value-goldens.jl`), holds `J` and `Jᵀλ` with the
     gate closed (`thck = 0`) and open (`thck = 3`, matching central
-    differences); every binding checks them, and that every value is finite
+    differences); every binding checks them, and that every value is finite.
   - `makearray_of_reads.esm` — an observed `m[k, i]` read from a
     `makearray` at `i` whose region values are cell reads of states (`u[k]`
     on region 1, `v[k]` broadcast over regions 2–3). Each value is a scalar
