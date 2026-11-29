@@ -447,6 +447,8 @@ def _bands_array(out, e: Expr, v: str, ctx: Ctx, shape_u, scale, co: bool) -> No
     elif o == "index":
         names = [f"_r{k + 1}" for k in range(len(shape_u))]
         _scalar_bands(out, e, v, ctx, [(1, n) for n in shape_u], names, scale, co)
+    elif o == "ifelse" and len(e.args) == 3 and not is_array_expr(e.args[0], ctx):
+        _bands_ifelse(out, e, v, ctx, shape_u, scale, co)
     else:
         if is_array_expr(e, ctx):
             names = [f"_r{k + 1}" for k in range(len(shape_u))]
@@ -463,6 +465,35 @@ def _bands_array(out, e: Expr, v: str, ctx: Ctx, shape_u, scale, co: bool) -> No
         else:
             names = [f"_r{k + 1}" for k in range(len(shape_u))]
             _scalar_bands(out, e, v, ctx, [(1, n) for n in shape_u], names, scale, co)
+
+
+def _bands_ifelse(out, e: ExprNode, v: str, ctx: Ctx, shape_u, scale, co: bool) -> None:
+    """An array-level ``ifelse(c, a, b)`` with a scalar condition (bands.jl
+    ``_bands_ifelse!``, spec §3.5): it selects a whole array, so each branch
+    bands as itself at array level (a ``makearray`` or ``faq`` branch
+    included) and each of its bands is gated by the condition as the scalar
+    rule ``ifelse(c, d[a], d[b])`` gates it: ``ifelse(c, coef, 0)`` for
+    ``a``'s, ``ifelse(c, 0, coef)`` for ``b``'s. The condition carries no
+    derivative; its reads are structural, the sites of ``ifelse(c, 0, 0)``
+    broadcast over the rows (a band in the structure-only mode, a zero
+    dropped in the full one)."""
+    c = e.args[0]
+    for k, x in ((1, e.args[1]), (2, e.args[2])):
+        sub: list[Band] = []
+        _bands_array(sub, x, v, ctx, shape_u, scale, co)
+        for b in sub:
+            if co:
+                g = op("ifelse", c, b.coef, 0) if k == 1 else op("ifelse", c, 0, b.coef)
+                coef = simp(g)
+                if is_zero(coef):
+                    continue
+                b = replace(b, coef=coef)
+            out.append(b)
+    if occurs_var(c, v):
+        names = [f"_r{k + 1}" for k in range(len(shape_u))]
+        _scalar_bands(
+            out, op("ifelse", c, 0, 0), v, ctx, [(1, n) for n in shape_u], names, scale, co
+        )
 
 
 def _bands_faq(out, e: ExprNode, v: str, ctx: Ctx, shape_u, scale, co: bool) -> None:

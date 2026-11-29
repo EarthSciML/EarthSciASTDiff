@@ -318,6 +318,22 @@ given by an integer extent, or a synthetic lift index set, §4.2): those
 align by position, which needs equal rank. A `faq`, `makearray`, `index` or
 operator reference indexes its operands itself and is read as written.
 
+**An array-level `ifelse` with a scalar condition selects a whole array.**
+`ifelse(c, a, b)` whose branches are array-valued and whose condition `c` is
+not (`D(T) = ifelse(mask == 1, <a makearray/faq column operator>, 0)`) is not
+an elementwise op: each branch is differentiated at array level as itself
+(a `makearray` or `faq` branch included, which no per-cell index can be
+pushed into), and each band of `a` takes the coefficient `ifelse(c, coef,
+0)`, each band of `b` the coefficient `ifelse(c, 0, coef)` — the scalar
+rule `ifelse(c, d[a], d[b])` (§3.2) band by band. The pattern is the union
+of both branches' bands (§2); a branch that reads nothing (a literal)
+contributes none. The condition carries no derivative: its reads are
+structural, the sites of `ifelse(c, 0, 0)` broadcast over the state's
+cells, so a structure-only entry (§2.1) holds them and a full entry's zero
+coefficient MAY drop them. An array-valued condition makes the `ifelse`
+elementwise, read per cell like any elementwise op, and a branch holding a
+`makearray` or `faq` under it is refused. Fixture: `array_ifelse.esm`.
+
 Contracted (reduced) `faq` indices with `reduce: "+"` (explicit or
 the default) differentiate per site of the faq body: a site whose
 column indices are independent of every contracted name yields an ordinary

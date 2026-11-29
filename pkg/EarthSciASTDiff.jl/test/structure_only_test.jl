@@ -22,10 +22,13 @@ _so_view(name) = name == "coupled_chem_advection" ?
         @test all(en -> !haskey(serialize_band(en), "coef"), so)
         pf = Set(_scatter_pairs(sv, full)); ps = Set(_scatter_pairs(sv, so))
         @test issubset(pf, ps)
-        # no band of these fixtures has a coefficient that simplifies to zero
-        @test pf == ps
+        # no band of these fixtures has a coefficient that simplifies to zero,
+        # but `array_ifelse`'s condition read (spec §3.5): a structure-only
+        # band on `temp[1]` in every row of `s`, whose full band is dropped
+        zeroed = name == "array_ifelse" ? 1 : 0
+        @test length(setdiff(ps, pf)) == (zeroed == 0 ? 0 : 5)
         # merging on structure never yields more bands than merging on values
-        @test length(so) <= length(full)
+        @test length(so) <= length(full) + zeroed
         text = stable_json(Any[serialize_band(en) for en in so])
         @test text == read(joinpath(_SO_GOLDENS, "$name.structure.bands.json"), String)
         # a structure-only entry reads back as it was written

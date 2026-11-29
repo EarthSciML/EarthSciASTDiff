@@ -28,6 +28,7 @@ NAMES = (
     "pre_operator",
     "recurrence_sweep",
     "pbl_rank1",
+    "array_ifelse",
 )
 
 

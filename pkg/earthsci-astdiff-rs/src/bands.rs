@@ -798,6 +798,9 @@ fn bands_array(
             let rows: Vec<(i64, i64)> = shape_u.iter().map(|x| (1, *x)).collect();
             scalar_bands(out, e, v, ctx, &rows, &names, scale, co)?;
         }
+        "ifelse" if n.args.len() == 3 && !is_array_expr(&n.args[0], ctx) => {
+            bands_ifelse(out, n, v, ctx, shape_u, scale, co)?;
+        }
         _ => {
             if is_array_expr(e, ctx) {
                 let names = row_names(shape_u);
@@ -831,6 +834,56 @@ fn bands_array(
                 scalar_bands(out, e, v, ctx, &rows, &names, scale, co)?;
             }
         }
+    }
+    Ok(())
+}
+
+/// An array-level `ifelse(c, a, b)` with a scalar condition (bands.jl
+/// `_bands_ifelse!`, spec §3.5): it selects a whole array, so each branch
+/// bands as itself at array level (a `makearray` or `faq` branch included,
+/// which no per-cell index can be pushed into) and each of its bands is
+/// gated by the condition as the scalar rule `ifelse(c, d[a], d[b])` gates
+/// it: `ifelse(c, coef, 0)` for `a`'s, `ifelse(c, 0, coef)` for `b`'s. The
+/// condition carries no derivative; its reads are structural, the sites of
+/// `ifelse(c, 0, 0)` broadcast over the rows (a band in the structure-only
+/// mode, a zero dropped in the full one).
+fn bands_ifelse(
+    out: &mut Vec<Band>,
+    n: &ExpressionNode,
+    v: &str,
+    ctx: &Ctx,
+    shape_u: &[i64],
+    scale: &[Expr],
+    co: bool,
+) -> R<()> {
+    let c = &n.args[0];
+    for (k, x) in [(1, &n.args[1]), (2, &n.args[2])] {
+        let mut sub = Vec::new();
+        bands_array(&mut sub, x, v, ctx, shape_u, scale, co)?;
+        for mut b in sub {
+            if co {
+                let g = if k == 1 {
+                    op("ifelse", vec![c.clone(), b.coef.clone(), Expr::Integer(0)])
+                } else {
+                    op("ifelse", vec![c.clone(), Expr::Integer(0), b.coef.clone()])
+                };
+                let coef = simp(&g);
+                if is_zero(&coef) {
+                    continue;
+                }
+                b.coef = coef;
+            }
+            out.push(b);
+        }
+    }
+    if crate::helpers::occurs_var(c, v) {
+        let names = row_names(shape_u);
+        let rows: Vec<(i64, i64)> = shape_u.iter().map(|x| (1, *x)).collect();
+        let g = op(
+            "ifelse",
+            vec![c.clone(), Expr::Integer(0), Expr::Integer(0)],
+        );
+        scalar_bands(out, &g, v, ctx, &rows, &names, scale, co)?;
     }
     Ok(())
 }

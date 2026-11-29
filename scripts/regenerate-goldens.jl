@@ -7,7 +7,7 @@ for name in (
         "bd_chem", "adv_interior", "contracted_ops", "flux_form_adv", "minmod_adv",
         "contracting_observed", "tgrad_photolysis", "forcing_bracket",
         "filtered_scan", "semiring_reduce", "faq_operand_list",
-        "pre_operator", "recurrence_sweep", "pbl_rank1",
+        "pre_operator", "recurrence_sweep", "pbl_rank1", "array_ifelse",
     )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     mname = first(keys(file.models))
@@ -308,7 +308,7 @@ for (name, wrt) in (
         ("semiring_reduce", :states), ("tgrad_photolysis", :time),
         ("tgrad_named_steps", :time),
         ("tgrad_surface", :time),
-        ("pre_operator", :states),
+        ("pre_operator", :states), ("array_ifelse", :states),
         ("forcing_bracket", :forcing), ("forcing_bracket", :parameters),
         ("recurrence_sweep", :states), ("recurrence_sweep", :parameters),
         ("pbl_rank1", :states),

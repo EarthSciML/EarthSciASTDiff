@@ -532,6 +532,8 @@ function _bands_array!(
         # A scalar read of some array in an array-level position: a broadcast.
         names = ["_r$k" for k in 1:length(shape_u)]
         _scalar_bands!(out, e, v, ctx, [(1, n) for n in shape_u], names, scale, co)
+    elseif o == "ifelse" && length(e.args) == 3 && !is_array_expr(e.args[1], ctx)
+        _bands_ifelse!(out, e, v, ctx, shape_u, scale, co)
     else
         if is_array_expr(e, ctx)
             # Generic elementwise op over whole arrays (exp(c), c^2, ifelse):
@@ -552,6 +554,39 @@ function _bands_array!(
             names = ["_r$k" for k in 1:length(shape_u)]
             _scalar_bands!(out, e, v, ctx, [(1, n) for n in shape_u], names, scale, co)
         end
+    end
+    return out
+end
+
+# An array-level `ifelse(c, a, b)` with a scalar condition (spec §3.5): it
+# selects a whole array, so each branch bands as itself at array level (a
+# branch holding a `makearray` or `faq` included, which no per-cell index can
+# be pushed into) and each of its bands is gated by the condition, as the
+# scalar rule `ifelse(c, d[a], d[b])` (§3.2) gates it: `ifelse(c, coef, 0)`
+# for `a`'s, `ifelse(c, 0, coef)` for `b`'s. The pattern is the union of the
+# branches (§2). The condition carries no derivative; its reads are
+# structural, so they band as the sites of `ifelse(c, 0, 0)` broadcast over
+# the rows: a band in the structure-only mode, a zero dropped in the full one.
+function _bands_ifelse!(out, e::OpExpr, v::String, ctx::Ctx, shape_u, scale, co::Bool)
+    c = e.args[1]
+    for (k, x) in ((2, e.args[2]), (3, e.args[3]))
+        sub = Band[]
+        _bands_array!(sub, x, v, ctx, shape_u, scale, co)
+        for b in sub
+            if co
+                coef = _simp(k == 2 ? op("ifelse", c, b.coef, lit(0)) : op("ifelse", c, lit(0), b.coef))
+                iszero_lit(coef) && continue
+                b = _rebuild(b; coef = coef)
+            end
+            push!(out, b)
+        end
+    end
+    if occurs_var(c, v)
+        names = ["_r$k" for k in 1:length(shape_u)]
+        _scalar_bands!(
+            out, op("ifelse", c, lit(0), lit(0)), v, ctx,
+            [(1, n) for n in shape_u], names, scale, co
+        )
     end
     return out
 end
