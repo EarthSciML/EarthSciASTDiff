@@ -163,9 +163,12 @@ Cross-language test surface for EarthSciASTDiff (mirrors EarthSciAST's
   - `zero_power_product.esm` — a product over ions of `m^stoich` with a
     parameter exponent (spec §3, `^`) at a state where one ion is absent
     (`m[1] = 0`) and some exponents are 0, where `x·b^(x−1)` would be
-    `0·0^(−1)`. Its golden, `zero_power_product.points.json`, holds the
-    exact derivatives at that point and at one away from it (where they
-    match central differences); every binding checks them, and that every
+    `0·0^(−1)`, and an ion raised to a state exponent (`c' = m[1]^q`), where
+    `b^x·log(b)` would be `0·(−Inf)`. Its golden,
+    `zero_power_product.points.json` (written by
+    `scripts/regenerate-value-goldens.jl`), holds the exact derivatives at
+    that point and at one away from it (both checked against central
+    differences when written); every binding checks them, and that every
     entry is finite
   - `makearray_of_reads.esm` — an observed `m[k, i]` read from a
     `makearray` at `i` whose region values are cell reads of states (`u[k]`
