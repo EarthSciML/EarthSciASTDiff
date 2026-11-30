@@ -458,11 +458,21 @@ end
 # `const_units_version_too_old` otherwise). Read off the content rather than
 # the source's declared version, which a `FlattenedSystem` does not carry.
 # The `jacobians` blocks count: their coefficients copy the source's nodes too.
+# 2.6.0 when any node anywhere in the document (a coefficient, a copied
+# right-hand side, an `operators` definition) is a `gamma`, `loggamma`, `erf`
+# or `erfc` (`special_function_version_too_old` otherwise): the derivative of
+# `erf` is written with `exp`, but a coefficient keeps the source's `erf` of
+# whatever it differentiates through, and a `gamma` of a parameter.
 function _derived_version!(doc)
     held = (doc["models"], get(doc, "jacobians", nothing))
-    doc["esm"] = any(_has_units, held) ? "1.2.0" : "1.1.0"
+    doc["esm"] = _has_special_fn(doc) ? "2.6.0" : any(_has_units, held) ? "1.2.0" : "1.1.0"
     return doc
 end
+const _SPECIAL_FN_OPS = ("gamma", "loggamma", "erf", "erfc")
+_has_special_fn(x::AbstractDict) =
+    get(x, "op", nothing) in _SPECIAL_FN_OPS || any(_has_special_fn, values(x))
+_has_special_fn(x::Union{AbstractVector, Tuple}) = any(_has_special_fn, x)
+_has_special_fn(x) = false
 _has_units(x::AbstractDict) = haskey(x, "units") && haskey(x, "op") || any(_has_units, values(x))
 _has_units(x::Union{AbstractVector, Tuple}) = any(_has_units, x)
 _has_units(x) = false

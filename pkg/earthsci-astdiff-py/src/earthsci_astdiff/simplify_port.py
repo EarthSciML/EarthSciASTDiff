@@ -17,6 +17,14 @@ from earthsci_ast.numpy_interpreter import evaluate
 
 _TWO63 = 2.0**63
 
+# Special functions never constant-folded (spec §3.1): each binding's
+# evaluator computes them with its own library (Julia SpecialFunctions,
+# Python ``math``, Rust ``libm``), none correctly rounded, so a folded
+# ``gamma(2.5)`` could differ by an ulp between bindings. The Julia
+# reference holds them out of ``EarthSciAST.simplify``'s fold the same way
+# (``NOFOLD_OPS``, simplify_branches.jl).
+NOFOLD_OPS = frozenset(("gamma", "loggamma", "erf", "erfc"))
+
 
 def _is_lit(x: Expr) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool)
@@ -39,7 +47,7 @@ def simplify_jl(e: Expr) -> Expr:
     # An aggregate's empty ``args`` are vacuously "all literal", but the
     # reference's tree-walk declines to evaluate a faq node without bindings
     # (a sum of a literal body stays a sum, e.g. ``Σ_j 0``).
-    if o != "faq" and all(_is_lit(a) for a in args):
+    if o != "faq" and o not in NOFOLD_OPS and all(_is_lit(a) for a in args):
         try:
             rv = float(evaluate(node, {}))
             all_int = all(isinstance(a, int) for a in args)

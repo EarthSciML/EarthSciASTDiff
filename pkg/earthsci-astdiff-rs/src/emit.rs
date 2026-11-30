@@ -2443,8 +2443,23 @@ fn check_component(node: &Value, path: &str) -> Result<(), crate::bands::BandErr
 /// The `esm` version a finished derived document declares: the lowest that
 /// admits what it holds. 1.1.0 for its `faq` nodes; 1.2.0 when any
 /// expression node carries `units` (a unit-bearing `const` copied from a
-/// 1.2.0 source). Read off the content, as the Julia reference does.
+/// 1.2.0 source); 2.6.0 when any node anywhere in the document (a
+/// coefficient, a copied right-hand side, an `operators` definition) is a
+/// `gamma`, `loggamma`, `erf` or `erfc` (`special_function_version_too_old`
+/// otherwise). Read off the content, as the Julia reference does.
 pub(crate) fn derived_version(doc: &mut Map<String, Value>) {
+    fn has_special_fn(v: &Value) -> bool {
+        match v {
+            Value::Object(m) => {
+                m.get("op")
+                    .and_then(Value::as_str)
+                    .is_some_and(|o| ["gamma", "loggamma", "erf", "erfc"].contains(&o))
+                    || m.values().any(has_special_fn)
+            }
+            Value::Array(a) => a.iter().any(has_special_fn),
+            _ => false,
+        }
+    }
     fn has_units(v: &Value) -> bool {
         match v {
             Value::Object(m) => {
@@ -2454,7 +2469,9 @@ pub(crate) fn derived_version(doc: &mut Map<String, Value>) {
             _ => false,
         }
     }
-    let v = if doc.get("models").is_some_and(has_units) {
+    let v = if doc.values().any(has_special_fn) {
+        "2.6.0"
+    } else if doc.get("models").is_some_and(has_units) {
         "1.2.0"
     } else {
         "1.1.0"

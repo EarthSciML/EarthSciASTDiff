@@ -22,6 +22,40 @@ impl std::error::Error for DerivativeRuleError {}
 
 type R = Result<Expr, DerivativeRuleError>;
 
+/// The ops whose derivative needs the digamma function ψ, which is not an op
+/// of the format (spec §3.1): the full mode refuses them, naming ψ; the
+/// structure-only mode ([`drule_check`]) reports their pattern.
+pub(crate) const DIGAMMA_OPS: &[&str] = &["gamma", "loggamma"];
+
+/// 2/√π, the constant of d[erf] (spec §3.1): a literal, the double nearest
+/// the quotient of the doubles, as every binding computes it. It equals
+/// `FRAC_2_SQRT_PI` (both are 1.1283791670955126); the quotient is kept to
+/// read like the other bindings' `2 / sqrt(pi)`.
+fn two_over_sqrt_pi() -> f64 {
+    2.0 / std::f64::consts::PI.sqrt()
+}
+
+fn digamma_error(o: &str) -> DerivativeRuleError {
+    let rule = if o == "gamma" {
+        "d[gamma(x)] = gamma(x)·digamma(x)·d[x]"
+    } else {
+        "d[loggamma(x)] = digamma(x)·d[x]"
+    };
+    DerivativeRuleError(format!(
+        "underivable_operator: no derivative rule for op `{o}`: {rule}, and the digamma \
+         function is not an esm op (esm-jacobian-spec §3.1)"
+    ))
+}
+
+/// `(2/√π)·exp(−a²)·d[a]`, the derivative of `erf(a)`.
+fn derf(a: &Expr, da: Expr) -> Expr {
+    mul(vec![
+        Expr::Number(two_over_sqrt_pi()),
+        op("exp", vec![neg(op("^", vec![a.clone(), Expr::Integer(2)]))]),
+        da,
+    ])
+}
+
 const ZERO_DERIV_OPS: &[&str] = &[
     "<", "<=", ">", ">=", "==", "!=", "and", "or", "not", "sign", "floor", "ceil", "pi", "π", "e",
     "true", "false", "const", "enum",
@@ -255,6 +289,9 @@ fn dscalar_op(e: &Expr, n: &ExpressionNode, s: &Site, sc: &SiteScan) -> R {
                 ],
             ))
         }
+        "erf" => Ok(derf(&a[0], d(&a[0])?)),
+        "erfc" => Ok(neg(derf(&a[0], d(&a[0])?))),
+        o if DIGAMMA_OPS.contains(&o) => Err(digamma_error(o)),
         "abs" => Ok(mul(vec![
             op(
                 "ifelse",
@@ -308,6 +345,11 @@ fn dscalar_op(e: &Expr, n: &ExpressionNode, s: &Site, sc: &SiteScan) -> R {
 /// exactly when `dscalar_in` would return a literal 0, so a check the full
 /// mode skips on a zero derivative (`window_weight`'s) is skipped here too.
 /// It visits the nodes `dscalar_in` visits and builds no derivative.
+///
+/// The one exception is `gamma` and `loggamma` ([`DIGAMMA_OPS`], spec §3.1):
+/// `dscalar_in` refuses them, the derivative needing the digamma function,
+/// and the check reports them nonzero exactly where their operand's
+/// derivative is (their pattern is known, only their value is not).
 pub(crate) fn drule_check(e: &Expr, s: &Site, sc: &SiteScan) -> Result<bool, DerivativeRuleError> {
     drule_check_in(e, s, sc, &mut HashMap::new())
 }
@@ -372,7 +414,13 @@ fn drule_check_op(
             let (db, dx) = (d(&a[0])?, d(&a[1])?);
             Ok((db && !is_zero(&a[1])) || dx)
         }
-        "exp" | "sin" | "cos" | "tan" | "tanh" | "sinh" | "cosh" | "abs" => d(&a[0]),
+        "exp" | "sin" | "cos" | "tan" | "tanh" | "sinh" | "cosh" | "abs" | "erf" | "erfc" => {
+            d(&a[0])
+        }
+        // no derivative to build (`dscalar_op` refuses), but its pattern is
+        // its operand's: Γ'(a) = Γ(a)·ψ(a) and ψ(a) vanish only at isolated
+        // points, structurally nonzero (spec §2)
+        o if DIGAMMA_OPS.contains(&o) => d(&a[0]),
         "log" | "log10" | "sqrt" | "asin" | "acos" | "asinh" | "acosh" | "atanh" | "atan"
         | "atan2" => {
             for x in a {

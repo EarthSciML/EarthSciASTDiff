@@ -450,3 +450,41 @@ let path = joinpath(root, "tests", "goldens", "canonical_floats.json")
     write(path, "[\n" * join(rows, ",\n") * "\n]\n")
     println("wrote ", path)
 end
+# the esm 2.6.0 special functions (spec §3.1), which EarthSciAST loads from
+# 0.17 on: `special_functions` (erf and erfc of states, gamma and loggamma of
+# a parameter) carries the bands, the block, the evaluation document(s), the
+# `Jv` and `Jᵀλ` documents and the structure-only bands; `gamma_ops` (gamma and loggamma of states, which
+# the full mode refuses) the structure-only bands alone. An older EarthSciAST
+# cannot load them, so they are skipped there.
+if pkgversion(EarthSciAST) < v"0.17"
+    @warn "EarthSciAST $(pkgversion(EarthSciAST)) cannot load esm 2.6.0: special_functions and gamma_ops goldens not written"
+else
+    let name = "special_functions"
+        file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
+        mname = first(keys(file.models))
+        path = joinpath(root, "tests", "goldens", "$name.bands.json")
+        write(path, stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in jacobian_bands(file, mname)]))
+        bpath = joinpath(root, "tests", "goldens", "$name.block.json")
+        write(bpath, stable_json(jacobian_document(file, mname)["jacobians"][mname]))
+        sv = sysview(file, mname)
+        evdoc = stable_json(first(EarthSciASTDiff._evaluation_document(sv, jacobian_bands(sv))))
+        epath = joinpath(root, "tests", "goldens", "$name.evaldoc.json")
+        write(epath, evdoc)
+        evdoc0 = stable_json(first(EarthSciASTDiff._evaluation_document(sv, jacobian_bands(sv); cse = false)))
+        epath0 = joinpath(root, "tests", "goldens", "$name.evaldoc-nocse.json")
+        evdoc0 == evdoc ? rm(epath0; force = true) : write(epath0, evdoc0)
+        println("wrote ", path, ", ", bpath, ", ", epath)
+        for (kind, build) in (("jvp", jvp_document), ("vjp", vjp_document))
+            ppath = joinpath(root, "tests", "goldens", "$name.$kind.evaldoc.json")
+            write(ppath, stable_json(first(build(file))))
+            println("wrote ", ppath)
+        end
+    end
+    for name in ("special_functions", "gamma_ops")
+        src = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
+        entries = jacobian_bands(sysview(src, first(keys(src.models))); coefficients = false)
+        path = joinpath(root, "tests", "goldens", "$name.structure.bands.json")
+        write(path, stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in entries]))
+        println("wrote ", path)
+    end
+end

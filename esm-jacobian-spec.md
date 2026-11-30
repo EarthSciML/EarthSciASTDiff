@@ -79,7 +79,13 @@ entries are, with these differences, and no others:
    A right-hand side the full mode refuses is still refused, with the same
    error: an op with no §3 rule on the path to a site, or a `max`/`min`
    reduction over more than one contracted index (§3.5), where the full
-   mode's derivative there is not the literal 0.
+   mode's derivative there is not the literal 0. The one exception is
+   `gamma` and `loggamma` (§3.1), whose derivative has no expression in the
+   format but a known pattern: this mode takes it to be nonzero exactly
+   where its operand's is, and does not refuse. Where this mode is computed
+   from the full entries (below, through a recurrence) or from a
+   definition's derived definitions (§3.6), a producer MAY refuse them as
+   the full mode does.
 2. **Merging on structure.** Entries are coalesced as in the full mode
    (adjacent `rows` boxes along one dimension, iterated to a fixed point),
    but two entries need only agree on `row_idx`, `col_idx`, `contracted` and
@@ -201,6 +207,21 @@ Textbook rules, with these bindings-relevant details:
 | `/` | `d[n]/m − n·d[m]/m²` |
 | `^`, `pow` | `x·b^(x−1)·d[b] + b^x·log(b)·d[x]`; a term with structurally-zero inner derivative MUST be omitted (so a constant exponent never evaluates `log(b)`). The first term's factor `x·b^(x−1)` is `0·0^(−1)`, NaN, at `b = 0`, `x = 0`, where the derivative of `b^0` is 0: with a literal exponent 0 the first term is omitted, with any other literal it is as written, and with an exponent that is not a literal the exponent is guarded, `x·b^(ifelse(x == 0, 1, x − 1))`, which is 0 at `x = 0` and never forms `0^(−1)`, even in an evaluator that computes both branches of an `ifelse`. Likewise the second term's `b^x·log(b)` is `0·(−∞)`, NaN, at `b = 0`, where `b^x` is constant in `x` (0 for `x > 0`, 1 at `x = 0`): with a literal base it is as written, and with a base that is not a literal the logarithm is guarded, `b^x·log(ifelse(b == 0, 1, b))·d[x]`, which is 0 there and never forms `log(0)` |
 | `exp log log10 sqrt sin cos tan asin acos atan`(1–2)`/atan2 sinh cosh tanh asinh acosh atanh` | standard chain rule |
+| `erf` (esm 2.6.0) | `(2/√π)·exp(−a²)·d[a]`. The constant is the literal `1.1283791670955126`: the double nearest the quotient `2 / sqrt(π)` of the doubles, as every binding computes it, so coefficients are byte-identical across bindings |
+| `erfc` (esm 2.6.0) | `−((2/√π)·exp(−a²)·d[a])`, the negation of `erf`'s, with the same literal |
+| `gamma`, `loggamma` (esm 2.6.0) | **no rule in the full mode.** `d[gamma(a)] = gamma(a)·ψ(a)·d[a]` and `d[loggamma(a)] = ψ(a)·d[a]`, where ψ is the digamma function, which is not an op of the format (esm-spec §4.2), and no finite expression of the format's ops is exact for it. A producer MUST fail (diagnostic `underivable_operator`, naming the digamma function), never emit 0, wherever the site occurs under one (a `gamma` of an expression the site does not occur in has derivative 0 by the structural short-circuit, and the coefficients carry it as a value). The structure-only mode (§2.1) does not refuse them: their derivative is nonzero exactly where `d[a]` is (Γ(a)·ψ(a) and ψ(a) vanish only at isolated points, so the entry is structural, §2), so their pattern is known though their value is not |
+
+A derived document (§8, §9) whose content holds a `gamma`, `loggamma`,
+`erf` or `erfc` node — a coefficient keeps the `erf` of the expression it
+differentiates through, and a `gamma` of a parameter — declares esm `"2.6.0"`
+(`special_function_version_too_old` otherwise, esm-spec §4.2), which every
+producer computes from the document's content like the lower floors (§5).
+
+A producer never constant-folds a `gamma`, `loggamma`, `erf` or `erfc`
+node, even of literal arguments (`gamma(2.5)` stays a node, its arguments
+simplified): no binding's evaluator computes them correctly rounded, and a
+folded literal could differ in its last bit between bindings, where the
+coefficients must be byte-identical.
 
 ### 3.2 Non-smooth operators (policy)
 
@@ -1568,9 +1589,10 @@ Fixture corpus in `tests/` of this repository:
    `<name>` carries `<name>.bands.json`, `<name>.block.json` (§4 block),
    `<name>.evaldoc.json` (§8.1 evaluation document; `-nocse` when it differs
    without hoisting; like every derived document of §8 and §9 it declares
-   the lowest `esm` version that admits what it holds: `"1.2.0"` when any
-   expression node carries `units`, a unit-bearing `const` copied from the
-   source, and `"1.1.0"` otherwise, for its `faq` nodes) and `<name>.jvals.json` (values, item 3). The
+   the lowest `esm` version that admits what it holds: `"2.6.0"` when any
+   node is a `gamma`, `loggamma`, `erf` or `erfc` (§3.1), else `"1.2.0"`
+   when any expression node carries `units`, a unit-bearing `const` copied
+   from the source, and `"1.1.0"` otherwise, for its `faq` nodes) and `<name>.jvals.json` (values, item 3). The
    flattened fixture `coupled_chem_advection.esm` (a reaction system and an
    advection model joined by `operator_compose` with a pointwise lift)
    carries `<name>.evaldoc.json` and `<name>.evaldoc-nocse.json`, its

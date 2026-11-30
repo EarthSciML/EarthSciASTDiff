@@ -12,6 +12,14 @@ use crate::hashcons::map_children_shared;
 
 const TWO63: f64 = 9_223_372_036_854_775_808.0; // 2^63
 
+/// Special functions never constant-folded (spec §3.1): each binding's
+/// evaluator computes them with its own library (Julia SpecialFunctions,
+/// Python `math`, Rust `libm`), none correctly rounded, so a folded
+/// `gamma(2.5)` could differ by an ulp between bindings. The Julia reference
+/// holds them out of `EarthSciAST.simplify`'s fold the same way
+/// (`NOFOLD_OPS`, simplify_branches.jl).
+pub(crate) const NOFOLD_OPS: &[&str] = &["gamma", "loggamma", "erf", "erfc"];
+
 fn is_lit(e: &Expr) -> bool {
     matches!(e, Expr::Integer(_) | Expr::Number(_))
 }
@@ -45,7 +53,7 @@ pub fn simplify_jl(e: &Expr) -> Expr {
     // Constant folding through the official evaluator; refusal (unbound
     // names, arity errors) or a NaN result (the DomainError analogue)
     // declines to fold and falls through to the algebraic rules.
-    if args.iter().all(is_lit) {
+    if !NOFOLD_OPS.contains(&o) && args.iter().all(is_lit) {
         if let Ok(rv) = evaluate(&node_e, &HashMap::new()) {
             if !rv.is_nan() {
                 let all_int = args.iter().all(|a| matches!(a, Expr::Integer(_)));
