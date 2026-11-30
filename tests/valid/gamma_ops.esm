@@ -1,0 +1,129 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "gamma_ops",
+    "description": "gamma and loggamma of states (esm 2.6.0; esm-jacobian-spec §3.1): their derivatives need the digamma function, which is not an op of the format, so the full mode refuses the document, naming digamma; the structure-only mode (§2.1) reports their pattern, nonzero wherever the operand's derivative is. An erf beside them differentiates as usual."
+  },
+  "index_sets": {
+    "cell": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Gamma": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "shape": [
+            "cell"
+          ],
+          "default": [
+            1.2,
+            1.5,
+            2.5
+          ]
+        },
+        "v": {
+          "type": "unknown",
+          "default": 0.7
+        },
+        "k": {
+          "type": "parameter",
+          "default": 0.1
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "i"
+            ],
+            "args": [],
+            "ranges": {
+              "i": {
+                "from": "cell"
+              }
+            },
+            "expr": {
+              "op": "-",
+              "args": [
+                {
+                  "op": "gamma",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "u",
+                        "i"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "*",
+                  "args": [
+                    "k",
+                    {
+                      "op": "index",
+                      "args": [
+                        "u",
+                        "i"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "v"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "loggamma",
+                "args": [
+                  {
+                    "op": "+",
+                    "args": [
+                      "v",
+                      {
+                        "op": "index",
+                        "args": [
+                          "u",
+                          3
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "op": "erf",
+                "args": [
+                  "v"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

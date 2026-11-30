@@ -1,0 +1,205 @@
+{
+  "esm": "2.6.0",
+  "metadata": {
+    "name": "special_functions",
+    "description": "The error functions of esm 2.6.0 (esm-jacobian-spec §3.1): d[erf(a)] = (2/√π)·exp(−a²)·d[a] and d[erfc(a)] its negation, in an array equation over a cell axis, a scalar equation coupled to it, and a cell read. gamma and loggamma appear only of a parameter, where no site occurs, so their derivative is never taken (structural short-circuit) and the coefficients carry them: every derived document declares esm 2.6.0."
+  },
+  "index_sets": {
+    "cell": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "Erf": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "shape": [
+            "cell"
+          ],
+          "default": [
+            0.2,
+            0.5,
+            0.9
+          ]
+        },
+        "v": {
+          "type": "unknown",
+          "default": 0.4
+        },
+        "w": {
+          "type": "unknown",
+          "default": 0.3
+        },
+        "k": {
+          "type": "parameter",
+          "default": 0.8
+        },
+        "a": {
+          "type": "parameter",
+          "default": 1.5
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "i"
+            ],
+            "args": [],
+            "ranges": {
+              "i": {
+                "from": "cell"
+              }
+            },
+            "expr": {
+              "op": "-",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    {
+                      "op": "erf",
+                      "args": [
+                        {
+                          "op": "*",
+                          "args": [
+                            "k",
+                            {
+                              "op": "index",
+                              "args": [
+                                "u",
+                                "i"
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    "v"
+                  ]
+                },
+                {
+                  "op": "*",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "u",
+                        "i"
+                      ]
+                    },
+                    {
+                      "op": "erfc",
+                      "args": [
+                        {
+                          "op": "-",
+                          "args": [
+                            {
+                              "op": "index",
+                              "args": [
+                                "u",
+                                "i"
+                              ]
+                            },
+                            "v"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "v"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  -1,
+                  {
+                    "op": "gamma",
+                    "args": [
+                      "a"
+                    ]
+                  },
+                  {
+                    "op": "erfc",
+                    "args": [
+                      {
+                        "op": "*",
+                        "args": [
+                          "v",
+                          "w"
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "op": "*",
+                "args": [
+                  {
+                    "op": "loggamma",
+                    "args": [
+                      "a"
+                    ]
+                  },
+                  "w"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "w"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "erf",
+                "args": [
+                  {
+                    "op": "index",
+                    "args": [
+                      "u",
+                      2
+                    ]
+                  }
+                ]
+              },
+              "w"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

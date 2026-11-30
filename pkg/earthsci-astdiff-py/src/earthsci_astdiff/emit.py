@@ -559,9 +559,27 @@ def _derived_version(doc: dict) -> dict:
     """Settle the ``esm`` version a finished derived document declares: the
     lowest that admits what it holds. 1.1.0 for its ``faq`` nodes; 1.2.0
     when any expression node carries ``units`` (a unit-bearing ``const``
-    copied from a 1.2.0 source). Read off the content, not the source."""
-    doc["esm"] = "1.2.0" if _has_units(doc["models"]) else "1.1.0"
+    copied from a 1.2.0 source); 2.6.0 when any node anywhere in the
+    document (a coefficient, a copied right-hand side, an ``operators``
+    definition) is a ``gamma``, ``loggamma``, ``erf`` or ``erfc``
+    (``special_function_version_too_old`` otherwise). Read off the content,
+    not the source."""
+    if _has_special_fn(doc):
+        doc["esm"] = "2.6.0"
+    else:
+        doc["esm"] = "1.2.0" if _has_units(doc["models"]) else "1.1.0"
     return doc
+
+
+_SPECIAL_FN_OPS = frozenset({"gamma", "loggamma", "erf", "erfc"})
+
+
+def _has_special_fn(x) -> bool:
+    if isinstance(x, dict):
+        return x.get("op") in _SPECIAL_FN_OPS or any(_has_special_fn(v) for v in x.values())
+    if isinstance(x, (list, tuple)):
+        return any(_has_special_fn(v) for v in x)
+    return False
 
 
 def _has_units(x) -> bool:

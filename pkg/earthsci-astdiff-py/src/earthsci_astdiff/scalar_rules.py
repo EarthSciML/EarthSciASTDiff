@@ -7,6 +7,7 @@ pin the two implementations against each other.
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 
 from earthsci_ast.esm_types import Expr, ExprNode
@@ -40,6 +41,33 @@ ZERO_DERIV_OPS = {
 
 class DerivativeRuleError(Exception):
     """Raised when a scalar operator has no derivative rule (spec §3)."""
+
+
+# The ops whose derivative needs the digamma function ψ, which is not an op of
+# the format (spec §3.1): the full mode refuses them, naming ψ; the
+# structure-only mode (``drule_check``) reports their pattern.
+DIGAMMA_OPS = ("gamma", "loggamma")
+
+# 2/√π, the constant of d[erf] (spec §3.1): a literal, the double nearest the
+# quotient of the doubles, as every binding computes it.
+_TWO_OVER_SQRT_PI = 2.0 / math.sqrt(math.pi)
+
+
+def _digamma_error(o: str) -> DerivativeRuleError:
+    rule = (
+        "d[gamma(x)] = gamma(x)·digamma(x)·d[x]"
+        if o == "gamma"
+        else "d[loggamma(x)] = digamma(x)·d[x]"
+    )
+    return DerivativeRuleError(
+        f"no derivative rule for op `{o}`: {rule}, and the digamma function "
+        "is not an esm op (esm-jacobian-spec §3.1)"
+    )
+
+
+def _derf(a: Expr, da: Expr) -> Expr:
+    """``(2/√π)·exp(−a²)·d[a]``, the derivative of ``erf(a)``."""
+    return mul(_TWO_OVER_SQRT_PI, op("exp", neg(op("^", a, 2))), da)
 
 
 def dscalar(e: Expr, s: Site) -> Expr:
@@ -140,6 +168,12 @@ def dscalar(e: Expr, s: Site) -> Expr:
         y, x = a[0], a[1]
         den = add(op("^", x, 2), op("^", y, 2))
         return op("/", add(mul(x, d(y)), neg(mul(y, d(x)))), den)
+    if o == "erf":
+        return _derf(a[0], d(a[0]))
+    if o == "erfc":
+        return neg(_derf(a[0], d(a[0])))
+    if o in DIGAMMA_OPS:
+        raise _digamma_error(o)
     if o == "abs":
         return mul(op("ifelse", op("<", a[0], 0), -1, 1), d(a[0]))
     if o == "ifelse":
@@ -175,7 +209,7 @@ def dscalar(e: Expr, s: Site) -> Expr:
     )
 
 
-_NZ_UNARY = ("exp", "sin", "cos", "tan", "tanh", "sinh", "cosh", "abs")
+_NZ_UNARY = ("exp", "sin", "cos", "tan", "tanh", "sinh", "cosh", "abs", "erf", "erfc")
 _DIV_OPS = ("log", "log10", "sqrt", "asin", "acos", "asinh", "acosh", "atanh", "atan", "atan2")
 
 
@@ -185,7 +219,13 @@ def drule_check(e: Expr, s: Site) -> bool:
     exactly the ``DerivativeRuleError`` ``dscalar`` would, and returns False
     exactly when ``dscalar`` would return a literal 0, so a check the full
     mode skips on a zero derivative (``window_weight``'s) is skipped here
-    too. It visits the nodes ``dscalar`` visits and builds no derivative."""
+    too. It visits the nodes ``dscalar`` visits and builds no derivative.
+
+    The one exception is ``gamma`` and ``loggamma`` (``DIGAMMA_OPS``, spec
+    §3.1): ``dscalar`` raises on them, the derivative needing the digamma
+    function, and the check reports them nonzero exactly where their
+    operand's derivative is (their pattern is known, only their value is
+    not)."""
     return _drule_check(e, s, {}, {})
 
 
@@ -224,6 +264,11 @@ def _drule_check_op(e: ExprNode, s: Site, memo: dict, occ: dict) -> bool:
         db, dx = d(a[0]), d(a[1])
         return (db and not is_zero(a[1])) or dx
     if o in _NZ_UNARY:
+        return d(a[0])
+    if o in DIGAMMA_OPS:
+        # no derivative to build (``dscalar`` raises), but its pattern is its
+        # operand's: Γ'(a) = Γ(a)·ψ(a) and ψ(a) vanish only at isolated
+        # points, structurally nonzero (spec §2)
         return d(a[0])
     if o in _DIV_OPS:
         for x in a:

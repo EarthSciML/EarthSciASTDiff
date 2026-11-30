@@ -29,10 +29,32 @@
 #                              removed the `fn` closed functions they
 #                              replace); the explicit `x` in a template's
 #                              blend carries the slope.
+#   * `erf`/`erfc`           → `±(2/√π)·exp(−a²)·da`, the constant a literal.
+#   * `gamma`/`loggamma`     → error in the full mode: their derivatives
+#                              Γ(a)·ψ(a)·da and ψ(a)·da need the digamma ψ,
+#                              which is not an op of the format. The
+#                              structure-only mode (`drule_check`) reports
+#                              their occurrence pattern: the derivative is
+#                              nonzero exactly where `da` is.
 #   * rewrite-target ops (spatial `D`, `grad`, …) → error: they have no
 #     evaluator and must be lowered before differentiation, mirroring the
 #     tree-walk's `unlowered_operator` gate. The ops esm 2.0.0 removed
 #     (`fn`, `table_lookup`) never load, and have no rule either.
+
+# The ops whose derivative needs the digamma function ψ, which is not an op of
+# the format (esm-jacobian-spec.md §3.1): the full mode refuses them, naming
+# ψ; the structure-only mode reports their pattern.
+const DIGAMMA_OPS = ("gamma", "loggamma")
+
+# 2/√π, the constant of d[erf] (spec §3.1): a literal, the double nearest the
+# quotient of the doubles, as every binding computes it.
+const _TWO_OVER_SQRT_PI = 2 / sqrt(Float64(pi))
+
+_digamma_error(o::String) = DerivativeRuleError(
+    "no derivative rule for op `$o`: " *
+        (o == "gamma" ? "d[gamma(x)] = gamma(x)·digamma(x)·d[x]" : "d[loggamma(x)] = digamma(x)·d[x]") *
+        ", and the digamma function is not an esm op (esm-jacobian-spec §3.1)"
+)
 
 const ZERO_DERIV_OPS = Set(
     [
@@ -212,6 +234,12 @@ function _dscalar_op(e::OpExpr, s::Site, occ::_Occ)::ASTExpr
         y, x = a[1], a[2]
         den = add(op("^", x, lit(2)), op("^", y, lit(2)))
         return op("/", add(mul(x, d(y)), neg(mul(y, d(x)))), den)
+    elseif o == "erf"
+        return mul(lit(_TWO_OVER_SQRT_PI), op("exp", neg(op("^", a[1], lit(2)))), d(a[1]))
+    elseif o == "erfc"
+        return neg(mul(lit(_TWO_OVER_SQRT_PI), op("exp", neg(op("^", a[1], lit(2)))), d(a[1])))
+    elseif o in DIGAMMA_OPS
+        throw(_digamma_error(o))
     elseif o == "abs"
         return mul(op("ifelse", op("<", a[1], lit(0)), lit(-1), lit(1)), d(a[1]))
     elseif o == "ifelse"
@@ -273,6 +301,11 @@ structure-only mode (esm-jacobian-spec.md §2.1): throws exactly the
 when `dscalar` would return a literal 0, so a check the full mode skips on a
 zero derivative (`_window_weight`'s) is skipped here too. It visits the
 nodes `dscalar` visits and builds no derivative.
+
+The one exception is `gamma` and `loggamma` (`DIGAMMA_OPS`, spec §3.1):
+`dscalar` refuses them, the derivative needing the digamma function, and
+the check reports them nonzero exactly where their operand's derivative is
+(their pattern is known, only their value is not).
 """
 drule_check(e::ASTExpr, s::Site, occ::_Occ)::Bool =
     _drule_check(e, s, occ, IdDict{OpExpr, Bool}())
@@ -304,7 +337,12 @@ function _drule_check_op(e::OpExpr, s::Site, occ::_Occ, memo)::Bool
     elseif o == "^" || o == "pow"
         db, dx = d(a[1]), d(a[2])
         return (db && !iszero_lit(a[2])) || dx
-    elseif o in ("exp", "sin", "cos", "tan", "tanh", "sinh", "cosh", "abs")
+    elseif o in ("exp", "sin", "cos", "tan", "tanh", "sinh", "cosh", "abs", "erf", "erfc")
+        return d(a[1])
+    elseif o in DIGAMMA_OPS
+        # no derivative to build (`_dscalar_op` refuses), but its pattern is
+        # its operand's: Γ'(a) = Γ(a)·ψ(a) and ψ(a) vanish only at isolated
+        # points, structurally nonzero (spec §2)
         return d(a[1])
     elseif o in ("log", "log10", "sqrt", "asin", "acos", "asinh", "acosh", "atanh", "atan", "atan2")
         foreach(d, a)

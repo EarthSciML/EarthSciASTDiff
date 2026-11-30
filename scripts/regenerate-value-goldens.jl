@@ -285,3 +285,66 @@ let name = "gated_column"
     write(path, stable_json(doc))
     println("wrote ", path, " (", sum(p -> length(p["entries"]), points), " stored entries)")
 end
+# `special_functions.points.json`: the esm 2.6.0 error functions (spec §3.1),
+# J and Jᵀλ at the document defaults and at a second point, where u[1] − v
+# changes sign (erfc's argument). J must match central differences of the
+# source right-hand side and Jᵀλ must be J's transpose times λ, checked here
+# before the golden is written. EarthSciAST loads the fixture from 0.17 on.
+if pkgversion(EarthSciAST) < v"0.17"
+    @warn "EarthSciAST $(pkgversion(EarthSciAST)) cannot load esm 2.6.0: special_functions.points.json not written"
+else
+    let name = "special_functions"
+        file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
+        f!, u0, p0, _, vm = tw_build(file)
+        rn = first.(sort(collect(vm); by = last))
+        t = 0.0
+        function fd(u, j; h = 1.0e-6)
+            up, um = copy(u), copy(u)
+            up[j] += h; um[j] -= h
+            dp, dm = zeros(length(u)), zeros(length(u))
+            f!(dp, up, p0, t); f!(dm, um, p0, t)
+            return (dp .- dm) ./ (2h)
+        end
+        λ = [0.5 + 0.25 * k for k in eachindex(rn)]
+        points = Any[]
+        for (u1, v) in ((nothing, nothing), (0.9, 0.1))
+            u = copy(u0)
+            u1 === nothing || (u[vm["u[1]"]] = u1)
+            v === nothing || (u[vm["v"]] = v)
+            res = doc_jacobian(file; u = u, t = t)
+            @assert res.rownames == rn
+            I, J, V = findnz(res.J)
+            all(isfinite, V) || error("$name: a non-finite entry at u = $u")
+            for j in eachindex(rn)
+                c = fd(u, j)
+                for i in eachindex(rn)
+                    isapprox(res.J[i, j], c[i]; rtol = 1.0e-6, atol = 1.0e-8) || error(
+                        "$name: J[$(rn[i]), $(rn[j])] = $(res.J[i, j]) at u = $u, central differences $(c[i])"
+                    )
+                end
+            end
+            g, gn = doc_vjp(file, λ; u = u, t = t)
+            @assert gn == rn
+            isapprox(g, transpose(Matrix(res.J)) * λ; rtol = 1.0e-12, atol = 1.0e-14) ||
+                error("$name: Jᵀλ at u = $u is not J's transpose times λ")
+            entries = sort!(Any[Any[rn[I[k]], rn[J[k]], V[k]] for k in eachindex(I)]; by = e -> (e[1], e[2]))
+            push!(
+                points, OrderedDict{String, Any}(
+                    "u" => OrderedDict{String, Any}(rn[i] => u[i] for i in eachindex(rn)),
+                    "entries" => entries,
+                    "vjp" => Any[Any[rn[i], g[i]] for i in eachindex(rn)],
+                )
+            )
+        end
+        doc = OrderedDict{String, Any}(
+            "description" => "Exact derivatives of $name.esm (erf, erfc; gamma and loggamma of a parameter) at the document defaults and at u[1] = 0.9, v = 0.1: J, matching central differences, and Jᵀλ (checked by scripts/regenerate-value-goldens.jl); params at the document defaults.",
+            "params" => OrderedDict{String, Any}(String(k) => v for (k, v) in pairs(p0)),
+            "t" => t,
+            "lambda" => OrderedDict{String, Any}(rn[i] => λ[i] for i in eachindex(rn)),
+            "points" => points,
+        )
+        path = joinpath(root, "tests", "goldens", "$name.points.json")
+        write(path, stable_json(doc))
+        println("wrote ", path, " (", sum(p -> length(p["entries"]), points), " stored entries)")
+    end
+end
