@@ -244,6 +244,30 @@ Cross-language test surface for EarthSciASTDiff (mirrors EarthSciAST's
     whose base is an observed declared without a shape (ranked, a scalar),
     and refuses one with more subscripts than its base has dimensions and a
     partial read of an array whose ranges do not all start at 1
+  - `array_ifelse.esm` — an array-level `ifelse` with a scalar condition
+    around discretized operators (spec §3.5, issue #89): a column diffusion
+    gated on a mask parameter (`ifelse(ice_mask == 1, <makearray>, 0)`) and
+    a negated upwind transport whose gate reads a state (`temp[1] > thr`)
+    with an array-level else-branch (`k·s`). Each branch bands as itself,
+    its coefficients gated by the condition; the condition's read is in the
+    structure-only entries only. Goldens: bands, block, evaluation, product
+    and structure documents and `.jvals.json`; every binding also checks
+    the values with each condition true and false (Julia against
+    ForwardDiff, Python against central differences, Rust by hand) and that
+    an array-valued condition over a `makearray` branch is refused
+  - `array_ifelse_cells.esm` — where an `ifelse` at array level is read
+    per cell, broadcast or branch by branch (spec §3.5): scalar-valued
+    `ifelse`s in an array equation broadcast (`c`, one reading the scalar
+    state `x`, whose band reads `x` and not an identity column); an
+    array-valued one whose branches take a pushed index is read per cell
+    (`u`: `ifelse(m == 1, u·w, 0)`); one with a `makearray` branch bands
+    branch by branch, with an elementwise branch the array-level calculus
+    refuses read per cell (`w`: `u / w`), a scalar read of a state read as
+    written under it (`s`: `temp[1]·s`, the condition `temp[1] > thr`
+    structural) and a scalar branch broadcast (`temp`: `k·x`). Goldens as
+    for `array_ifelse`; every binding checks the values with each condition
+    true and false against central differences of the source (Julia
+    against ForwardDiff)
   - `recurrence_sweep.esm` — causal recurrences (spec §4.5, §9.7): a Thomas
     solve per column (forward elimination, forward substitution, back
     substitution on the REVERSED axis: dense lines), a lag-2 recurrence with

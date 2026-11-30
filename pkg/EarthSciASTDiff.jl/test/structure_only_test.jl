@@ -23,9 +23,17 @@ _so_view(name) = name == "coupled_chem_advection" ?
         pf = Set(_scatter_pairs(sv, full)); ps = Set(_scatter_pairs(sv, so))
         @test issubset(pf, ps)
         # no band of these fixtures has a coefficient that simplifies to zero
-        @test pf == ps
-        # merging on structure never yields more bands than merging on values
-        @test length(so) <= length(full)
+        # but `array_ifelse`'s condition read `temp[1] > thr` (spec §3.5): a
+        # structure-only entry (s, temp) on `temp[1]` in every row of `s`,
+        # which the full mode drops whole. The extra points are its points.
+        pairs_f = Set((en.u, en.v) for en in full)
+        dropped = [en for en in so if !((en.u, en.v) in pairs_f)]
+        @test unique((en.u, en.v) for en in dropped) ==
+            (name == "array_ifelse" ? [("s", "temp")] : Tuple{String, String}[])
+        @test setdiff(ps, pf) == Set(_scatter_pairs(sv, dropped))
+        # merging on structure never yields more bands than merging on
+        # values, but for the bands the full mode drops as zero
+        @test length(so) <= length(full) + length(dropped)
         text = stable_json(Any[serialize_band(en) for en in so])
         @test text == read(joinpath(_SO_GOLDENS, "$name.structure.bands.json"), String)
         # a structure-only entry reads back as it was written

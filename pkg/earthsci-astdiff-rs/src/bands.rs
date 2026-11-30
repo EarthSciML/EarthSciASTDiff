@@ -798,39 +798,123 @@ fn bands_array(
             let rows: Vec<(i64, i64)> = shape_u.iter().map(|x| (1, *x)).collect();
             scalar_bands(out, e, v, ctx, &rows, &names, scale, co)?;
         }
+        "ifelse"
+            if n.args.len() == 3
+                && is_array_expr(e, ctx)
+                && !is_array_expr(&n.args[0], ctx)
+                && !pushable(e, ctx) =>
+        {
+            bands_ifelse(out, n, v, ctx, shape_u, scale, co)?;
+        }
         _ => {
             if is_array_expr(e, ctx) {
-                let names = row_names(shape_u);
-                let idx: Vec<Expr> = names
-                    .iter()
-                    .map(|r| match r {
-                        RIdx::Name(nm) => Expr::Variable(nm.clone()),
-                        RIdx::Fixed(i) => Expr::Integer(*i),
-                    })
-                    .collect();
-                let body = push_index(e, &idx, ctx, &|_| Ok(None))?;
-                let mut ranges = HashMap::new();
-                let mut oidx = Vec::new();
-                for (k, r) in names.iter().enumerate() {
-                    if let RIdx::Name(nm) = r {
-                        oidx.push(nm.clone());
-                        ranges.insert(nm.clone(), RangeSpec::Interval([1, shape_u[k]]));
-                    }
-                }
-                let agg = Expr::operator(ExpressionNode {
-                    op: "faq".into(),
-                    output_idx: Some(oidx),
-                    expr: Some(Box::new(body)),
-                    ranges: Some(ranges),
-                    ..Default::default()
-                });
-                bands_array(out, &agg, v, ctx, shape_u, scale, co)?;
+                // generic elementwise op over whole arrays: read per cell
+                bands_array(out, &cells(e, ctx, shape_u)?, v, ctx, shape_u, scale, co)?;
             } else {
                 let names = row_names(shape_u);
                 let rows: Vec<(i64, i64)> = shape_u.iter().map(|x| (1, *x)).collect();
                 scalar_bands(out, e, v, ctx, &rows, &names, scale, co)?;
             }
         }
+    }
+    Ok(())
+}
+
+/// The elementwise array expression `e` read per cell (bands.jl `_cells`):
+/// the `faq` over the row variable's cells (`_r1…`) of `e` with the index
+/// pushed inward.
+fn cells(e: &Expr, ctx: &Ctx, shape_u: &[i64]) -> R<Expr> {
+    let names = row_names(shape_u);
+    let idx: Vec<Expr> = names
+        .iter()
+        .map(|r| match r {
+            RIdx::Name(nm) => Expr::Variable(nm.clone()),
+            RIdx::Fixed(i) => Expr::Integer(*i),
+        })
+        .collect();
+    let body = push_index(e, &idx, ctx, &|_| Ok(None))?;
+    let mut ranges = HashMap::new();
+    let mut oidx = Vec::new();
+    for (k, r) in names.iter().enumerate() {
+        if let RIdx::Name(nm) = r {
+            oidx.push(nm.clone());
+            ranges.insert(nm.clone(), RangeSpec::Interval([1, shape_u[k]]));
+        }
+    }
+    Ok(Expr::operator(ExpressionNode {
+        op: "faq".into(),
+        output_idx: Some(oidx),
+        expr: Some(Box::new(body)),
+        ranges: Some(ranges),
+        ..Default::default()
+    }))
+}
+
+/// An array-level `ifelse(c, a, b)` with a scalar condition that cannot be
+/// read per cell (bands.jl `_bands_ifelse!`, spec §3.5: a branch holds a
+/// `makearray` or `faq`). It selects a whole array, so each branch bands as
+/// itself: at array level, or per cell ([`cells`]) where the array-level
+/// calculus refuses an elementwise branch (`u * w`, `u / w`), or broadcast
+/// where the branch is a scalar. Each of its bands is gated by the
+/// condition as the scalar rule `ifelse(c, d[a], d[b])` gates it:
+/// `ifelse(c, coef, 0)` for `a`'s, `ifelse(c, 0, coef)` for `b`'s. The
+/// condition carries no derivative; its reads are structural, the sites of
+/// `ifelse(c, 0, 0)` broadcast over the rows (a band in the structure-only
+/// mode, a zero dropped in the full one).
+fn bands_ifelse(
+    out: &mut Vec<Band>,
+    n: &ExpressionNode,
+    v: &str,
+    ctx: &Ctx,
+    shape_u: &[i64],
+    scale: &[Expr],
+    co: bool,
+) -> R<()> {
+    let c = &n.args[0];
+    let names = row_names(shape_u);
+    let rows: Vec<(i64, i64)> = shape_u.iter().map(|x| (1, *x)).collect();
+    for (k, x) in [(1, &n.args[1]), (2, &n.args[2])] {
+        let mut sub = Vec::new();
+        if !is_array_expr(x, ctx) {
+            scalar_bands(&mut sub, x, v, ctx, &rows, &names, scale, co)?;
+        } else if pushable(x, ctx) {
+            if bands_array(&mut sub, x, v, ctx, shape_u, scale, co).is_err() {
+                sub.clear();
+                bands_array(
+                    &mut sub,
+                    &cells(x, ctx, shape_u)?,
+                    v,
+                    ctx,
+                    shape_u,
+                    scale,
+                    co,
+                )?;
+            }
+        } else {
+            bands_array(&mut sub, x, v, ctx, shape_u, scale, co)?;
+        }
+        for mut b in sub {
+            if co {
+                let g = if k == 1 {
+                    op("ifelse", vec![c.clone(), b.coef.clone(), Expr::Integer(0)])
+                } else {
+                    op("ifelse", vec![c.clone(), Expr::Integer(0), b.coef.clone()])
+                };
+                let coef = simp(&g);
+                if is_zero(&coef) {
+                    continue;
+                }
+                b.coef = coef;
+            }
+            out.push(b);
+        }
+    }
+    if crate::helpers::occurs_var(c, v) {
+        let g = op(
+            "ifelse",
+            vec![c.clone(), Expr::Integer(0), Expr::Integer(0)],
+        );
+        scalar_bands(out, &g, v, ctx, &rows, &names, scale, co)?;
     }
     Ok(())
 }
@@ -1247,7 +1331,9 @@ type AtFn<'f> = dyn Fn(&str) -> R<Option<Vec<Expr>>> + 'f;
 
 /// Index-pushdown for bare elementwise array expressions: A ↦ index(A,
 /// idx…), or A ↦ index(A, at(A)…) where `at` gives the indices of an
-/// operand aligned by index-set name.
+/// operand aligned by index-set name. A scalar read ([`scalar_read`]) under
+/// an elementwise op is read as written, the same in every cell; any other
+/// `faq`, `makearray` or `index` cannot take the index.
 fn push_index(e: &Expr, idx: &[Expr], ctx: &Ctx, at: &AtFn) -> R<Expr> {
     match e {
         Expr::Variable(nm) if is_array(ctx, nm) => {
@@ -1258,6 +1344,7 @@ fn push_index(e: &Expr, idx: &[Expr], ctx: &Ctx, at: &AtFn) -> R<Expr> {
             }
             Ok(op("index", args))
         }
+        Expr::Operator(n) if scalar_read(n, ctx) => Ok(e.clone()),
         Expr::Operator(n) => {
             if matches!(n.op.as_str(), "faq" | "makearray" | "index") {
                 return Err(BandError(format!(
@@ -1270,6 +1357,33 @@ fn push_index(e: &Expr, idx: &[Expr], ctx: &Ctx, at: &AtFn) -> R<Expr> {
         }
         _ => Ok(e.clone()),
     }
+}
+
+/// Whether [`push_index`] can push an index into `e` (whether `e` can be
+/// read per cell; bands.jl `_pushable`).
+fn pushable(e: &Expr, ctx: &Ctx) -> bool {
+    match e {
+        Expr::Operator(n) => {
+            scalar_read(n, ctx)
+                || (!matches!(n.op.as_str(), "faq" | "makearray" | "index")
+                    && n.args.iter().all(|x| pushable(x, ctx)))
+        }
+        _ => true,
+    }
+}
+
+/// `index(A, i…)` reading array variable `A` at all of its dimensions, at
+/// indices that are not arrays: a scalar (bands.jl `_scalar_read`).
+fn scalar_read(n: &ExpressionNode, ctx: &Ctx) -> bool {
+    n.op == "index"
+        && match n.args.first() {
+            Some(Expr::Variable(a)) => ctx
+                .shapes
+                .get(a)
+                .is_some_and(|sh| n.args.len() - 1 == sh.len()),
+            _ => false,
+        }
+        && !n.args[1..].iter().any(|x| is_array_expr(x, ctx))
 }
 
 /// `e` with `f` applied to each child, the first error returned.

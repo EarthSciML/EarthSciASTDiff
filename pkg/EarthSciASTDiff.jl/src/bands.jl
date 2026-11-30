@@ -532,26 +532,77 @@ function _bands_array!(
         # A scalar read of some array in an array-level position: a broadcast.
         names = ["_r$k" for k in 1:length(shape_u)]
         _scalar_bands!(out, e, v, ctx, [(1, n) for n in shape_u], names, scale, co)
+    elseif o == "ifelse" && length(e.args) == 3 && is_array_expr(e, ctx) &&
+            !is_array_expr(e.args[1], ctx) && !_pushable(e, ctx)
+        _bands_ifelse!(out, e, v, ctx, shape_u, scale, co)
     else
         if is_array_expr(e, ctx)
             # Generic elementwise op over whole arrays (exp(c), c^2, ifelse):
             # push the index inward, then recurse as a faq node.
-            names = ["_r$k" for k in 1:length(shape_u)]
-            idx = ASTExpr[VarExpr(n) for n in names]
-            body = _push_index(e, idx, ctx)
-            agg = OpExpr(
-                "faq", ASTExpr[];
-                output_idx = Any[names...], expr_body = body,
-                ranges = Dict{String, Any}(
-                    n => Any[1, shape_u[k]] for (k, n) in enumerate(names)
-                )
-            )
-            _bands_array!(out, agg, v, ctx, shape_u, scale, co)
+            _bands_array!(out, _cells(e, ctx, shape_u), v, ctx, shape_u, scale, co)
         else
             # Scalar expression broadcast over u's shape.
             names = ["_r$k" for k in 1:length(shape_u)]
             _scalar_bands!(out, e, v, ctx, [(1, n) for n in shape_u], names, scale, co)
         end
+    end
+    return out
+end
+
+# The elementwise array expression `e` read per cell: the `faq` over the row
+# variable's cells (`_r1…`) of `e` with the index pushed inward.
+function _cells(e::ASTExpr, ctx::Ctx, shape_u)
+    names = ["_r$k" for k in 1:length(shape_u)]
+    idx = ASTExpr[VarExpr(n) for n in names]
+    return OpExpr(
+        "faq", ASTExpr[];
+        output_idx = Any[names...], expr_body = _push_index(e, idx, ctx),
+        ranges = Dict{String, Any}(n => Any[1, shape_u[k]] for (k, n) in enumerate(names))
+    )
+end
+
+# An array-level `ifelse(c, a, b)` with a scalar condition (spec §3.5) that
+# cannot be read per cell (a branch holds a `makearray` or `faq`, which no
+# index can be pushed into). It selects a whole array, so each branch bands
+# as itself: at array level, or per cell (`_cells`) where the array-level
+# calculus refuses an elementwise branch (`u * w`, `u / w`), or broadcast
+# where the branch is a scalar. Each of its bands is gated by
+# the condition, as the scalar rule `ifelse(c, d[a], d[b])` (§3.2) gates it:
+# `ifelse(c, coef, 0)` for `a`'s, `ifelse(c, 0, coef)` for `b`'s. The pattern
+# is the union of the branches (§2). The condition carries no derivative; its
+# reads are structural, so they band as the sites of `ifelse(c, 0, 0)`
+# broadcast over the rows: a band in the structure-only mode, a zero dropped
+# in the full one.
+function _bands_ifelse!(out, e::OpExpr, v::String, ctx::Ctx, shape_u, scale, co::Bool)
+    c = e.args[1]
+    rows = [(1, n) for n in shape_u]
+    names = ["_r$k" for k in 1:length(shape_u)]
+    for (k, x) in ((2, e.args[2]), (3, e.args[3]))
+        sub = Band[]
+        if !is_array_expr(x, ctx)
+            _scalar_bands!(sub, x, v, ctx, rows, names, scale, co)
+        elseif _pushable(x, ctx)
+            try
+                _bands_array!(sub, x, v, ctx, shape_u, scale, co)
+            catch err
+                err isa BandError || rethrow()
+                empty!(sub)
+                _bands_array!(sub, _cells(x, ctx, shape_u), v, ctx, shape_u, scale, co)
+            end
+        else
+            _bands_array!(sub, x, v, ctx, shape_u, scale, co)
+        end
+        for b in sub
+            if co
+                coef = _simp(k == 2 ? op("ifelse", c, b.coef, lit(0)) : op("ifelse", c, lit(0), b.coef))
+                iszero_lit(coef) && continue
+                b = _rebuild(b; coef = coef)
+            end
+            push!(out, b)
+        end
+    end
+    if occurs_var(c, v)
+        _scalar_bands!(out, op("ifelse", c, lit(0), lit(0)), v, ctx, rows, names, scale, co)
     end
     return out
 end
@@ -792,12 +843,16 @@ end
 # Index-pushdown for bare elementwise array expressions: A ↦ index(A, idx…),
 # or A ↦ index(A, at(A)…) where `at` gives the indices of an operand aligned
 # by index-set name (`align_whole`; `nothing` reads it at `idx`).
+# A scalar read (an `index` of an array variable at every one of its
+# dimensions) under an elementwise op is read as written, the same in every
+# cell; any other `faq`, `makearray` or `index` cannot take the index.
 function _push_index(e::ASTExpr, idx::Vector{ASTExpr}, ctx::Ctx, at = _ -> nothing)::ASTExpr
     if e isa VarExpr
         is_array(ctx, e.name) || return e
         ix = at(e.name)
         return op("index", e, (ix === nothing ? idx : ix)...)
     elseif e isa OpExpr
+        _scalar_read(e, ctx) && return e
         e.op in ("faq", "makearray", "index") &&
             throw(
             BandError(
@@ -809,6 +864,18 @@ function _push_index(e::ASTExpr, idx::Vector{ASTExpr}, ctx::Ctx, at = _ -> nothi
     end
     return e
 end
+
+# Whether `_push_index` can push an index into `e` (whether `e` can be read
+# per cell).
+_pushable(e::ASTExpr, ctx::Ctx) = !(e isa OpExpr) || _scalar_read(e, ctx) ||
+    (!(e.op in ("faq", "makearray", "index")) && all(x -> _pushable(x, ctx), e.args))
+
+# `index(A, i…)` reading array variable `A` at all of its dimensions, at
+# indices that are not arrays: a scalar.
+_scalar_read(e::OpExpr, ctx::Ctx) =
+    e.op == "index" && !isempty(e.args) && e.args[1] isa VarExpr &&
+    is_array(ctx, e.args[1].name) && length(e.args) - 1 == length(ctx.shapes[e.args[1].name]) &&
+    !any(x -> is_array_expr(x, ctx), @view e.args[2:end])
 
 """
     align_whole(rhs, u, ctx) -> ASTExpr
