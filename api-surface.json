@@ -191,7 +191,8 @@
         "julia": "jacobian_bands2",
         "python": "jacobian_bands2",
         "rust": "jacobian_bands2"
-      }
+      },
+      "notes": "Julia and Python also take a view; Rust differentiates a view (a flattened system's, from `sysview_flat`) through `jacobian_bands2_view`, whose entries go with `hvp_document` of the same view."
     },
     {
       "name": "jacobian_block",

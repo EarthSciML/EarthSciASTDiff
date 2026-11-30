@@ -112,6 +112,31 @@ pub fn jacobian_bands2_with_forcing(
     Ok(bands2_view(&sv, &ctx, &obs, axis_pair(wrt)?, forcing)?.1)
 }
 
+/// [`jacobian_bands2_with_forcing`] of a view: a flattened system's (from
+/// [`crate::sysview_flat`], with its document's `data_sources`), as
+/// [`crate::jacobian_bands_view`] is to [`crate::jacobian_bands`]. The
+/// entries name the view's variables, so they go with
+/// [`crate::hvp_document`] of the same view.
+///
+/// ```no_run
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// use earthsci_astdiff::Wrt;
+/// # let file = earthsci_ast::load_path("coupled.esm")?;
+/// let flat = earthsci_ast::flatten(&file)?;
+/// let sv = earthsci_astdiff::sysview_flat(&flat)?.with_data_sources(file.data_sources.as_ref());
+/// let entries = earthsci_astdiff::jacobian_bands2_view(&sv, (Wrt::States, Wrt::States), None)?;
+/// # Ok(()) }
+/// ```
+pub fn jacobian_bands2_view(
+    sv: &SysView,
+    wrt: (Wrt, Wrt),
+    forcing: Option<&[String]>,
+) -> R<Vec<JacEntry2>> {
+    let ctx = ctx_of(sv)?;
+    let obs = observed_defs(sv)?;
+    Ok(bands2_view(sv, &ctx, &obs, axis_pair(wrt)?, forcing)?.1)
+}
+
 /// (first-order entries, second-order entries). The first-order pass inlines
 /// the observed that move with EITHER axis: one that reads only parameters
 /// (an Arrhenius rate) is opaque on the state axis, and would hide its

@@ -53,7 +53,7 @@ pub use recurrence::{auxiliary, recurrences, transfer_definition, ExtendedBands,
 pub use rules::{dscalar, DerivativeRuleError};
 pub use scatter::{BoundScatter, Layout, PlanKind, ScatterPlan};
 pub use second_order::{
-    axis_pair, jacobian_bands2, jacobian_bands2_with_forcing, jacobian_block2, parse_band2,
-    serialize_band2, JacEntry2,
+    axis_pair, jacobian_bands2, jacobian_bands2_view, jacobian_bands2_with_forcing,
+    jacobian_block2, parse_band2, serialize_band2, JacEntry2,
 };
 pub use system::{ctx_of, sysview, sysview_flat, SysView};
