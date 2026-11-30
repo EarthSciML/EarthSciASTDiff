@@ -123,7 +123,7 @@ pub fn jacobian_bands2_with_forcing(
 /// use earthsci_astdiff::Wrt;
 /// # let file = earthsci_ast::load_path("coupled.esm")?;
 /// let flat = earthsci_ast::flatten(&file)?;
-/// let sv = earthsci_astdiff::sysview_flat(&flat)?;
+/// let sv = earthsci_astdiff::sysview_flat(&flat)?.with_data_sources(file.data_sources.as_ref());
 /// let entries = earthsci_astdiff::jacobian_bands2_view(&sv, (Wrt::States, Wrt::States), None)?;
 /// # Ok(()) }
 /// ```
