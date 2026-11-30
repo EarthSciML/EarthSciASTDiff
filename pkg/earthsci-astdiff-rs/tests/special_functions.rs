@@ -14,8 +14,8 @@ use std::fs;
 use earthsci_ast::Expr;
 use earthsci_astdiff::{
     dscalar, evaluation_document, jacobian_bands_view, jacobian_block, jacobian_structure,
-    jvp_document, serialize_band, serialize_structure_band, stable_json, sysview, vjp_document,
-    ProductOptions, Site, Wrt,
+    jvp_document, serialize_band, serialize_structure_band, simp, stable_json, sysview,
+    vjp_document, ProductOptions, Site, Wrt,
 };
 use serde_json::{json, Value};
 
@@ -71,7 +71,9 @@ fn the_rules() {
     for op in ["gamma", "loggamma"] {
         let err = d(op, sq.clone()).unwrap_err().to_string();
         assert!(
-            err.contains(&format!("`{op}`")) && err.contains("digamma"),
+            err.contains(&format!("`{op}`"))
+                && err.contains("digamma")
+                && err.contains("underivable_operator"),
             "{err}"
         );
         assert_eq!(s(&d(op, json!("k")).unwrap()), "0");
@@ -82,6 +84,38 @@ fn the_rules() {
             .to_string()
             .contains("digamma"));
     }
+}
+
+/// Each binding's evaluator computes the special functions with its own
+/// library, none correctly rounded, so a folded literal could differ by an
+/// ulp: the coefficient simplifier keeps the node (its arguments
+/// simplified), as the Julia reference does.
+#[test]
+fn never_constant_folded() {
+    let sp = |v: Value| s(&simp(&ex(v)));
+    let e = |v: Value| s(&ex(v));
+    for op in ["gamma", "loggamma", "erf", "erfc"] {
+        let lit = json!({"op": op, "args": [2.5]});
+        assert_eq!(sp(lit.clone()), e(lit.clone()));
+        assert_eq!(
+            sp(json!({"op": "*", "args": [
+                {"op": op, "args": [{"op": "+", "args": [1, 1.5]}]}, "x"
+            ]})),
+            e(json!({"op": "*", "args": [lit.clone(), "x"]}))
+        );
+        assert_eq!(
+            sp(json!({"op": "*", "args": [lit.clone(), 1, "x"]})),
+            e(json!({"op": "*", "args": [lit.clone(), "x"]}))
+        );
+        assert_eq!(sp(json!({"op": "*", "args": [lit, 0]})), "0");
+    }
+    let nested = json!({"op": "erf", "args": [{"op": "gamma", "args": [2.5]}]});
+    assert_eq!(
+        sp(json!({"op": "+", "args": [nested.clone(), 0]})),
+        e(nested)
+    );
+    // every other op still folds
+    assert_eq!(sp(json!({"op": "exp", "args": [0]})), "1");
 }
 
 /// The structure-only mode (spec §2.1) through a one-equation document: an

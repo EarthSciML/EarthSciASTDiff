@@ -217,6 +217,12 @@ differentiates through, and a `gamma` of a parameter — declares esm `"2.6.0"`
 (`special_function_version_too_old` otherwise, esm-spec §4.2), which every
 producer computes from the document's content like the lower floors (§5).
 
+A producer never constant-folds a `gamma`, `loggamma`, `erf` or `erfc`
+node, even of literal arguments (`gamma(2.5)` stays a node, its arguments
+simplified): no binding's evaluator computes them correctly rounded, and a
+folded literal could differ in its last bit between bindings, where the
+coefficients must be byte-identical.
+
 ### 3.2 Non-smooth operators (policy)
 
 | op | rule | note |

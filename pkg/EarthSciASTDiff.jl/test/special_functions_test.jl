@@ -38,6 +38,7 @@ _sf_bands(entries) = stable_json(Any[EarthSciASTDiff.serialize_band(en) for en i
         @test err isa EarthSciASTDiff.DerivativeRuleError
         @test occursin("digamma", sprint(showerror, err))
         @test occursin("`$op`", sprint(showerror, err))
+        @test occursin("underivable_operator", sprint(showerror, err))
         @test EarthSciASTDiff.iszero_lit(dscalar(o(op, k), s))
         # nested: refused through any rule above it
         @test_throws EarthSciASTDiff.DerivativeRuleError dscalar(o("*", k, o("exp", o(op, x))), s)
@@ -54,6 +55,28 @@ _sf_bands(entries) = stable_json(Any[EarthSciASTDiff.serialize_band(en) for en i
         @test !EarthSciASTDiff.drule_check(o(op, o("floor", x)), s, sc())
         @test !EarthSciASTDiff.drule_check(o(op, k), s, sc())
     end
+end
+
+@testset "special functions: never constant-folded" begin
+    # each binding's evaluator computes them with its own library, none
+    # correctly rounded, so a folded literal could differ by an ulp: the
+    # coefficient simplifier keeps the node (its arguments simplified)
+    x = VarExpr("x")
+    o(op, a...) = OpExpr(op, ASTExpr[a...])
+    key = EarthSciASTDiff.skey
+    simp = EarthSciASTDiff._simp
+    for op in ("gamma", "loggamma", "erf", "erfc")
+        @test key(simp(o(op, NumExpr(2.5)))) == key(o(op, NumExpr(2.5)))
+        @test key(simp(o("*", o(op, o("+", IntExpr(1), NumExpr(1.5))), x))) ==
+            key(o("*", o(op, NumExpr(2.5)), x))
+        @test key(simp(o("*", o(op, NumExpr(2.5)), IntExpr(1), x))) ==
+            key(o("*", o(op, NumExpr(2.5)), x))
+        @test EarthSciASTDiff.iszero_lit(simp(o("*", o(op, NumExpr(2.5)), IntExpr(0))))
+    end
+    nested = o("erf", o("gamma", NumExpr(2.5)))
+    @test key(simp(o("+", nested, IntExpr(0)))) == key(nested)
+    # every other op still folds
+    @test simp(o("exp", IntExpr(0))) isa IntExpr
 end
 
 @testset "special functions: shared fixtures" begin

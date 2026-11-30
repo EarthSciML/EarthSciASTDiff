@@ -60,7 +60,8 @@ def _digamma_error(o: str) -> DerivativeRuleError:
         else "d[loggamma(x)] = digamma(x)·d[x]"
     )
     return DerivativeRuleError(
-        f"no derivative rule for op `{o}`: {rule}, and the digamma function "
+        f"underivable_operator: no derivative rule for op `{o}`: {rule}, "
+        "and the digamma function "
         "is not an esm op (esm-jacobian-spec §3.1)"
     )
 

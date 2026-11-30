@@ -1200,7 +1200,7 @@ function _compose(outer::Vector{Band}, inner::Vector{Band}, v::String, ctx::Ctx,
         g = _conj(o.guard, sub(b.guard))
         isempty(conds) || (g = _conj(g, _conj(conds)))
         isempty(tie) || (g = _conj(g, _conj(tie)))
-        cidx = ASTExpr[_canon_lits(simplify(sub(c))) for c in b.cidx]
+        cidx = ASTExpr[_canon_lits(_simplify(sub(c))) for c in b.cidx]
         # The inner coefficient is any expression (an argument's band, or a
         # composed band `ref * argcoef`), not only a generic leaf: substitute
         # its row and contracted names everywhere, references' bindings included.

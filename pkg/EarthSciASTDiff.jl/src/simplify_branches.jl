@@ -148,11 +148,45 @@ function _canon_lits(e::ASTExpr)::ASTExpr
     return _canon_lit(e)
 end
 
+# `EarthSciAST.simplify` with the special functions held out of constant
+# folding (spec §3.1). The simplifier folds an all-literal node through the
+# evaluator, and the bindings' evaluators compute `gamma`/`loggamma`/`erf`/
+# `erfc` with different libraries (SpecialFunctions, Python `math`, Rust
+# `libm`), none correctly rounded: a folded `gamma(2.5)` could differ by an
+# ulp between bindings. Each such node (its arguments simplified first) is
+# swapped for a placeholder name the simplifier cannot fold, then put back.
+# A name and a non-literal node meet the same algebraic rules, so nothing
+# else changes. The Python and Rust ports decline the fold directly.
+const NOFOLD_OPS = ("gamma", "loggamma", "erf", "erfc")
+
+function _hold_nofold!(held::Dict{String, ASTExpr}, e::ASTExpr)::ASTExpr
+    e isa OpExpr || return e
+    e2 = map_children(c -> _hold_nofold!(held, c), e)
+    e2.op in NOFOLD_OPS || return e2
+    name = "__nofold⟦$(length(held) + 1)⟧"
+    held[name] = map_children(simplify, e2)
+    return VarExpr(name)
+end
+
+function _simplify(e::ASTExpr)::ASTExpr
+    held = Dict{String, ASTExpr}()
+    h = _hold_nofold!(held, e)
+    isempty(held) && return simplify(e)
+    return _restore_nofold(held, simplify(h))
+end
+
+# A held node can hold another (`erf(gamma(2.5))`): put back recursively.
+function _restore_nofold(held::Dict{String, ASTExpr}, e::ASTExpr)::ASTExpr
+    e isa VarExpr && haskey(held, e.name) && return _restore_nofold(held, held[e.name])
+    e isa OpExpr || return e
+    return map_children(c -> _restore_nofold(held, c), e)
+end
+
 # The coefficient simplifier used throughout the band calculus: algebraic
 # pass, branch pass, a final algebraic pass to fold whatever the branch
 # collapse exposed (e.g. an `ifelse` that became a literal inside a sum),
 # then literal normalization to the wire-canonical form.
-_simp(e::ASTExpr)::ASTExpr = _canon_lits(simplify(simplify_branches(simplify(e))))
+_simp(e::ASTExpr)::ASTExpr = _canon_lits(_simplify(simplify_branches(_simplify(e))))
 
 # `_simp` memoized on structure, for the coefficients of one band
 # computation. A clipped body yields one coefficient per region and site, and

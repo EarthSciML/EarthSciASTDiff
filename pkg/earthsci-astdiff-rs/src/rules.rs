@@ -28,9 +28,9 @@ type R = Result<Expr, DerivativeRuleError>;
 pub(crate) const DIGAMMA_OPS: &[&str] = &["gamma", "loggamma"];
 
 /// 2/√π, the constant of d[erf] (spec §3.1): a literal, the double nearest
-/// the quotient of the doubles, as every binding computes it (not
-/// `FRAC_2_SQRT_PI`, the double nearest the real number, which the other
-/// bindings would have to spell out).
+/// the quotient of the doubles, as every binding computes it. It equals
+/// `FRAC_2_SQRT_PI` (both are 1.1283791670955126); the quotient is kept to
+/// read like the other bindings' `2 / sqrt(pi)`.
 fn two_over_sqrt_pi() -> f64 {
     2.0 / std::f64::consts::PI.sqrt()
 }
@@ -42,8 +42,8 @@ fn digamma_error(o: &str) -> DerivativeRuleError {
         "d[loggamma(x)] = digamma(x)·d[x]"
     };
     DerivativeRuleError(format!(
-        "no derivative rule for op `{o}`: {rule}, and the digamma function is not an esm op \
-         (esm-jacobian-spec §3.1)"
+        "underivable_operator: no derivative rule for op `{o}`: {rule}, and the digamma \
+         function is not an esm op (esm-jacobian-spec §3.1)"
     ))
 }
 

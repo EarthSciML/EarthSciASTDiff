@@ -72,6 +72,8 @@ def test_the_rules():
     for o in ("gamma", "loggamma"):
         with pytest.raises(DerivativeRuleError, match=f"`{o}`.*digamma"):
             dscalar(op(o, sq), s)
+        with pytest.raises(DerivativeRuleError, match="underivable_operator"):
+            dscalar(op(o, sq), s)
         assert is_zero(dscalar(op(o, "k"), s))
         with pytest.raises(DerivativeRuleError, match="digamma"):
             dscalar(op("*", "k", op("exp", op(o, "x"))), s)
@@ -85,6 +87,24 @@ def test_the_rules():
         assert not drule_check(op(o, op("floor", "x")), s)
         assert not drule_check(op(o, "k"), s)
     assert isinstance(op("erf", "x"), ExprNode)
+
+
+def test_never_constant_folded():
+    """Each binding's evaluator computes the special functions with its own
+    library, none correctly rounded, so a folded literal could differ by an
+    ulp: the coefficient simplifier keeps the node (its arguments
+    simplified), as the Julia reference does."""
+    from earthsci_astdiff.simplify_branches import simp
+
+    for o in ("gamma", "loggamma", "erf", "erfc"):
+        assert skey(simp(op(o, 2.5))) == skey(op(o, 2.5))
+        assert skey(simp(op("*", op(o, op("+", 1, 1.5)), "x"))) == skey(op("*", op(o, 2.5), "x"))
+        assert skey(simp(op("*", op(o, 2.5), 1, "x"))) == skey(op("*", op(o, 2.5), "x"))
+        assert is_zero(simp(op("*", op(o, 2.5), 0)))
+    nested = op("erf", op("gamma", 2.5))
+    assert skey(simp(op("+", nested, 0))) == skey(nested)
+    # every other op still folds
+    assert simp(op("exp", 0)) == 1
 
 
 @needs_esm26

@@ -51,7 +51,7 @@ const DIGAMMA_OPS = ("gamma", "loggamma")
 const _TWO_OVER_SQRT_PI = 2 / sqrt(Float64(pi))
 
 _digamma_error(o::String) = DerivativeRuleError(
-    "no derivative rule for op `$o`: " *
+    "underivable_operator: no derivative rule for op `$o`: " *
         (o == "gamma" ? "d[gamma(x)] = gamma(x)·digamma(x)·d[x]" : "d[loggamma(x)] = digamma(x)·d[x]") *
         ", and the digamma function is not an esm op (esm-jacobian-spec §3.1)"
 )

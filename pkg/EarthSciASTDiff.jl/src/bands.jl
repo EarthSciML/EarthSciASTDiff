@@ -991,9 +991,9 @@ function normalize_band(b::Band)::Band
     isempty(subst) && return b
     return Band(
         b.rows, ridx,
-        ASTExpr[_canon_lits(simplify(substitute(c, subst))) for c in b.cidx],
+        ASTExpr[_canon_lits(_simplify(substitute(c, subst))) for c in b.cidx],
         b.coef === nothing ? nothing : _simp(substitute(b.coef, subst)), contracted,
-        b.guard === nothing ? nothing : _canon_lits(simplify(substitute(b.guard, subst))),
+        b.guard === nothing ? nothing : _canon_lits(_simplify(substitute(b.guard, subst))),
         b.join
     )
 end
