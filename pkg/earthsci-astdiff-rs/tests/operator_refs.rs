@@ -13,7 +13,7 @@ use earthsci_astdiff::{
     evaluation_document, jacobian_bands_view, jacobian_structure_view, serialize_band,
     serialize_structure_band, stable_json, sysview_flat, Wrt,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 
 mod common;
 use common::{load, root};
@@ -201,6 +201,77 @@ fn second_order_through_a_reference_over_row_names() {
     assert_eq!(
         stable_json(&Value::Array(ser)),
         golden(&format!("{name}.states-states.bands.json"))
+    );
+}
+
+/// A scalar definition with a parameter its body never reads, bound to a
+/// whole array inside a row's faq, as EarthSciAST's elementwise lift leaves
+/// EqWeFiC's WSM6 collection kernels' unread `rslope_a`: a faq body reads an
+/// array through `index` (esm-spec §4.3.1; EarthSciAST's evaluator refuses
+/// the same document), so the read is refused in both modes, naming the
+/// parameter and the definition (operator_refs_test.jl). A whole array bound
+/// to a parameter the body reads keeps the plain refusal.
+#[test]
+fn whole_array_bound_to_a_parameter_never_read_is_refused() {
+    let name = "dead_array_binding";
+    let text =
+        fs::read_to_string(root().join("tests/invalid").join(format!("{name}.esm"))).unwrap();
+    let flat = earthsci_ast::flatten(&earthsci_ast::load_string(&text).unwrap()).unwrap();
+    let sv = sysview_flat(&flat).unwrap();
+    let full = jacobian_bands_view(&sv, Wrt::States, None).unwrap_err().0;
+    let so = jacobian_structure_view(&sv, Wrt::States, None)
+        .unwrap_err()
+        .0;
+    for m in [&full, &so] {
+        assert!(m.contains("whole-array reference to `M."), "{m}");
+        assert!(
+            m.contains("bound to parameter `a` of `kern`, which its body never reads"),
+            "{m}"
+        );
+        assert!(m.contains("esm-spec §4.3.1"), "{m}");
+    }
+    let mut raw: Value = serde_json::from_str(&text).unwrap();
+    for t in raw["models"]["M"]["equations"][2]["rhs"]["expr"]["args"]
+        .as_array_mut()
+        .unwrap()
+    {
+        t["bindings"]["b"] = t["bindings"]["a"].clone();
+    }
+    let flat2 =
+        earthsci_ast::flatten(&earthsci_ast::load_string(&raw.to_string()).unwrap()).unwrap();
+    let m = jacobian_bands_view(&sysview_flat(&flat2).unwrap(), Wrt::States, None)
+        .unwrap_err()
+        .0;
+    assert!(
+        m.contains("whole-array reference to `M.") && !m.contains("never reads"),
+        "{m}"
+    );
+    let refusal = |raw: &Value| {
+        let flat =
+            earthsci_ast::flatten(&earthsci_ast::load_string(&raw.to_string()).unwrap()).unwrap();
+        jacobian_bands_view(&sysview_flat(&flat).unwrap(), Wrt::States, None)
+            .unwrap_err()
+            .0
+    };
+    // the dead binding inside a binding of another reference: named
+    let mut raw: Value = serde_json::from_str(&text).unwrap();
+    let t = &mut raw["models"]["M"]["equations"][2]["rhs"]["expr"]["args"][0];
+    *t = json!({"op": "apply_operator", "args": [], "name": "kern",
+                "bindings": {"a": 0, "b": t.clone(), "c": t["bindings"]["c"].clone()}});
+    let m = refusal(&raw);
+    assert!(
+        m.contains("bound to parameter `a` of `kern`, which its body never reads"),
+        "{m}"
+    );
+    // a bare read outside any reference beside the dead bindings: the plain
+    // refusal, never blamed on a dead binding
+    let mut raw: Value = serde_json::from_str(&text).unwrap();
+    let e = &mut raw["models"]["M"]["equations"][2]["rhs"]["expr"];
+    *e = json!({"op": "-", "args": [e.clone(), {"op": "+", "args": ["q", "r"]}]});
+    let m = refusal(&raw);
+    assert!(
+        m.contains("whole-array reference to `M.") && !m.contains("never reads"),
+        "{m}"
     );
 }
 
