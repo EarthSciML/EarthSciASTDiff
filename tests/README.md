@@ -162,6 +162,12 @@ Cross-language test surface for EarthSciASTDiff (mirrors EarthSciAST's
     declared without a shape that mixes ranks, at its top node or below it;
     a cell read whose arity is not the observed's rank), and that a variable
     over a synthetic lift index set `_liftdim1_3` is aligned by position
+- `invalid/` — documents the loader accepts but the band calculus must
+  REFUSE, each with the reason its refusal names (no goldens):
+  - `dead_array_binding.esm` — a whole array bound inside a faq body to a
+    parameter its definition never reads (EarthSciAST's elementwise lift of
+    an unread parameter): ill-formed under esm-spec §4.3.1, refused naming
+    the parameter and the definition
 - `goldens/` — `<fixture>.block.json`: the emitted `jacobians` block
   (template-CSE'd entries + structure + `expression_templates`, plus the
   `factorization` plan where one exists); bindings compare byte-exactly.

@@ -246,6 +246,62 @@ pub(crate) fn active(
 
 // ── the lag of a self band ──────────────────────────────────────────────────
 
+/// Active recurrences whose definitions read one another (directly or
+/// through other recurrences) form one coupled system along the axis: one
+/// transfer `T = (I − G)⁻¹` per recurrence cannot express it, and the chain
+/// rule through them would not terminate. Refused, naming the cycle
+/// (recurrence.jl `_check_uncoupled`).
+pub(crate) fn check_uncoupled(act: &[Recurrence], rec_rows: &[JacEntry]) -> R<()> {
+    let mut deps: HashMap<&str, Vec<&str>> =
+        act.iter().map(|r| (r.name.as_str(), Vec::new())).collect();
+    for en in rec_rows {
+        if en.u != en.v && deps.contains_key(en.v.as_str()) {
+            if let Some(d) = deps.get_mut(en.u.as_str()) {
+                d.push(en.v.as_str());
+            }
+        }
+    }
+    for d in deps.values_mut() {
+        d.sort_unstable();
+        d.dedup();
+    }
+    // 1 on the path, 2 done
+    fn visit<'a>(
+        n: &'a str,
+        deps: &HashMap<&'a str, Vec<&'a str>>,
+        state: &mut HashMap<&'a str, u8>,
+        path: &mut Vec<&'a str>,
+    ) -> R<()> {
+        match state.get(n) {
+            Some(2) => return Ok(()),
+            Some(1) => {
+                let at = path.iter().position(|p| *p == n).unwrap_or(0);
+                let cyc: Vec<String> = path[at..].iter().map(|c| format!("`{c}`")).collect();
+                return Err(BandError(format!(
+                    "recurrences {} read each other: a coupled system has no transfer per \
+                     recurrence (esm-jacobian-spec.md §4.5)",
+                    cyc.join(", ")
+                )));
+            }
+            _ => {}
+        }
+        state.insert(n, 1);
+        path.push(n);
+        for d in &deps[n] {
+            visit(d, deps, state, path)?;
+        }
+        path.pop();
+        state.insert(n, 2);
+        Ok(())
+    }
+    let mut state = HashMap::new();
+    let mut path = Vec::new();
+    for r in act {
+        visit(&r.name, &deps, &mut state, &mut path)?;
+    }
+    Ok(())
+}
+
 /// `lag = k − (column index along the axis)` of a band of `V`'s definition
 /// with respect to `V` itself (a self band), over its row index `k` (a name
 /// or a pinned literal). The column index must be affine in `k` with

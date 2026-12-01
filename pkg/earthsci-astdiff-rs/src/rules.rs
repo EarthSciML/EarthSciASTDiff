@@ -327,10 +327,10 @@ fn dscalar_op(e: &Expr, n: &ExpressionNode, s: &Site, sc: &SiteScan) -> R {
         // the subscripts only select a cell, so the derivative through them
         // is 0 (the `floor` rule, spec §3.2). Its pattern is the one-hot
         // union over the axis (`reductions::one_hot`).
+        // This covers an array parameter of a definition being
+        // differentiated (operator_refs.rs) read at a subscript that
+        // depends on another.
         "index" if index_site_in_subscripts_only(n, s, sc) => Ok(lit(0)),
-        // Inside a definition's body an array parameter other than the
-        // site's is an independent input (operator_refs.rs).
-        "index" if crate::operator_refs::index_is_independent_param(n, s) => Ok(lit(0)),
         // An operator reference: the chain rule through derived definitions.
         o if crate::operator_refs::REF_OPS.contains(&o) => crate::operator_refs::dref(n, s, sc),
         // An array expression the site occurs in: no array-level rule.
@@ -542,8 +542,6 @@ fn dsum(n: &ExpressionNode, s: &Site, sc: &SiteScan) -> R {
     Ok(plus(db, Some(summed)))
 }
 
-/// Does the `index` node `n` read a literal array (one that reads no
-/// variable)? Its derivative is then 0 (spec §3.2).
 /// Whether the site occurs in `index` node `n` only in its subscripts: its
 /// array is a variable (whose read at a cell is a site of its own, never a
 /// bare occurrence of the site) or an expression the site does not occur in.
@@ -555,6 +553,8 @@ fn index_site_in_subscripts_only(n: &ExpressionNode, s: &Site, sc: &SiteScan) ->
     }
 }
 
+/// Does the `index` node `n` read a literal array (one that reads no
+/// variable)? Its derivative is then 0 (spec §3.2).
 fn index_is_literal_read(n: &ExpressionNode) -> bool {
     matches!(n.args.first(), Some(a @ Expr::Operator(_)) if free_vars(a).is_empty())
 }
