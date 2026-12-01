@@ -296,7 +296,9 @@ function _dead_bare_binding(e::ASTExpr, v::String)
             bs = something(x.bindings, Dict{String, ASTExpr}())
             for q in sort!(collect(keys(bs)))
                 b = bs[q]
-                if q in D.value || q in D.array || q in D.structural
+                # a key that is not one of D's parameters is no parameter
+                # D's body never reads: the plain refusal, as for a live one
+                if q in D.value || q in D.array || q in D.structural || !(q in D.params)
                     live(b) && return true
                 elseif dead[] === nothing && _reads_bare(b, v)
                     dead[] = (D.name, q)

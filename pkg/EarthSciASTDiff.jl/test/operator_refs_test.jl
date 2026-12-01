@@ -390,6 +390,23 @@ end
     sv2 = sysview(EarthSciAST.flatten(EarthSciAST.load_document(raw)))
     m = msg(() -> jacobian_bands(sv2))
     @test occursin("whole-array reference to `M.", m) && !occursin("never reads", m)
+    # the dead binding inside a binding of another reference: named
+    nested() = EarthSciASTDiff.JSON3.read(read(path, String), Dict{String, Any})
+    raw = nested()
+    t = raw["models"]["M"]["equations"][3]["rhs"]["expr"]["args"]
+    t[1] = Dict{String, Any}(
+        "op" => "apply_operator", "args" => Any[], "name" => "kern",
+        "bindings" => Dict{String, Any}("a" => 0, "b" => t[1], "c" => t[1]["bindings"]["c"])
+    )
+    m = msg(() -> jacobian_bands(sysview(EarthSciAST.flatten(EarthSciAST.load_document(raw)))))
+    @test occursin("bound to parameter `a` of `kern`, which its body never reads", m)
+    # a bare read outside any reference beside the dead bindings: the plain
+    # refusal, never blamed on a dead binding
+    raw = nested()
+    e = raw["models"]["M"]["equations"][3]["rhs"]
+    e["expr"] = Dict{String, Any}("op" => "-", "args" => Any[e["expr"], Dict{String, Any}("op" => "+", "args" => Any["q", "r"])])
+    m = msg(() -> jacobian_bands(sysview(EarthSciAST.flatten(EarthSciAST.load_document(raw)))))
+    @test occursin("whole-array reference to `M.", m) && !occursin("never reads", m)
 end
 
 @testset "operator references: a scalar body's value parameters stay in its own pass" begin

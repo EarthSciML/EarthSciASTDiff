@@ -751,7 +751,13 @@ fn live_bare(l: &RefLayer, x: &Expr, v: &str, dead: &mut Option<(String, String)
             keys.sort();
             for q in keys {
                 let b = &bs[q];
-                if d.value.contains(q) || d.array.contains(q) || d.structural.contains(q) {
+                // a key that is not one of d's parameters is no parameter
+                // d's body never reads: the plain refusal, as for a live one
+                if d.value.contains(q)
+                    || d.array.contains(q)
+                    || d.structural.contains(q)
+                    || !d.params.contains(q)
+                {
                     if live_bare(l, b, v, dead)? {
                         return Ok(true);
                     }
