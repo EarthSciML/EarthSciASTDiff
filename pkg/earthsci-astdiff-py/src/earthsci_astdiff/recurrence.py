@@ -782,7 +782,9 @@ class ExtendedBands:
         return next((r for r in self.recurrences if r.name == v), None)
 
 
-def materialize(sv, ctx, ext: ExtendedBands, eqs: list | None = None) -> list:
+def materialize(
+    sv, ctx, ext: ExtendedBands, eqs: list | None = None, structure: bool = False
+) -> list:
     """The materialized band list of an extended system (spec §4.5): every
     state band whose column is a target, plus, for each state band reading a
     recurrence ``V``, its composition with ``dV/dx``. Per row equation (two
@@ -813,7 +815,7 @@ def materialize(sv, ctx, ext: ExtendedBands, eqs: list | None = None) -> list:
             group.append((en.v, 0, en))
             continue
         shape = list(ctx.shapes.get(rec.name, []))
-        for dd in _total(rec, ext, ctx, names, memo):
+        for dd in _total(rec, ext, ctx, names, memo, structure):
             b = compose(en.band, dd.band, shape)
             if b is not None:
                 group.append((dd.v, 1, JacEntry(en.u, dd.v, b)))
@@ -821,7 +823,9 @@ def materialize(sv, ctx, ext: ExtendedBands, eqs: list | None = None) -> list:
     return out
 
 
-def _total(rec: Recurrence, ext: ExtendedBands, ctx, names: dict, memo: dict) -> list:
+def _total(
+    rec: Recurrence, ext: ExtendedBands, ctx, names: dict, memo: dict, structure: bool = False
+) -> list:
     # `dV/dx` of `rec` as bands with rows V and target columns: the transfer
     # band composed with each band of V's definition on a target, and with
     # each band on another recurrence W composed with `dW/dx` first.
@@ -841,7 +845,7 @@ def _total(rec: Recurrence, ext: ExtendedBands, ctx, names: dict, memo: dict) ->
         else:
             sw = list(ctx.shapes.get(w.name, []))
             direct = []
-            for dd in _total(w, ext, ctx, names, memo):
+            for dd in _total(w, ext, ctx, names, memo, structure):
                 b = compose(en.band, dd.band, sw)
                 if b is not None:
                     direct.append(JacEntry(en.u, dd.v, b))
@@ -849,6 +853,12 @@ def _total(rec: Recurrence, ext: ExtendedBands, ctx, names: dict, memo: dict) ->
             b = compose(tb, dd.band, shape)
             if b is not None:
                 out.append(JacEntry(rec.name, dd.v, b))
+    if structure:
+        # structure-only (spec §2.1): the pieces that differ only in their
+        # `where` coalesced (coalesce.py) before they are composed with rows
+        from .coalesce import coalesce_entries
+
+        out = coalesce_entries(out)
     memo[rec.name] = out
     return out
 

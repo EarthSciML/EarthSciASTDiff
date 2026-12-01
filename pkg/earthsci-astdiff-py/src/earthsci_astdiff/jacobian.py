@@ -220,12 +220,20 @@ def _jacobian_bands(
         return ext.rows
     if co:
         return materialize(sv, ctx, ext)
+    from .coalesce import coalesce_entries
+
     eqs: list[int] = []
-    entries = materialize(sv, ctx, ext, eqs)
+    # the recurrences' own rows with the pieces that differ only in their
+    # `where` coalesced (coalesce.py), and each `dV/dx` too, before any is
+    # composed with the rows
+    ext2 = replace(ext, rec_rows=coalesce_entries(ext.rec_rows))
+    entries = materialize(sv, ctx, ext2, eqs, structure=True)
     return _structure_only(entries, eqs)
 
 
 def _structure_only(entries: list[JacEntry], eqs: list[int]) -> list[JacEntry]:
+    from .coalesce import coalesce_guards
+
     # Full entries (a pass through an active recurrence that runs in full:
     # the time axis, or a pair's first pass) as
     # structure-only ones (spec §2.1): without `coef`, merged again on
@@ -241,7 +249,13 @@ def _structure_only(entries: list[JacEntry], eqs: list[int]) -> list[JacEntry]:
         while j < len(entries) and (eqs[j], entries[j].v) == (eqs[i], entries[i].v):
             j += 1
         bs = merge_bands([replace(en.band, coef=None) for en in entries[i:j]])
-        out.extend(JacEntry(entries[i].u, entries[i].v, normalize_band(b)) for b in bs)
+        bs = [normalize_band(b) for b in bs]
+        # the composites' pieces that differ only in their `where`, coalesced
+        # into the boxes they tile (coalesce.py), exactly
+        cb = coalesce_guards(bs)
+        if cb is not bs:
+            bs = [normalize_band(b) for b in merge_bands(cb)]
+        out.extend(JacEntry(entries[i].u, entries[i].v, b) for b in bs)
         i = j
     return out
 

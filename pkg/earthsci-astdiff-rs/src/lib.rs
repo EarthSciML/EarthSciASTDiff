@@ -6,6 +6,7 @@
 pub mod bands;
 pub mod branches;
 pub mod clip;
+pub(crate) mod coalesce;
 pub(crate) mod companions;
 pub mod emit;
 pub mod eval_cse;
