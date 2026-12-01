@@ -11,9 +11,7 @@ use crate::bands::{align_whole, merge_bands, normalize_band, placeholder, Band, 
 use crate::clip::RIdx;
 use crate::hashcons::Interner;
 use crate::inline::inline_observed_aligned;
-use crate::recurrence::{
-    active, lag, materialize, materialize_eq, recurrences, transfer_names, ExtendedBands,
-};
+use crate::recurrence::{active, lag, materialize, recurrences, transfer_names, ExtendedBands};
 use crate::system::{
     ctx_of, data_rules, inlinable_observed, is_derivative, lhs_state, observed_defs, sysview,
     view_states, SysView,
@@ -376,7 +374,16 @@ fn bands_seeded_in(
     // A merge group is one column of one row EQUATION, as without a
     // recurrence: two equations of one state are never merged, even where
     // one's run of a column meets the next one's.
-    let (rows, eqs) = materialize_eq(ctx, &ext)?;
+    // the recurrences' own rows with the pieces that differ only in their
+    // `where` coalesced (coalesce.rs), and each `dV/dx` too, before any is
+    // composed with the rows
+    let mut ext = ext;
+    ext.rec_rows = crate::operator_refs::with_layer(&ctx.refs, || {
+        crate::coalesce::coalesce_entries(std::mem::take(&mut ext.rec_rows), ctx.refs.as_deref())
+    })?;
+    let (rows, eqs) = crate::operator_refs::with_layer(&ctx.refs, || {
+        crate::recurrence::materialize_eq_in(ctx, &ext, true)
+    })?;
     let mut out = Vec::with_capacity(rows.len());
     let mut it = rows.into_iter().zip(eqs).peekable();
     while let Some((first, q)) = it.next() {
@@ -388,11 +395,20 @@ fn bands_seeded_in(
         for b in group.iter_mut() {
             b.coef = placeholder();
         }
-        for b in merge_bands(group) {
+        let mut bs: Vec<Band> = merge_bands(group).iter().map(normalize_band).collect();
+        // the composites' pieces that differ only in their `where`, coalesced
+        // into the boxes they tile (coalesce.rs), exactly
+        let cb = crate::operator_refs::with_layer(&ctx.refs, || {
+            crate::coalesce::coalesce_guards(&bs, ctx.refs.clone())
+        })?;
+        if let Some(cb) = cb {
+            bs = merge_bands(cb).iter().map(normalize_band).collect();
+        }
+        for b in bs {
             out.push(JacEntry {
                 u: u.clone(),
                 v: v.clone(),
-                band: normalize_band(&b),
+                band: b,
             });
         }
     }

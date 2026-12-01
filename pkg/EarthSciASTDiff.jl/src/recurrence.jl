@@ -720,7 +720,7 @@ column name, a column's direct bands before its composites. With `eqs` (an
 to the closed-column rule of §4.3 like the direct entries: an outer read of
 `V` substitutes its index into the composite's columns.
 """
-function materialize(sv::SysView, ext; eqs = nothing, closed::Bool = false)
+function materialize(sv::SysView, ext; eqs = nothing, closed::Bool = false, structure::Bool = false)
     ctx = _ctx(sv)
     memo = Dict{String, Vector{JacEntry}}()
     out = JacEntry[]
@@ -742,7 +742,7 @@ function materialize(sv::SysView, ext; eqs = nothing, closed::Bool = false)
             continue
         end
         shape = get(ctx.shapes, rec.name, Int[])
-        for dd in _total(rec, ext, ctx, memo)
+        for dd in _total(rec, ext, ctx, memo, structure)
             b = _compose(en.band, dd.band, shape)
             b === nothing && continue
             ce = JacEntry(en.u, dd.v, b)
@@ -757,7 +757,7 @@ end
 # `dV/dx` of `rec` as bands with rows V and target columns: the transfer band
 # composed with each band of V's definition on a target, and with each band
 # on another recurrence W composed with `dW/dx` first.
-function _total(rec::Recurrence, ext, ctx::Ctx, memo)
+function _total(rec::Recurrence, ext, ctx::Ctx, memo, structure::Bool = false)
     haskey(memo, rec.name) && return memo[rec.name]
     tb = _transfer_band(rec, ext.transfer[rec.name])
     shape = get(ctx.shapes, rec.name, Int[])
@@ -770,7 +770,7 @@ function _total(rec::Recurrence, ext, ctx::Ctx, memo)
         else
             sw = get(ctx.shapes, w.name, Int[])
             ds = JacEntry[]
-            for dd in _total(w, ext, ctx, memo)
+            for dd in _total(w, ext, ctx, memo, structure)
                 b = _compose(en.band, dd.band, sw)
                 b === nothing || push!(ds, JacEntry(en.u, dd.v, b))
             end
@@ -781,6 +781,9 @@ function _total(rec::Recurrence, ext, ctx::Ctx, memo)
             b === nothing || push!(out, JacEntry(rec.name, dd.v, b))
         end
     end
+    # structure-only (spec §2.1): the pieces that differ only in their `where`
+    # coalesced (coalesce.jl) before they are composed with the rows
+    structure && (out = _coalesce_entries(out, ctx.refs))
     memo[rec.name] = out
     return out
 end

@@ -149,3 +149,47 @@ end
     @test !drule_check(m2(o("sign", x)), s, sc())
     @test EarthSciASTDiff.iszero_lit(dscalar(m2(o("sign", x)), s, sc()))
 end
+
+# The pieces a composition through a recurrence leaves apart, differing only
+# in their `where` (§2.1, §4.5), coalesce into the boxes they tile, exactly:
+# adjacent intervals of an integer-valued index expression merge, a clamp's
+# own bounds (always true) are dropped from the merged guard, and the points
+# are unchanged. Pieces that do not tile, or whose expression is not an
+# integer-valued index expression, stay as they were.
+@testset "structure-only pieces coalesce into the boxes they tile" begin
+    E = EarthSciASTDiff
+    v(n) = VarExpr(n)
+    I(x) = IntExpr(x)
+    o(op, a...) = OpExpr(op, ASTExpr[a...])
+    e = o("+", o("*", o("-", v("m"), I(1)), I(4)), v("g"))       # flat index 1..12
+    clamp(off) = o("min", o("max", o("-", e, I(off)), I(1)), I(4))
+    piece(lo, hi, off) = E.Band(
+        [(1, 3)], Union{String, Int}["i"], ASTExpr[I(2)], nothing,
+        [("m", 1, 3), ("g", 1, 4)],
+        o(
+            "and", o("<=", v("m"), v("i")), o("<=", I(lo), e), o("<=", e, I(hi)),
+            o(">=", clamp(off), I(1)), o("<=", clamp(off), I(4))
+        ),
+        nothing
+    )
+    pts(bs) = (s = Set{Any}(); foreach(b -> E._foreach_point((c, _, ci) -> push!(s, (copy(c), ci)), b), bs); s)
+    bs = [piece(1, 4, 0), piece(5, 8, 4), piece(9, 12, 8)]
+    got = E._coalesce_guards(bs, nothing)
+    @test length(got) == 1
+    @test pts(got) == pts(bs)
+    @test !occursin("min", E.skey(got[1].guard))
+    # a gap: no merge across it, and the list is returned as it was
+    gap = [piece(1, 4, 0), piece(9, 12, 8)]
+    @test E._coalesce_guards(gap, nothing) === gap
+    # an expression that is not an integer-valued index expression: no merge
+    real(lo, hi) = E.Band(
+        [(1, 3)], Union{String, Int}["i"], ASTExpr[I(2)], nothing, [("m", 1, 3)],
+        o("and", o("<=", I(lo), o("/", v("m"), I(2))), o("<=", o("/", v("m"), I(2)), I(hi))), nothing
+    )
+    rs = [real(0, 0), real(1, 1)]
+    @test E._coalesce_guards(rs, nothing) === rs
+    # different column indices never merge
+    other = E.Band(bs[2].rows, bs[2].ridx, ASTExpr[I(3)], nothing, bs[2].contracted, bs[2].guard, nothing)
+    mixed = [bs[1], other, bs[3]]
+    @test E._coalesce_guards(mixed, nothing) === mixed
+end

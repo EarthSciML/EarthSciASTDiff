@@ -264,8 +264,17 @@ function _jacobian_bands(
     closed = _closed_axis(wrt)
     coefficients && return _intern_entries(materialize(sv, ext; closed = closed))
     eqs = Int[]
-    entries = materialize(sv, ext; eqs = eqs, closed = closed)
-    return _structure_only(entries, eqs)
+    L = _ctx(sv).refs
+    # the recurrences' own rows with the pieces that differ only in their
+    # `where` coalesced (coalesce.jl), and each `dV/dx` too, before any is
+    # composed with the rows
+    entries = _with_layer(L) do
+        ext2 = ExtendedBands(
+            ext.recurrences, ext.rows, _coalesce_entries(ext.rec_rows, L), ext.row_eq, ext.transfer
+        )
+        materialize(sv, ext2; eqs = eqs, closed = closed, structure = true)
+    end
+    return _structure_only(entries, eqs, L)
 end
 
 # Full entries (the pass through an active recurrence runs in full) as
@@ -275,7 +284,11 @@ end
 # column of one row EQUATION (`eqs[k]`, the equation of entry k), as without
 # a recurrence: two equations of one state are never merged, even where
 # one's run of a column meets the next one's.
-function _structure_only(entries::Vector{JacEntry}, eqs::Vector{Int})
+# The composites' pieces that differ only in their `where` are then coalesced
+# into the boxes they tile (`_coalesce_guards`, coalesce.jl), exactly; `L` is
+# the view's reference layer (an index expression's references are read
+# through it).
+function _structure_only(entries::Vector{JacEntry}, eqs::Vector{Int}, L = nothing)
     out = JacEntry[]
     i = 1
     while i <= length(entries)
@@ -284,8 +297,11 @@ function _structure_only(entries::Vector{JacEntry}, eqs::Vector{Int})
             j += 1
         end
         bs = merge_bands(Band[_rebuild(en.band; coef = nothing) for en in entries[i:(j - 1)]])
+        bs = Band[normalize_band(b) for b in bs]
+        cb = _with_layer(() -> _coalesce_guards(bs, L), L)
+        cb === bs || (bs = Band[normalize_band(b) for b in merge_bands(cb)])
         for b in bs
-            push!(out, JacEntry(entries[i].u, entries[i].v, normalize_band(b)))
+            push!(out, JacEntry(entries[i].u, entries[i].v, b))
         end
         i = j
     end
