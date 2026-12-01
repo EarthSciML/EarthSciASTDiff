@@ -470,15 +470,18 @@ def _self_bands(
     # a pass differentiates for. Inlined as a row's right-hand side is
     # (`inline_row`), so a cell read in it aligns by index-set name; `scalars`
     # are the view's declared scalars that are not observed.
+    from types import SimpleNamespace
+
     from .jacobian import inline_row
-    from .system import _moving_observed
+    from .system import inlinable_observed
 
     m = {k: v for k, v in obs.items() if k not in {r.name for r in recs}}
-    # only the observed that move with the recurrence itself: the rest have a
-    # zero derivative with respect to it and stay reads, so the definition is
-    # never unfolded through the whole observed graph
-    mv = _moving_observed(m, {rec.name})
-    m = {k: v for k, v in m.items() if k in mv}
+    # only the observed that move with the recurrence itself, and those a
+    # column index of the definition reads (`inlinable_observed`'s clause 2,
+    # so a lag through a constant observed is still a literal): the rest have
+    # a zero derivative with respect to it and stay reads, so the definition
+    # is never unfolded through the whole observed graph
+    m = inlinable_observed(m, [SimpleNamespace(rhs=obs[rec.name])], {rec.name})
     d = inline_row(obs[rec.name], rec.name, m, ctx, rank_obs=obs, scalars=scalars)
     shape = list(ctx.shapes.get(rec.name, []))
     return [normalize_band(b) for b in merge_bands(bands(d, rec.name, ctx, shape_u=shape))]

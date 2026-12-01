@@ -449,8 +449,9 @@ pub fn extended_bands(
         Some(a2) if a2 != wrt => targets(sv, a2, forcing, &obs)?,
         _ => Vec::new(),
     };
-    let companions = seed.is_empty();
-    extended_pass(sv, &ctx, &obs, wrt, forcing, &seed, companions)
+    // a pair's first pass as the pair's driver runs it (`FirstOrder::ext`),
+    // even when `second == wrt`: through an active recurrence it inlines
+    extended_pass(sv, &ctx, &obs, wrt, forcing, &seed, second.is_none())
 }
 
 /// The extended first-order system of one pass (spec §4.5): the bands of
@@ -892,14 +893,18 @@ pub(crate) fn expr_json(c: &Expr) -> String {
 }
 
 /// The first-order passes of one emission ([`crate::jacobian_blocks`]), and
-/// the structure class of each. A pass depends only on its axis and the
-/// inlining seed a second axis adds ([`crate::second_order`]); that seed
-/// changes nothing when the second axis is the first, so such a pair shares
-/// the plain pass's key: a block list asking for `States` and `(States,
-/// States)` differentiates the system once. Every other pair keeps its own
+/// the structure class of each. A pass is keyed by its axis and the pair it
+/// is the first pass of (`None` for a plain block). A pair reaches
+/// [`Self::ext`] only through an active recurrence
+/// ([`crate::second_order`], the products' pair systems), where its first
+/// pass inlines and the plain pass composes through named steps (§4.6): a
+/// pair `(a1, a1)` never shares the plain `a1` pass, whose coefficients read
+/// named intermediates the pair cannot see through. Every pair keeps its own
 /// pass, the time axis's included: time is pruned from `{t} ∪ seed` like the
 /// other axes, so the second axis's seed can follow an observed the plain
-/// time pass leaves an opaque read.
+/// time pass leaves an opaque read. The structure class of `(a1, a1)` is
+/// the plain pass's: a pair without an active recurrence classifies the
+/// plain pass's rows.
 #[derive(Default)]
 pub(crate) struct FirstOrder {
     ext: HashMap<(Wrt, Option<Wrt>), Rc<ExtendedBands>>,
@@ -908,7 +913,7 @@ pub(crate) struct FirstOrder {
 }
 
 impl FirstOrder {
-    /// The memo key of the pass `(a1, a2)`.
+    /// The memo key of the structure class of the pass `(a1, a2)`.
     fn key(a1: Wrt, a2: Option<Wrt>) -> (Wrt, Option<Wrt>) {
         (a1, if a2 == Some(a1) { None } else { a2 })
     }
@@ -926,7 +931,7 @@ impl FirstOrder {
         forcing: Option<&[String]>,
         seed: &[String],
     ) -> Result<Rc<ExtendedBands>, BandError> {
-        let key = Self::key(a1, a2);
+        let key = (a1, a2);
         if let Some(e) = self.ext.get(&key) {
             return Ok(e.clone());
         }
@@ -956,7 +961,7 @@ impl FirstOrder {
         forcing: Option<&[String]>,
         seed: &[String],
     ) -> Result<Rc<Vec<JacEntry>>, BandError> {
-        let key = Self::key(a1, a2);
+        let key = (a1, a2);
         if let Some(e) = self.bands.get(&key) {
             return Ok(e.clone());
         }

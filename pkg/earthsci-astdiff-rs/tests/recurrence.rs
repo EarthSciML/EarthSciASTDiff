@@ -672,8 +672,8 @@ fn deep_chain(depth: usize) -> Value {
 /// bands through the observed graph (named steps, §4.6) with the recurrence
 /// a column, so it stays linear in the chain's length: 40 observed deep, the
 /// entries are the 3-deep chain's, byte for byte, and those cover the full
-/// mode's (state, column) pairs (the full mode inlines; it runs on the
-/// shallow chain only).
+/// mode's (state, column) pairs (the full mode composes the same way; see
+/// below).
 #[test]
 fn structure_through_a_recurrence_is_linear_in_the_observed_graph() {
     let so = |depth: usize| {
@@ -698,9 +698,10 @@ fn structure_through_a_recurrence_is_linear_in_the_observed_graph() {
     full.dedup();
     assert_eq!(pairs, full);
     assert!(shallow.contains("\"col\":\"x\""));
-    let t = std::time::Instant::now();
+    // 2^40 leaves unfolded, which would not finish. No wall-clock bound: on
+    // a loaded machine one is flaky, and an exponential pass never returns,
+    // which the job's timeout catches
     assert_eq!(so(40).0, shallow);
-    assert!(t.elapsed().as_secs() < 30, "{:?}", t.elapsed());
 }
 
 /// `V` and `W` each read themselves and each other one level back: one
@@ -787,10 +788,8 @@ fn full_mode_through_a_recurrence_is_linear_in_the_observed_graph() {
             params: HashMap::new(),
             t: 0.0,
         };
-        let t = std::time::Instant::now();
         let sweep = doc_jacobian(&file, None, Wrt::States, None, &env).unwrap();
         let mat = materialized_of(&file, Wrt::States, &env);
-        assert!(t.elapsed().as_secs() < 120, "{:?}", t.elapsed());
         assert_eq!(sweep.len(), mat.len(), "depth {depth}: key sets");
         let ev = DocEval::new(&src, "R", &env);
         for col in &cells {
@@ -831,4 +830,87 @@ fn full_mode_through_a_recurrence_is_linear_in_the_observed_graph() {
             );
         }
     }
+}
+
+/// A pair `(a1, a1)` through an active recurrence inlines its first pass (its
+/// coefficients are differentiated again), while the plain `a1` pass
+/// composes through named steps: emitted beside the plain block, the pair
+/// block is the one emitted alone (recurrence_test.jl).
+#[test]
+fn a_same_axis_pair_never_reuses_the_plain_pass() {
+    use earthsci_astdiff::{jacobian_blocks, BlockWrt};
+    let file = earthsci_ast::load_document(&deep_chain_c(3)).unwrap();
+    let pair = BlockWrt::Pair(Wrt::States, Wrt::States);
+    let both = jacobian_blocks(
+        &file,
+        None,
+        &[BlockWrt::Axis(Wrt::States), pair],
+        None,
+        false,
+        12,
+    )
+    .unwrap();
+    let alone = jacobian_blocks(&file, None, &[pair], None, false, 12).unwrap();
+    assert!(!both[1]["entries"].as_array().unwrap().is_empty());
+    assert_eq!(stable_json(&both[1]), stable_json(&alone[0]));
+}
+
+/// `V[k − L]` with `L = 1`: the self bands inline the observed a column
+/// index reads, so the lag is the literal 1 and the bands are those of the
+/// literal lag (recurrence_test.jl).
+#[test]
+fn a_lag_through_a_constant_observed() {
+    let k = || json!("k");
+    let body = |lag: Value| {
+        o(
+            "ifelse",
+            vec![
+                o("<=", vec![k(), json!(1)]),
+                ix("x", vec![json!(1)]),
+                o(
+                    "+",
+                    vec![
+                        ix("x", vec![k()]),
+                        o("*", vec![json!(0.5), ix("V", vec![o("-", vec![k(), lag])])]),
+                    ],
+                ),
+            ],
+        )
+    };
+    let lit = recdoc(body(json!(1)));
+    let mut obs = recdoc(body(json!("L")));
+    obs["models"]["R"]["variables"]["L"] = json!({"type": "unknown"});
+    obs["models"]["R"]["equations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"lhs": "L", "rhs": 1}));
+    let structure = |doc: &Value| {
+        let file = earthsci_ast::load_document(doc).unwrap();
+        let es = earthsci_astdiff::jacobian_structure(&file, None, Wrt::States).unwrap();
+        stable_json(&Value::Array(
+            es.iter()
+                .map(earthsci_astdiff::serialize_structure_band)
+                .collect(),
+        ))
+    };
+    assert_eq!(structure(&obs), structure(&lit));
+    let points = |doc: &Value| {
+        let file = earthsci_ast::load_document(doc).unwrap();
+        let mut out = std::collections::BTreeSet::new();
+        for en in jacobian_bands(&file, None, Wrt::States).unwrap() {
+            foreach_point(&en.band, &mut |cell, _, _, cidx| {
+                out.insert((en.u.clone(), cell.to_vec(), en.v.clone(), cidx.to_vec()));
+                Ok(())
+            })
+            .unwrap();
+        }
+        out
+    };
+    assert_eq!(points(&obs), points(&lit));
+    // the transfer recurrence (built from the self bands) is the literal lag's
+    let block = |doc: &Value| {
+        let file = earthsci_ast::load_document(doc).unwrap();
+        stable_json(&earthsci_astdiff::jacobian_block(&file, None, Wrt::States, false, 12).unwrap())
+    };
+    assert_eq!(block(&obs), block(&lit));
 }

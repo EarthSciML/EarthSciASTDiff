@@ -492,11 +492,11 @@ def _deep_chain(depth):
 
 
 def test_structure_through_a_recurrence_is_linear_in_the_observed_graph():
-    # structure-only (spec §2.1) through the active recurrence composes its
-    # bands through the observed graph (named steps, §4.6) with V a column,
-    # so the pass stays linear in the chain's length; the full mode inlines
-    # and runs on the shallow chain only (the Julia reference's
-    # recurrence_test.jl, the Rust binding's tests/recurrence.rs)
+    # through the active recurrence each mode composes its bands through the
+    # observed graph (named steps, §4.6) with V a column, so the pass stays
+    # linear in the chain's length (structure-only here; the full mode
+    # below) (the Julia reference's recurrence_test.jl, the Rust binding's
+    # tests/recurrence.rs)
     shallow = sysview(ea.load_document(_deep_chain(3)))
     so = jacobian_bands(shallow, coefficients=False)
     assert all(en.band.coef is None for en in so)
@@ -558,3 +558,41 @@ def test_full_mode_through_a_recurrence_is_linear_in_the_observed_graph(depth):
     for c in cells:
         want = sum(lam[r] * sweep.get((r, c), 0.0) for r in cells)
         assert vjp[c] == pytest.approx(want, rel=1e-12, abs=1e-14), c
+
+
+def test_a_same_axis_pair_never_reuses_the_plain_pass():
+    # a pair (a1, a1) through an active recurrence inlines its first pass
+    # (its coefficients are differentiated again), while the plain a1 pass
+    # composes through named steps: emitted beside the plain block, the pair
+    # block is the one emitted alone (recurrence_test.jl)
+    file = ea.load_document(_deep_chain_c(3))
+    both = jacobian_block(file, wrt=["states", ("states", "states")], cse=False)
+    alone = jacobian_block(file, wrt=[("states", "states")], cse=False)
+    assert both[1]["entries"]
+    assert json.dumps(both[1], sort_keys=True) == json.dumps(alone[0], sort_keys=True)
+
+
+def test_a_lag_through_a_constant_observed():
+    # V[k − L] with L = 1: the self bands inline the observed a column index
+    # reads, so the lag is the literal 1 and the bands are those of the
+    # literal lag (recurrence_test.jl)
+    def body(lag):
+        return _o(
+            "ifelse",
+            _o("<=", "k", 1),
+            _ix("x", 1),
+            _o("+", _ix("x", "k"), _o("*", 0.5, _ix("V", _o("-", "k", lag)))),
+        )
+
+    lit = _recdoc(body(1))
+    obs = _recdoc(body("L"))
+    obs["models"]["R"]["variables"]["L"] = {"type": "unknown"}
+    obs["models"]["R"]["equations"].append({"lhs": "L", "rhs": 1})
+    for co in (True, False):
+        a = jacobian_bands(sysview(ea.load_document(lit)), coefficients=co)
+        b = jacobian_bands(sysview(ea.load_document(obs)), coefficients=co)
+        assert _points(b) == _points(a)
+    # the transfer recurrence (built from the self bands) is the literal lag's
+    blk_obs = jacobian_block(ea.load_document(obs), cse=False)
+    blk_lit = jacobian_block(ea.load_document(lit), cse=False)
+    assert json.dumps(blk_obs, sort_keys=True) == json.dumps(blk_lit, sort_keys=True)

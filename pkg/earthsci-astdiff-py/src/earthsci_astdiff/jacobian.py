@@ -267,7 +267,9 @@ def extended_bands(
     sv = sysview(obj, model_name, parameters=parameters)
     obs = observed_defs(sv)
     seed = _targets(sv, second, forcing, obs) if second is not None and second != wrt else []
-    return _extended_pass(sv, ctx_of(sv), obs, wrt, forcing, seed, companions=not seed)
+    # a pair's first pass as the pair's driver runs it (`_FirstOrder.ext`),
+    # even when ``second == wrt``: through an active recurrence it inlines
+    return _extended_pass(sv, ctx_of(sv), obs, wrt, forcing, seed, companions=second is None)
 
 
 def _extended_pass(
@@ -547,14 +549,15 @@ def _json(c) -> str:
 
 class _FirstOrder:
     # The first-order passes of one emission (`jacobian_block`), and the
-    # structure class of each. A pass depends only on its axis and the
-    # inlining seed a second axis adds (`_bands2`); that seed changes
-    # nothing when the second axis is the first, so such a pair shares the
-    # plain pass's key: a block list asking for "states" and ("states",
-    # "states") differentiates the system once. Every other pair keeps its
-    # own pass, the time axis's included: time is pruned from {t} ∪ seed
-    # like the other axes, so the second axis's seed can follow an observed
-    # the plain time pass leaves an opaque read.
+    # structure class of each. A pass is keyed by its axis and the pair it is
+    # the first pass of (None for a plain block). A pair reaches this memo
+    # only through an active recurrence (`_bands2`, the products' pair
+    # systems), where its first pass inlines and the plain pass composes
+    # through named steps (§4.6): a pair (a1, a1) never shares the plain a1
+    # pass, whose coefficients read named intermediates the pair cannot see
+    # through. Every pair keeps its own pass, the time axis's included: time
+    # is pruned from {t} ∪ seed like the other axes, so the second axis's
+    # seed can follow an observed the plain time pass leaves an opaque read.
 
     def __init__(self):
         self._ext: dict = {}
@@ -563,7 +566,7 @@ class _FirstOrder:
 
     @staticmethod
     def _key(sv: SysView, a1, a2):
-        return (a1, None) if a2 == a1 else (a1, a2)
+        return (a1, a2)
 
     def ext(self, sv: SysView, a1: str, a2, forcing, seed=()):
         """The extended ``a1`` pass seeded with ``seed``."""

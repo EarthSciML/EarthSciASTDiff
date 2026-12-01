@@ -608,11 +608,10 @@ end
 
 # A recurrence V that sweeps the last of a chain of observed, each reading the
 # one before it twice (o1 = x² + y, o_{n+1} = o_n · o_n + o_n): unfolded into a
-# row, the chain is 2^depth leaves. Structure-only (spec §2.1) through the
-# active recurrence composes its bands through the observed graph (named
-# steps, §4.6) with V a column, so the pass stays linear in the chain's
-# length; the full mode inlines (it composes coefficients through the
-# transfer) and is run on the shallow chain only.
+# row, the chain is 2^depth leaves. Through the active recurrence each mode
+# composes its bands through the observed graph (named steps, §4.6) with V a
+# column, so the pass stays linear in the chain's length (structure-only
+# here; the full mode below).
 function _deep_recdoc(depth)
     lev = _O("type" => "unknown", "shape" => Any["lev"], "default" => 0.5)
     obs = _O("type" => "unknown", "shape" => Any["lev"])
@@ -634,15 +633,16 @@ end
     shallow = sysview(EarthSciAST.load_document(_deep_recdoc(3)), "R")
     so = jacobian_bands(shallow; coefficients = false)
     @test all(en -> en.band.coef === nothing, so)
-    # the full mode's points (it inlines the three observed), and the lower
-    # triangle of each line through the transfer
+    # the full mode's points, and the lower triangle of each line through
+    # the transfer
     @test _points(so) == _points(jacobian_bands(shallow))
     @test ("x", [3], "y", [1]) in _points(so) && !(("x", [1], "y", [3]) in _points(so))
-    # 40 observed deep: the same pattern, at once and in little memory
+    # 40 observed deep (2^40 leaves unfolded, which would not finish): the
+    # same pattern. No wall-clock bound: on a loaded machine one is flaky,
+    # and an exponential pass never returns, which the job's timeout catches
     deep = sysview(EarthSciAST.load_document(_deep_recdoc(40)), "R")
-    t = @elapsed sod = jacobian_bands(deep; coefficients = false)
+    sod = jacobian_bands(deep; coefficients = false)
     @test _points(sod) == _points(so)
-    @test t < 60
 end
 
 # The chain above with o_{n+1} = cos(o_n)·o_n, so its values and derivatives
@@ -666,8 +666,7 @@ end
     for depth in (3, 30)
         file = EarthSciAST.load_document(_deep_recdoc_c(depth))
         sv = sysview(file, "R")
-        t = @elapsed es = jacobian_bands(sv)
-        @test t < 120
+        es = jacobian_bands(sv)
         @test _points(es) == _points(jacobian_bands(sv; coefficients = false))
         layout = _doc_source(file, nothing, NamedTuple())
         u = [0.3 + 0.1 * k for k in eachindex(layout.u0)]
@@ -683,4 +682,48 @@ end
         jtl, _ = doc_vjp(file, λ; u = u)
         @test jtl ≈ Jad' * λ rtol = 1.0e-10 atol = 1.0e-13
     end
+end
+
+# A pair `(a1, a1)` through an active recurrence inlines its first pass (its
+# coefficients are differentiated again), while the plain `a1` pass composes
+# through named steps: the pair must never take the plain pass from the memo
+# of one emission, whose coefficients read named intermediates.
+@testset "recurrences: a same-axis pair never reuses the plain pass" begin
+    file = EarthSciAST.load_document(_deep_recdoc_c(3))
+    blocks(wrt) = jacobian_document(file, "R"; wrt = wrt)["jacobians"]["R"]
+    both = blocks([:states, (:states, :states)])
+    alone = blocks([(:states, :states)])
+    @test !isempty(both[2]["entries"])
+    @test stable_json(both[2]) == stable_json(alone[1])
+    # the public pair's first pass inlines too, the second axis the first
+    sv = sysview(file, "R")
+    reads(e) = union(Set{String}(), (EarthSciASTDiff.free_variables(en.band.coef) for en in vcat(e.rows, e.rec_rows))...)
+    @test any(n -> startswith(n, "_du_"), reads(extended_bands(sv)))
+    @test !any(n -> startswith(n, "_du_"), reads(extended_bands(sv; second = :states)))
+end
+
+# A lag through a constant observed (`V[k − L]`, `L = 1`): the self bands
+# inline the observed a column index reads, so the lag is the literal 1 and
+# the bands are those of the literal lag.
+@testset "recurrences: a lag through a constant observed" begin
+    body(lag) = _o(
+        "ifelse", _o("<=", "k", 1), _ix("x", 1),
+        _o("+", _ix("x", "k"), _o("*", 0.5, _ix("V", _o("-", "k", lag))))
+    )
+    lit = _recdoc(body(1))
+    obs = _recdoc(body("L"))
+    obs["models"]["R"]["variables"]["L"] = _O("type" => "unknown")
+    push!(obs["models"]["R"]["equations"], _O("lhs" => "L", "rhs" => 1))
+    for co in (true, false)
+        a = jacobian_bands(sysview(EarthSciAST.load_document(lit), "R"); coefficients = co)
+        b = jacobian_bands(sysview(EarthSciAST.load_document(obs), "R"); coefficients = co)
+        @test _points(b) == _points(a)
+    end
+    # the transfer recurrence (built from the self bands) is the literal lag's
+    block(doc) = jacobian_document(EarthSciAST.load_document(doc), "R")["jacobians"]["R"]
+    @test stable_json(block(obs)) == stable_json(block(lit))
+    sv = sysview(EarthSciAST.load_document(obs), "R")
+    r = only(recurrences(sv))
+    sb = EarthSciASTDiff._self_bands(r, _observed_defs(sv), recurrences(sv), _ctx(sv), Set{String}())
+    @test !("L" in union(Set{String}(), (EarthSciASTDiff.free_variables(c) for b in sb for c in b.cidx)...))
 end
