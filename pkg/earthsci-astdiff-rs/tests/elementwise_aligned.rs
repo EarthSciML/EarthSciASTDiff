@@ -182,3 +182,42 @@ fn elementwise_aligned_synthetic_lift_set_aligns_by_position() {
         .collect();
     assert_eq!(eg, vec![json!(["i"])]);
 }
+
+/// `k` as flatten writes a 0-D component's coefficient lifted over the
+/// column: an observed declared without a shape whose definition is the
+/// per-cell `faq` over `{"from": x}` (esm-spec §9.6.11).
+fn faq_k(d: &mut Value) {
+    let m = &mut d["models"]["Box"];
+    m["variables"]["k"] = json!({"type": "unknown"});
+    m["variables"]["k0"] = json!({"type": "parameter", "shape": ["x"], "default": 0.3});
+    m["equations"].as_array_mut().unwrap().push(json!({
+        "lhs": "k",
+        "rhs": {"op": "faq", "output_idx": ["i"], "args": [],
+                "ranges": {"i": {"from": "x"}},
+                "expr": {"op": "index", "args": ["k0", "i"]}}
+    }));
+}
+
+#[test]
+fn elementwise_aligned_undeclared_faq_operand() {
+    // the faq names `x`, so `w` reads `k` at a cell aligned by name; with `w`
+    // undeclared too and a numeric `const` among its operands, `w` still
+    // spans [x, y] (esm-spec §4.3.4 rule 2): both give the declared golden
+    let want =
+        fs::read_to_string(root().join("tests/goldens/elementwise_aligned.bands.json")).unwrap();
+    let bands = |f: &earthsci_ast::EsmFile| {
+        let entries = jacobian_bands(f, Some("Box"), Wrt::States).unwrap();
+        stable_json(&Value::Array(entries.iter().map(serialize_band).collect()))
+    };
+    assert_eq!(bands(&variant(faq_k)), want);
+    let both = variant(|d| {
+        faq_k(d);
+        let m = &mut d["models"]["Box"];
+        m["variables"]["w"].as_object_mut().unwrap().remove("shape");
+        m["equations"][0]["rhs"]["args"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"op": "const", "args": [], "value": 2.0}));
+    });
+    assert_eq!(bands(&both), want);
+}

@@ -128,3 +128,39 @@ end
     eg = only(en for en in entries if en.u == "e" && en.v == "g")
     @test EarthSciASTDiff.serialize_band(eg)["col_idx"] == ["i"]
 end
+
+# `k` as a 0-D component's coefficient lifted over the column comes out of
+# flatten: an observed declared without a shape whose definition is the
+# per-cell `faq` over `{"from": x}` (esm-spec §9.6.11). It names `x`, so `w`
+# reads it at a cell aligned by name; with `w` undeclared too, and a numeric
+# `const` among its operands, `w` still spans [x, y]. Both give the declared
+# golden (esm-spec §4.3.4 rule 2; esm-libraries-spec §4.7.5 shape inference).
+function _faq_k!(d)
+    m = d["models"]["Box"]
+    m["variables"]["k"] = Dict{String, Any}("type" => "unknown")
+    m["variables"]["k0"] = Dict{String, Any}("type" => "parameter", "shape" => Any["x"], "default" => 0.3)
+    push!(
+        m["equations"], Dict{String, Any}(
+            "lhs" => "k",
+            "rhs" => Dict{String, Any}(
+                "op" => "faq", "output_idx" => Any["i"], "args" => Any[],
+                "ranges" => Dict{String, Any}("i" => Dict{String, Any}("from" => "x")),
+                "expr" => Dict{String, Any}("op" => "index", "args" => Any["k0", "i"])
+            )
+        )
+    )
+    return d
+end
+
+@testset "elementwise observed read at a cell: an undeclared operand defined by a faq over named index sets" begin
+    golden = read(joinpath(@__DIR__, "..", "..", "..", "tests", "goldens", "elementwise_aligned.bands.json"), String)
+    bands(f) = stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in jacobian_bands(sysview(f, "Box"))])
+    @test bands(_aligned_variant(_faq_k!)) == golden
+    both = _aligned_variant() do d
+        _faq_k!(d)
+        w = d["models"]["Box"]
+        delete!(w["variables"]["w"], "shape")
+        push!(w["equations"][1]["rhs"]["args"], Dict{String, Any}("op" => "const", "args" => Any[], "value" => 2.0))
+    end
+    @test bands(both) == golden
+end
