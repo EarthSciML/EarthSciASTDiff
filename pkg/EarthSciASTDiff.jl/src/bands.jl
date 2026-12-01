@@ -690,11 +690,12 @@ function _faq_region!(
     nested = _nested_sums(body2, v, outer)
     taken = Ref{Union{Nothing, Set{String}}}(nothing)
     for s in sorted_sites(body2, v)
-        s.expr isa VarExpr && is_array(ctx, v) && throw(
-            BandError(
-                "whole-array reference to `$v` inside a faq body"
-            )
-        )
+        if s.expr isa VarExpr && is_array(ctx, v)
+            dead = _dead_bare_binding(body2, v)
+            dead === nothing &&
+                throw(BandError("whole-array reference to `$v` inside a faq body"))
+            throw(BandError(_dead_binding_message(v, dead...)))
+        end
         cidx = s.expr isa VarExpr ? ASTExpr[] : ASTExpr[s.expr.args[2:end]...]
         d0, nz = _site_deriv(co, body2, s, occ)
         cidx, d, extra, g = _lift_nested(nested, s, body2, cidx, d0, ctx, outer, taken)

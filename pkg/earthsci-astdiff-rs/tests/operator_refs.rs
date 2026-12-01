@@ -203,3 +203,46 @@ fn second_order_through_a_reference_over_row_names() {
         golden(&format!("{name}.states-states.bands.json"))
     );
 }
+
+/// A scalar definition with a parameter its body never reads, bound to a
+/// whole array inside a row's faq, as EarthSciAST's elementwise lift leaves
+/// EqWeFiC's WSM6 collection kernels' unread `rslope_a`: a faq body reads an
+/// array through `index` (esm-spec §4.3.1; EarthSciAST's evaluator refuses
+/// the same document), so the read is refused in both modes, naming the
+/// parameter and the definition (operator_refs_test.jl). A whole array bound
+/// to a parameter the body reads keeps the plain refusal.
+#[test]
+fn whole_array_bound_to_a_parameter_never_read_is_refused() {
+    let name = "dead_array_binding";
+    let text = fs::read_to_string(root().join("tests/valid").join(format!("{name}.esm"))).unwrap();
+    let flat = earthsci_ast::flatten(&earthsci_ast::load_string(&text).unwrap()).unwrap();
+    let sv = sysview_flat(&flat).unwrap();
+    let full = jacobian_bands_view(&sv, Wrt::States, None).unwrap_err().0;
+    let so = jacobian_structure_view(&sv, Wrt::States, None)
+        .unwrap_err()
+        .0;
+    for m in [&full, &so] {
+        assert!(m.contains("whole-array reference to `M."), "{m}");
+        assert!(
+            m.contains("bound to parameter `a` of `kern`, which its body never reads"),
+            "{m}"
+        );
+        assert!(m.contains("esm-spec §4.3.1"), "{m}");
+    }
+    let mut raw: Value = serde_json::from_str(&text).unwrap();
+    for t in raw["models"]["M"]["equations"][2]["rhs"]["expr"]["args"]
+        .as_array_mut()
+        .unwrap()
+    {
+        t["bindings"]["b"] = t["bindings"]["a"].clone();
+    }
+    let flat2 =
+        earthsci_ast::flatten(&earthsci_ast::load_string(&raw.to_string()).unwrap()).unwrap();
+    let m = jacobian_bands_view(&sysview_flat(&flat2).unwrap(), Wrt::States, None)
+        .unwrap_err()
+        .0;
+    assert!(
+        m.contains("whole-array reference to `M.") && !m.contains("never reads"),
+        "{m}"
+    );
+}
