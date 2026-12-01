@@ -326,13 +326,18 @@ const _STEP_CACHE = Pair{Any, _Steps}[]
 const _STEP_LOCK = ReentrantLock()
 const _STEP_CACHE_SIZE = 8
 
-function _steps_pass(sv::SysView, ctx::Ctx, src_obs, recs, wrt::Symbol, forcing, targets, scalars, co::Bool)
+# `columns` names the active recurrences of a structure-only pass
+# (jacobian.jl `_extended_pass`): columns of the pass like the targets.
+function _steps_pass(
+        sv::SysView, ctx::Ctx, src_obs, recs, wrt::Symbol, forcing, targets, scalars, co::Bool;
+        columns::Vector{String} = String[]
+    )
     # the forcing set as `forcing_names` reads it: one name (a string or a
     # symbol) or a collection of names
     fl = forcing === nothing ? nothing :
         forcing isa Union{AbstractString, Symbol} ? [String(forcing)] :
         sort!(String[String(x) for x in forcing])
-    key = (wrt, fl, co)
+    key = (wrt, fl, co, columns)
     return lock(_STEP_LOCK) do
         i = findfirst(kv -> kv[1][1] === sv && kv[1][2] == key, _STEP_CACHE)
         if i !== nothing
@@ -345,7 +350,8 @@ function _steps_pass(sv::SysView, ctx::Ctx, src_obs, recs, wrt::Symbol, forcing,
         rn = Set{String}(r.name for r in recs)
         st = _steps_setup(
             sv, ctx, Dict{String, ASTExpr}(k => v for (k, v) in src_obs if !(k in rn)),
-            targets, scalars, co; letter = _STEP_LETTER[wrt]
+            isempty(columns) ? targets : vcat(targets, columns), scalars, co;
+            letter = _STEP_LETTER[wrt]
         )
         push!(_STEP_CACHE, (sv, key) => st)
         length(_STEP_CACHE) > _STEP_CACHE_SIZE && popfirst!(_STEP_CACHE)

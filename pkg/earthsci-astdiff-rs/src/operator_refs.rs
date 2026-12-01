@@ -921,9 +921,14 @@ impl RefLayer {
                 shapes.insert(p.clone(), dims);
             }
         }
+        // the layer itself (operator_refs.jl `_def_ctx`): a body that is a
+        // reference to another array definition (an alias such as
+        // `column_cell_center(ze) = nonuniform_cell_center(xe = ze)`) reads
+        // that definition's extents and bands through it
         Ctx {
             index_sets: self.index_sets.clone(),
             shapes,
+            refs: current_layer().filter(|l| std::ptr::eq(l.as_ref(), self)),
             ..Default::default()
         }
     }
