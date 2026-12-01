@@ -138,8 +138,10 @@ derivative is taken, no coefficient simplified, and bands merge on
 full mode drops a band whose coefficient simplifies to zero. Use them where
 only the pattern is needed ([`jacobian_pattern`](@ref),
 [`detect_structure`](@ref)); a document or product needs the full mode.
-Through an active recurrence the pass runs in full and the coefficients are
-dropped.
+Through an active recurrence the state, parameter and forcing axes compose
+through named steps on structure alone, each active recurrence a column and
+its definition a row (spec §4.5, §4.6). Only the time axis and a pair's
+first pass run in full through one and then drop the coefficients.
 
 An observed that reads itself at an earlier cell (a causal recurrence,
 esm-jacobian-spec.md §4.5, [`recurrences`](@ref)) is differentiated as an
@@ -196,13 +198,15 @@ _recurrence(ext::ExtendedBands, v::String) =
 _is_recurrence(ext::ExtendedBands, v::String) = any(r -> r.name == v, ext.recurrences)
 
 # The first-order passes of one emission (`jacobian_document`), and the
-# structure class of each. A pass depends only on its axis and the inlining
-# seed a second axis adds (`_bands2`); that seed changes nothing when the
-# second axis is the first, so such a pair shares the plain pass's key: a
-# document asking for `:states` and `(:states, :states)` differentiates the
-# system once. Every other pair keeps its own pass, the time axis's included:
-# time is pruned from `{t} ∪ seed` like the other axes, so the second axis's
-# seed can follow an observed the plain time pass leaves an opaque read.
+# structure class of each. A pass is keyed by its axis and the pair it is the
+# first pass of (`nothing` for a plain block). A pair reaches this memo only
+# through an active recurrence (`_bands2`, `_pair_extended`), where its first
+# pass inlines and the plain pass composes through named steps (§4.6): a pair
+# `(a1, a1)` never shares the plain `a1` pass, whose coefficients read named
+# intermediates `_bands2` cannot see through. Every pair keeps its own pass,
+# the time axis's included: time is pruned from `{t} ∪ seed` like the other
+# axes, so the second axis's seed can follow an observed the plain time pass
+# leaves an opaque read.
 struct _FirstOrder
     ext::Dict{Tuple{Symbol, Union{Nothing, Symbol}}, ExtendedBands}
     bands::Dict{Tuple{Symbol, Union{Nothing, Symbol}}, Vector{JacEntry}}
@@ -221,10 +225,7 @@ function _rec_info!(memo::_FirstOrder, sv::SysView)
     return memo.info[]
 end
 
-function _memo_key(memo::_FirstOrder, sv::SysView, a1::Symbol, a2)
-    a2 === a1 && return (a1, nothing)
-    return (a1, a2)
-end
+_memo_key(memo::_FirstOrder, sv::SysView, a1::Symbol, a2) = (a1, a2)
 
 # The extended `a1` pass seeded with `seed`.
 function _first_order_ext!(memo::_FirstOrder, sv::SysView, a1::Symbol, a2, forcing, seed = String[])
@@ -285,7 +286,8 @@ function _jacobian_bands(
     return _structure_only(entries, eqs, L)
 end
 
-# Full entries (the pass through an active recurrence runs in full) as
+# Full entries (a pass through an active recurrence that runs in full: the
+# time axis, a pair's first pass, or with named steps off) as
 # structure-only ones (spec §2.1): without `coef`, merged again on structure
 # alone (item 2) — two entries the full mode kept apart for their
 # coefficients alone coalesce — and pinned (item 3). A merge group is one
@@ -342,7 +344,12 @@ function extended_bands(
     obs = _observed_defs(sv)
     seed = second === nothing || second == wrt ? String[] :
         _targets(sv, Symbol(second), forcing, obs)
-    return _extended_pass(sv, _ctx(sv), obs, wrt, forcing, seed; companions = isempty(seed))
+    # a pair's first pass as the pair's driver runs it (`_first_order_ext!`),
+    # even when `second == wrt`: through an active recurrence it inlines
+    return _extended_pass(
+        sv, _ctx(sv), obs, wrt, forcing, seed;
+        companions = second === nothing, rec_steps = second === nothing
+    )
 end
 
 # The extended first-order system of one pass (§4.5): the bands of every
@@ -424,8 +431,10 @@ function _extended_pass(
     # The other axes compose their bands through the observed graph (named
     # steps, spec §4.6, steps.jl): each observed that moves with a target is a
     # column, its bands composed once, and (full mode) each of its bands'
-    # coefficients a named intermediate. A pair's first pass (`seed`) and a
-    # pass through an active recurrence inline, as below.
+    # coefficients a named intermediate. In structure-only mode an active
+    # recurrence is composed through the same way (`rec_steps`). A pair's
+    # first pass (`seed`) and a full-mode pass through an active recurrence
+    # inline, as below.
     if steps && isempty(seed) && (isempty(act) || rec_steps) && wrt != :time
         # each active recurrence is a column of the pass like a target (its
         # readers' bands end on it), and a row of its own (`rec_rows`)
@@ -453,9 +462,10 @@ function _extended_pass(
         if _closed_axis(wrt)
             foreach(en -> en.v in tset && _check_closed_columns(en), entries)
         end
-        co && (entries = _intern_entries(entries, _Interner()))
-        isempty(act) &&
+        if isempty(act)
+            co && (entries = _intern_entries(entries, _Interner()))
             return ExtendedBands(Recurrence[], entries, JacEntry[], row_eq, Dict{String, String}())
+        end
         rec_rows = JacEntry[]
         for r in act
             append!(rec_rows, _steps_row(st, r.name, src_obs[r.name], st.inline, get(ctx.shapes, r.name, Int[])))
@@ -467,6 +477,12 @@ function _extended_pass(
         _check_uncoupled(act, rec_rows)
         if _closed_axis(wrt)
             foreach(en -> en.v in tset && _check_closed_columns(en), rec_rows)
+        end
+        if co
+            # one object per distinct subtree across both lists, as below
+            t = _Interner()
+            entries = _intern_entries(entries, t)
+            rec_rows = _intern_entries(rec_rows, t)
         end
         return ExtendedBands(act, entries, rec_rows, row_eq, info.transfer)
     end

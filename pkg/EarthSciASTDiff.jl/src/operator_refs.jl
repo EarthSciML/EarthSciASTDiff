@@ -132,26 +132,11 @@ function _layer()
     return L::RefLayer
 end
 
-# The parameters of the definition whose body is being analysed. Inside a
-# body two parameters are independent inputs, so a read of one array
+# Outside a body D's value parameters (below) are not in scope: a name that
+# matches one is another variable. (Inside a body, a read of one array
 # parameter at a subscript that depends on another is piecewise-constant in
-# it (the `index` rule of the derivative table).
-_defmode_params() = get(task_local_storage(), :esad_ref_defparams, nothing)
-
-function _with_defparams(f, ps)
-    old = _defmode_params()
-    task_local_storage(:esad_ref_defparams, ps)
-    try
-        return f()
-    finally
-        task_local_storage(:esad_ref_defparams, old)
-    end
-end
-
-_with_defmode(f, params) = _with_defparams(f, Set{String}(params))
-# Outside a body neither D's parameters nor its value parameters (below) are
-# in scope: a name that matches one is another variable.
-_no_defmode(f) = _with_defparams(() -> _with_index_params(f, nothing), nothing)
+# it by the derivative table's `index` rule, which needs no scope.)
+_no_defmode(f) = _with_index_params(f, nothing)
 
 # The value parameters of the scalar definition whose site bands are being
 # read (§3.6), which index like names there (`_one_hot`, reductions.jl);
@@ -278,6 +263,69 @@ function _roles!(L::RefLayer, d::_DefInfo)
     return d
 end
 
+# The reference and parameter `(D, p)` a bare read of `v` in `e` is bound to,
+# when every bare read of `v` (the name itself, not an `index` of it) is bound
+# to a parameter its reference's definition never reads (one with no role in
+# the body, `_roles!`); `nothing` otherwise, or outside a layer. Such a binding
+# is dead, but a whole array read by bare name inside a faq body is still
+# ill-formed (esm-spec §4.3.1), so the band calculus refuses it naming both.
+function _dead_bare_binding(e::ASTExpr, v::String)
+    L = get(task_local_storage(), :esad_ref_layer, nothing)
+    L === nothing && return nothing
+    dead = Ref{Union{Nothing, Tuple{String, String}}}(nothing)
+    function live(x)
+        x isa VarExpr && return x.name == v
+        x isa OpExpr || return false
+        if _is_ref(x)
+            D = _def!(L::RefLayer, x.name)
+            bs = something(x.bindings, Dict{String, ASTExpr}())
+            for q in sort!(collect(keys(bs)))
+                b = bs[q]
+                # a key that is not one of D's parameters is no parameter
+                # D's body never reads: the plain refusal, as for a live one
+                if q in D.value || q in D.array || q in D.structural || !(q in D.params)
+                    live(b) && return true
+                elseif dead[] === nothing && _reads_bare(b, v)
+                    dead[] = (D.name, q)
+                end
+            end
+            return any(live, x.args)
+        elseif x.op == "index" && !isempty(x.args)
+            a = x.args[1]
+            (a isa VarExpr ? false : live(a)) && return true
+            return any(live, x.args[2:end])
+        elseif x.op == "faq" && !isempty(x.args)
+            # a faq's operand list reads nothing (`sites_of`)
+            return live(EarthSciAST.reconstruct(x; args = ASTExpr[]))
+        end
+        hit = false
+        map_children(c -> (hit = hit || live(c); c), x)
+        return hit
+    end
+    return live(e) ? nothing : dead[]
+end
+
+# The refusal of a whole array `v` bound inside a faq body to parameter `p` of
+# `D`, which D's body never reads (`_dead_bare_binding`).
+_dead_binding_message(v, D, p) =
+    "whole-array reference to `$v` inside a faq body, bound to parameter `$p` of " *
+    "`$D`, which its body never reads: a faq body reads an array through `index` " *
+    "(esm-spec §4.3.1; EarthSciAST's evaluator refuses the same read as " *
+    "`faq_bare_array_operand`). Bind `$p` to the array at the cell, or drop the " *
+    "parameter"
+
+# Whether `e` reads `v` bare anywhere (an `index` of it is not a bare read).
+function _reads_bare(e, v::String)
+    e isa VarExpr && return e.name == v
+    e isa OpExpr || return false
+    if e.op == "index" && !isempty(e.args) && e.args[1] isa VarExpr
+        return any(x -> _reads_bare(x, v), e.args[2:end])
+    end
+    hit = false
+    map_children(c -> (hit = hit || _reads_bare(c, v); c), e)
+    return hit
+end
+
 # The output rank of an expression: a `faq`'s string output indices, a
 # `makearray`'s region rank, an array reference's definition's rank; an
 # elementwise node takes its operands' largest. A bare name reads as a
@@ -389,10 +437,8 @@ function _dparam!(L::RefLayer, D::_DefInfo, p::String)::ASTExpr
     D.rank == 0 || throw(
         BandError("`$(D.name)` is an array definition; its derivative is a band list")
     )
-    body = _with_defmode(D.params) do
-        _with_index_params(nothing) do
-            _simp(dscalar(D.body, Site(VarExpr(p))))
-        end
+    body = _with_index_params(nothing) do
+        _simp(dscalar(D.body, Site(VarExpr(p))))
     end
     T = if _leafy(body)
         body
@@ -649,10 +695,8 @@ function _def_bands!(L::RefLayer, D::_DefInfo, sk, p::String, co::Bool)::Vector{
     # a scalar body's sites: its value parameters index like names; an array
     # body's (or one reached from another definition's sites) reads none
     ip = D.rank == 0 ? Set{String}(D.value) : nothing
-    raw = _with_defmode(D.params) do
-        _with_index_params(ip) do
-            _ref_bands(body, p, ctx, ext, co)
-        end
+    raw = _with_index_params(ip) do
+        _ref_bands(body, p, ctx, ext, co)
     end
     bs = Band[normalize_band(b) for b in merge_bands(raw)]
     out = Band[]

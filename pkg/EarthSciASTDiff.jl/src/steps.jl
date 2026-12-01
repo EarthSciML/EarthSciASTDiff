@@ -326,8 +326,8 @@ const _STEP_CACHE = Pair{Any, _Steps}[]
 const _STEP_LOCK = ReentrantLock()
 const _STEP_CACHE_SIZE = 8
 
-# `columns` names the active recurrences of a structure-only pass
-# (jacobian.jl `_extended_pass`): columns of the pass like the targets.
+# `columns` names the active recurrences of a single axis's pass (jacobian.jl
+# `_extended_pass`, either mode): columns of the pass like the targets.
 function _steps_pass(
         sv::SysView, ctx::Ctx, src_obs, recs, wrt::Symbol, forcing, targets, scalars, co::Bool;
         columns::Vector{String} = String[]

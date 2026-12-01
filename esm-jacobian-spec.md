@@ -89,7 +89,8 @@ entries are, with these differences, and no others:
 2. **Merging on structure.** Entries are coalesced as in the full mode
    (adjacent `rows` boxes along one dimension, iterated to a fixed point),
    but two entries need only agree on `row_idx`, `col_idx`, `contracted` and
-   `where`.
+   `where`. Through a recurrence (below) entries that agree on everything
+   but `where` are coalesced too, where their guards' points tile a box.
 3. **Pinning.** A free row index over a one-cell range, or a one-value
    contraction, is pinned to its value in `row_idx`, `col_idx` and `where`
    exactly as in the full mode.
@@ -114,13 +115,36 @@ number of entries, nor entries in one-to-one correspondence: merging on
 structure alone can coalesce entries that the full mode keeps apart, and
 the full mode can drop an entry the structure-only list keeps.
 
-**Through a recurrence.** On an axis with an active recurrence (§4.5) the
-entries are composed through the transfer, which reads the coefficients. A
-producer MAY then compute the structure-only entries from the full entries:
-without `coef`, merged again on structure (item 2) and pinned (item 3), so
-the two point sets are equal. As in the full mode, only entries of one row
-equation and one column merge: two equations of one state stay apart even
-where one's entries of a column meet the next one's. (The bindings that run recurrences do this.)
+**Through a recurrence.** On an axis with an active recurrence (§4.5) a
+producer composes the structure-only entries through the observed graph
+(named steps, §4.6), each active recurrence a column, and through the
+transfer as the full mode does, every band without `coef`: a composite has
+a `coef` only where both bands it composes have one. A producer MAY instead
+compute them from the full entries, without `coef`. Either way the
+entries are merged again on structure (item 2) and pinned (item 3), and the
+relation to the full mode is the one above: no entry is dropped for a
+coefficient that would simplify to zero.
+
+Composition splits one band of an inner definition at its breakpoints into
+pieces whose composites read the same column cells and differ only in their
+`where`. The producer coalesces them: in each recurrence's own rows and each
+`dV/dx` before they are composed with the rows, and again in each merge
+group of the result. Each piece's `where` is read as a box: one interval
+per integer-valued index expression `e`, from its conjuncts `e ⋈ c` (`⋈`
+one of `<= >= < > ==`, `c` an integer literal; `e` built from integer
+literals, the band's row and contracted index names, `+ - * neg min max abs
+floor ceil`, and operator references whose bodies are such), and the
+remaining conjuncts. Pieces with a `where`, equal on every field but
+`where`, with the same remaining conjuncts and intervals on the same
+expressions, merge two boxes at a time when they are equal on every
+expression but one and their intervals on that one overlap or are adjacent
+(integer intervals have no gap), iterated to a fixed point. The merged
+entry's points are then exactly the union of the pieces' (never padded). A
+conjunct that holds over the static range of its sides (a clamp's own
+bounds) is dropped from a merged guard.
+As in the full mode, only entries of one row equation and one column merge:
+two equations of one state stay apart even where one's entries of a column
+meet the next one's.
 
 On the `parameters` and `forcing` axes the closed-column rule of §4.3
 applies to the structure-only entries too. Since none is dropped, a document
@@ -233,7 +257,7 @@ coefficients must be byte-identical.
 | comparisons, `and`/`or`/`not` | `0` | comparisons return 1.0/0.0 *values*; still 0 even in multiplicative position |
 | `sign`, `floor`, `ceil` | `0` | a.e. |
 | `const`, `enum`, niladic constants | `0` | |
-| `index(A, i…)` that is not the site, the site occurring only in its subscripts: `A` a literal array, a variable, or an array expression the site does not occur in | `0` | the subscripts are integer-valued, so the read is piecewise-constant in them; the rule the esm:std templates differentiate through (§3.4). The read's own value is accounted for elsewhere: a variable's `index` node is a site of its own (at a site-dependent subscript, the one-hot union over the axis, §3.5), and an observed or recurrence (§4.5) array that moves is a column of the pass, composed through. An array expression `A` the site occurs in has no rule (`underivable_operator`) |
+| `index(A, i…)` that is not the site, the site occurring only in its subscripts: `A` a literal array, a variable, or an array expression the site does not occur in | `0` | the subscripts are integer-valued (esm-spec index semantics; the rule assumes this and does not check it), so the read is piecewise-constant in them; the rule the esm:std templates differentiate through (§3.4). The read's own value is accounted for elsewhere: a variable's `index` node is a site of its own (at a site-dependent subscript, the one-hot union over the axis, §3.5), and an observed or recurrence (§4.5) array that moves is a column of the pass, composed through. An array expression `A` the site occurs in has no rule (`underivable_operator`) |
 | `Pre(a)` | `d[a]` | the identity, and lowered away before differentiation (below); never `0` |
 
 **`Pre` in a right-hand side.** esm-spec §5.1 defines `Pre(a)` only inside an
@@ -1329,9 +1353,17 @@ differentiates, in this order:
 
 1. every state equation (equation order), with respect to the axis's
    targets AND the active recurrences — columns sorted by name, as in §4;
-2. every active recurrence (recognition order): its definition, inlined with
-   the pass's inlining map (no recurrence in it), with respect to the same
-   columns, as an equation whose rows are `V` over its frame.
+2. every active recurrence (recognition order): its definition, with
+   respect to the same columns, as an equation whose rows are `V` over its
+   frame.
+
+A single axis composes both lists through the observed graph (named steps,
+§4.6), each active recurrence a column like a target, so a coefficient reads
+the named intermediates of the observed it passes through. A pair's first
+pass (§4.4) instead inlines the pass's inlining map (no recurrence in it)
+into both, since the second axis differentiates its coefficients again: a
+producer MUST NOT reuse a single axis's pass for the first pass of a pair
+`[a, a]`.
 
 A band of `V`'s definition whose column is `V` is a **self band**. Its column
 index is the row index on every dimension but the axis, where it is `k − ℓ`
@@ -1362,8 +1394,11 @@ identity). Transfer names are assigned over every recurrence of the view, in
 recognition order, active or not, so a recurrence's name is the same in every
 block and in the `auxiliary` field. `j` is `_tj` (`_j` appended until clear of the frame names and of
 every name in the self bands' coefficients and contracted names). Its self
-bands come from `V`'s definition with every OTHER observed inlined (not the
-pass's map), so `T_V` does not depend on the axis. A band's **term** in any
+bands come from `V`'s definition with every OTHER observed that moves with
+`V` inlined, and every observed a column index reads (so a lag through a
+constant observed is a literal), never the pass's map, so `T_V` does not
+depend on the axis. The observed left as reads have a zero derivative with
+respect to `V`; the self bands' coefficients read them by name. A band's **term** in any
 sweep body (here and in §9.7), at frame point `F`:
 
 - every row name of the band is replaced by `F`'s frame expression for its
@@ -1576,9 +1611,10 @@ observed after the source's equations.
 **Scope.** The `"states"`, `"parameters"` and `"forcing"` axes compose as
 above in both modes; structure-only points equal those of the inlined
 right-hand side, and values agree with them. A pass through an active
-recurrence and the first pass of a pair inline the observed that move with
-the axis, as before; a time pair (§4.4) takes the inlined first-order pass
-of its second axis.
+recurrence composes the same way, each active recurrence a column (§4.5);
+the first pass of a pair through an active recurrence inlines the observed
+that move with either axis, as before; a time pair (§4.4) takes the inlined
+first-order pass of its second axis.
 
 **Fixtures.** `diamond_chain.esm` (§5): twelve levels of two observed,
 each reading both of the level below, so the inlined right-hand side has

@@ -20,10 +20,14 @@
 #                              `inline_observed` lowers it away before
 #                              differentiation; this rule covers an
 #                              expression that reaches `dscalar` unlowered.
-#   * `index(A, i…)` that is not the site itself → 0 when `A` is a
-#                              literal array (it reads no variable): the
-#                              subscripts are integer-valued, so the read is
-#                              piecewise-constant in them. This is the rule
+#   * `index(A, i…)` that is not the site itself → 0 when the site occurs
+#                              only in its subscripts (`A` a literal array, a
+#                              variable, or an array expression the site does
+#                              not occur in): the subscripts are
+#                              integer-valued, so the read is
+#                              piecewise-constant in them, and the read's own
+#                              value is a site of its own or a column of the
+#                              pass. An `A` the site occurs in → error. The rule
 #                              the esm:std interpolation and calendar
 #                              templates differentiate through (esm 2.0.0
 #                              removed the `fn` closed functions they
@@ -80,8 +84,8 @@ Derivative of the scalar expression `e` with respect to site `s`, as a new
 ESM expression. Structural rules only; a subtree in which `s` does not occur
 differentiates to a literal zero without descent. Throws
 [`DerivativeRuleError`](@ref) on an op with no rule (rewrite targets,
-joined or value-invention `faq` nodes in scalar position, a dynamic read
-of the site's own variable).
+joined or value-invention `faq` nodes in scalar position, an `index` of an
+array expression that reads the site).
 """
 dscalar(e::ASTExpr, s::Site)::ASTExpr = dscalar(e, s, _SiteScan(s))
 
@@ -268,9 +272,6 @@ function _dscalar_op(e::OpExpr, s::Site, occ::_Occ)::ASTExpr
         # A site-bearing `index` that is not itself the site. Its subscripts
         # are integer-valued, so a read of a literal array (an expanded
         # template's `const` table or axis) is piecewise-constant in them: 0.
-        # A read of a variable (which may be the site's own, or a recurrence
-        # array that depends on it) at a site-dependent subscript, or of an
-        # array expression that reads variables, has no rule.
         _index_is_literal_read(e) && return lit(0)
         # So is a read of a variable, or of an array expression the site does
         # not occur in, at subscripts the site occurs in (a gather at a level
@@ -280,11 +281,9 @@ function _dscalar_op(e::OpExpr, s::Site, occ::_Occ)::ASTExpr
         # subscripts only select a cell, so the derivative through them is 0
         # (the `floor` rule, spec §3.2). Its pattern is the one-hot union over
         # the axis (`_one_hot`, reductions.jl).
+        # This covers an array parameter of a definition being differentiated
+        # (operator_refs.jl) read at a subscript that depends on another.
         (a[1] isa VarExpr || !occurs(a[1], s, occ)) && return lit(0)
-        # Inside a definition's body (its derivatives, operator_refs.jl) an
-        # array parameter other than the site's is an independent input:
-        # read at an integer subscript, piecewise constant in the site.
-        _index_is_independent_param(e, s) && return lit(0)
         # An array expression the site occurs in: no array-level rule.
         throw(
             DerivativeRuleError(
@@ -390,15 +389,6 @@ function _drule_check_op(e::OpExpr, s::Site, occ::_Occ, memo)::Bool
     end
     # `index`, and every op without a rule: `_dscalar_op` throws.
     return !iszero_lit(_dscalar_op(e, s, occ))
-end
-
-# Is `e` a read of an array parameter of the definition being differentiated
-# (operator_refs.jl `_with_defmode`) other than the site's own variable?
-function _index_is_independent_param(e::OpExpr, s::Site)::Bool
-    ps = _defmode_params()
-    ps === nothing && return false
-    a = e.args[1]
-    return a isa VarExpr && a.name in ps && a.name != s.name
 end
 
 # Does the `index` node `e` read a literal array (one that reads no

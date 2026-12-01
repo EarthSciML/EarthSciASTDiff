@@ -361,6 +361,87 @@ end
     @test g ≈ gx rtol = 1.0e-12
 end
 
+# Gathers at a level found by a search over the state, as YSU reads its bulk
+# Richardson profile and heights at the boundary-layer top: `kb` is the first
+# level where `x` exceeds `c`, an operator reference binding the whole state;
+# `g` reads a parameter profile there and `h` the state itself. The subscript
+# only selects a cell, so its derivative is 0 (spec §3.2), and the read of `x`
+# is the one-hot union over the axis (§3.5): `y` reads every cell of `x`, and
+# the Jacobian is the expanded document's and AD's.
+@testset "operator references: a gather at a level found from the state" begin
+    flat = EarthSciAST.flatten(fixture("state_level_gather.esm"))
+    expanded = EarthSciAST.expand_flattened_refs(flat)
+    sv = sysview(flat)
+    goldens = joinpath(@__DIR__, "..", "..", "..", "tests", "goldens")
+    for (co, tag) in ((true, ""), (false, ".structure"))
+        es = jacobian_bands(sv; coefficients = co)
+        @test stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in es]) ==
+            read(joinpath(goldens, "state_level_gather$tag.bands.json"), String)
+        cols = Set{Int}()
+        for en in es
+            en.u == "M.y" && en.v == "M.x" &&
+                EarthSciASTDiff._foreach_point((cell, _, ci) -> push!(cols, ci[1]), en.band)
+        end
+        @test cols == Set(1:5)
+    end
+    f!, u0, p, _, _ = tw_build(flat)
+    for _ in 1:3
+        u = u0 .* (0.5 .+ rand(length(u0)))
+        J = doc_jacobian(flat; u = u, p = p)
+        Je = doc_jacobian(expanded; u = u, p = p)
+        @test Matrix(J.J) ≈ Matrix(Je.J) rtol = 1.0e-12
+        @test Matrix(J.J) ≈ Matrix(ad_jacobian(f!, u, p, 0.0)) rtol = 1.0e-10 atol = 1.0e-14
+    end
+end
+
+# A scalar definition with a parameter its body never reads, bound to a whole
+# array inside a row's faq, as EarthSciAST's elementwise lift leaves EqWeFiC's
+# WSM6 collection kernels' unread `rslope_a`: a faq body reads an array through
+# `index` (esm-spec §4.3.1; EarthSciAST's evaluator refuses the same document),
+# so the read is refused in both modes, naming the parameter and the
+# definition. A whole array bound to a parameter the body reads keeps the
+# plain refusal.
+@testset "operator references: a whole array bound to a parameter never read is refused" begin
+    path = joinpath(FIXTURES, "dead_array_binding.esm")
+    sv = sysview(EarthSciAST.flatten(EarthSciAST.load_path(path)))
+    msg(f) = try
+        f(); ""
+    catch e
+        e isa EarthSciASTDiff.BandError || rethrow()
+        sprint(showerror, e)
+    end
+    for co in (true, false)
+        m = msg(() -> jacobian_bands(sv; coefficients = co))
+        @test occursin("whole-array reference to `M.", m)
+        @test occursin("bound to parameter `a` of `kern`, which its body never reads", m)
+        @test occursin("esm-spec §4.3.1", m)
+    end
+    raw = EarthSciASTDiff.JSON3.read(read(path, String), Dict{String, Any})
+    for t in raw["models"]["M"]["equations"][3]["rhs"]["expr"]["args"]
+        t["bindings"]["b"] = t["bindings"]["a"]
+    end
+    sv2 = sysview(EarthSciAST.flatten(EarthSciAST.load_document(raw)))
+    m = msg(() -> jacobian_bands(sv2))
+    @test occursin("whole-array reference to `M.", m) && !occursin("never reads", m)
+    # the dead binding inside a binding of another reference: named
+    nested() = EarthSciASTDiff.JSON3.read(read(path, String), Dict{String, Any})
+    raw = nested()
+    t = raw["models"]["M"]["equations"][3]["rhs"]["expr"]["args"]
+    t[1] = Dict{String, Any}(
+        "op" => "apply_operator", "args" => Any[], "name" => "kern",
+        "bindings" => Dict{String, Any}("a" => 0, "b" => t[1], "c" => t[1]["bindings"]["c"])
+    )
+    m = msg(() -> jacobian_bands(sysview(EarthSciAST.flatten(EarthSciAST.load_document(raw)))))
+    @test occursin("bound to parameter `a` of `kern`, which its body never reads", m)
+    # a bare read outside any reference beside the dead bindings: the plain
+    # refusal, never blamed on a dead binding
+    raw = nested()
+    e = raw["models"]["M"]["equations"][3]["rhs"]
+    e["expr"] = Dict{String, Any}("op" => "-", "args" => Any[e["expr"], Dict{String, Any}("op" => "+", "args" => Any["q", "r"])])
+    m = msg(() -> jacobian_bands(sysview(EarthSciAST.flatten(EarthSciAST.load_document(raw)))))
+    @test occursin("whole-array reference to `M.", m) && !occursin("never reads", m)
+end
+
 # An array observed defined directly by a reference to an alias definition
 # whose body is itself a reference (`column_cell_center(ze) =
 # nonuniform_cell_center(xe = ze)`, as EqWeFiC's geometry library writes it):
@@ -396,39 +477,6 @@ end
     @test J.pattern == Je.pattern
     @test Matrix(J.J) ≈ Matrix(Je.J) rtol = 1.0e-12
     @test Matrix(J.J) ≈ Matrix(ad_jacobian(f!, u, p, 0.0)) rtol = 1.0e-10 atol = 1.0e-14
-end
-
-# Gathers at a level found by a search over the state, as YSU reads its bulk
-# Richardson profile and heights at the boundary-layer top: `kb` is the first
-# level where `x` exceeds `c`, an operator reference binding the whole state;
-# `g` reads a parameter profile there and `h` the state itself. The subscript
-# only selects a cell, so its derivative is 0 (spec §3.2), and the read of `x`
-# is the one-hot union over the axis (§3.5): `y` reads every cell of `x`, and
-# the Jacobian is the expanded document's and AD's.
-@testset "operator references: a gather at a level found from the state" begin
-    flat = EarthSciAST.flatten(fixture("state_level_gather.esm"))
-    expanded = EarthSciAST.expand_flattened_refs(flat)
-    sv = sysview(flat)
-    goldens = joinpath(@__DIR__, "..", "..", "..", "tests", "goldens")
-    for (co, tag) in ((true, ""), (false, ".structure"))
-        es = jacobian_bands(sv; coefficients = co)
-        @test stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in es]) ==
-            read(joinpath(goldens, "state_level_gather$tag.bands.json"), String)
-        cols = Set{Int}()
-        for en in es
-            en.u == "M.y" && en.v == "M.x" &&
-                EarthSciASTDiff._foreach_point((cell, _, ci) -> push!(cols, ci[1]), en.band)
-        end
-        @test cols == Set(1:5)
-    end
-    f!, u0, p, _, _ = tw_build(flat)
-    for _ in 1:3
-        u = u0 .* (0.5 .+ rand(length(u0)))
-        J = doc_jacobian(flat; u = u, p = p)
-        Je = doc_jacobian(expanded; u = u, p = p)
-        @test Matrix(J.J) ≈ Matrix(Je.J) rtol = 1.0e-12
-        @test Matrix(J.J) ≈ Matrix(ad_jacobian(f!, u, p, 0.0)) rtol = 1.0e-10 atol = 1.0e-14
-    end
 end
 
 @testset "operator references: a scalar body's value parameters stay in its own pass" begin

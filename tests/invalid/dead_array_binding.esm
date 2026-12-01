@@ -1,0 +1,189 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "DeadArrayBinding",
+    "description": "A scalar definition with a parameter its body never reads, bound to a whole array (an observed and a state) inside a row's faq, as EarthSciAST's elementwise lift leaves EqWeFiC's WSM6 collection kernels' unread `rslope_a`. A faq body reads an array through `index` (esm-spec 4.3.1), so the band calculus refuses it, naming the parameter."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 4
+    }
+  },
+  "models": {
+    "M": {
+      "operators": {
+        "kern": {
+          "params": [
+            "a",
+            "b",
+            "c"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "b",
+              "c"
+            ]
+          }
+        }
+      },
+      "variables": {
+        "q": {
+          "type": "unknown",
+          "shape": [
+            "x"
+          ],
+          "default": 0.5
+        },
+        "u": {
+          "type": "unknown",
+          "shape": [
+            "x"
+          ],
+          "default": 1.5
+        },
+        "r": {
+          "type": "unknown",
+          "shape": [
+            "x"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "r",
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "i"
+            ],
+            "args": [],
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "^",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "q",
+                    "i"
+                  ]
+                },
+                2
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "q"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "i"
+            ],
+            "args": [],
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                -0.1,
+                {
+                  "op": "index",
+                  "args": [
+                    "q",
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "i"
+            ],
+            "args": [],
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "-",
+              "args": [
+                {
+                  "op": "apply_operator",
+                  "args": [],
+                  "name": "kern",
+                  "bindings": {
+                    "a": "r",
+                    "b": {
+                      "op": "index",
+                      "args": [
+                        "r",
+                        "i"
+                      ]
+                    },
+                    "c": {
+                      "op": "index",
+                      "args": [
+                        "u",
+                        "i"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "op": "apply_operator",
+                  "args": [],
+                  "name": "kern",
+                  "bindings": {
+                    "a": "q",
+                    "b": {
+                      "op": "index",
+                      "args": [
+                        "q",
+                        "i"
+                      ]
+                    },
+                    "c": {
+                      "op": "index",
+                      "args": [
+                        "u",
+                        "i"
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

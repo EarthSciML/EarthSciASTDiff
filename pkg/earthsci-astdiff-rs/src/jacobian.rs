@@ -352,11 +352,11 @@ pub(crate) fn jacobian_bands_seeded(
 }
 
 /// [`jacobian_bands_seeded`], or with `co = false` the structure-only
-/// entries (spec §2.1), each with a placeholder coefficient. Through an
-/// active recurrence the pass runs in full ([`extended_pass_in`]), so its
-/// entries are then merged again on structure alone (§2.1 item 2: two
-/// entries the full mode kept apart for their coefficients alone coalesce)
-/// and pinned (item 3).
+/// entries (spec §2.1), each with a placeholder coefficient. Where a pass
+/// through an active recurrence runs in full ([`extended_pass_in`]: the time
+/// axis, a pair's first pass), its entries are then merged again on
+/// structure alone (§2.1 item 2: two entries the full mode kept apart for
+/// their coefficients alone coalesce) and pinned (item 3).
 fn bands_seeded_in(
     sv: &SysView,
     ctx: &Ctx,
@@ -486,8 +486,9 @@ pub fn extended_bands(
         Some(a2) if a2 != wrt => targets(sv, a2, forcing, &obs)?,
         _ => Vec::new(),
     };
-    let companions = seed.is_empty();
-    extended_pass(sv, &ctx, &obs, wrt, forcing, &seed, companions)
+    // a pair's first pass as the pair's driver runs it (`FirstOrder::ext`),
+    // even when `second == wrt`: through an active recurrence it inlines
+    extended_pass(sv, &ctx, &obs, wrt, forcing, &seed, second.is_none())
 }
 
 /// The extended first-order system of one pass (spec §4.5): the bands of
@@ -515,10 +516,13 @@ pub(crate) fn extended_pass(
 }
 
 /// [`extended_pass`], or with `co = false` its structure-only bands (spec
-/// §2.1), each with a placeholder coefficient. An axis with an active
-/// recurrence is the exception: its composition through the transfer
-/// (§4.5) reads the coefficients, so that pass runs in full and only the
-/// caller drops them (spec §2.1).
+/// §2.1), each with a placeholder coefficient. Through an active recurrence
+/// the state, parameter and forcing axes compose through named steps on
+/// structure alone (`rec_steps`: each active recurrence a column, its
+/// definition a row, the transfer composed with placeholder coefficients).
+/// The time axis and a pair's first pass are the exception: their
+/// composition through the transfer (§4.5) runs in full and only the caller
+/// drops the coefficients (spec §2.1).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn extended_pass_in(
     sv: &SysView,
@@ -604,8 +608,10 @@ pub(crate) fn extended_pass_in(
     // The other axes compose their bands through the observed graph (named
     // steps, spec §4.6, steps.rs): each observed that moves with a target is
     // a column, its bands composed once, and (full mode) each of its bands'
-    // coefficients a named intermediate. A pair's first pass (`seed`) and a
-    // pass through an active recurrence inline, as below.
+    // coefficients a named intermediate. In structure-only mode an active
+    // recurrence is composed through the same way (`rec_steps`). A pair's
+    // first pass (`seed`) and a full-mode pass through an active recurrence
+    // inline, as below.
     if companions && seed.is_empty() && (act.is_empty() || rec_steps) && wrt != Wrt::Time {
         let mut nr = src_obs.clone();
         for r in &recs {
@@ -654,6 +660,7 @@ pub(crate) fn extended_pass_in(
                 lag(r, &en.band)?;
             }
         }
+        check_uncoupled(&act, &rec_rows)?;
         if wrt.has_columns() {
             for en in entries.iter().chain(&rec_rows) {
                 if tset.contains(&en.v) {
@@ -661,7 +668,6 @@ pub(crate) fn extended_pass_in(
                 }
             }
         }
-        check_uncoupled(&act, &rec_rows)?;
         if co {
             intern_entries(
                 entries
@@ -929,14 +935,18 @@ pub(crate) fn expr_json(c: &Expr) -> String {
 }
 
 /// The first-order passes of one emission ([`crate::jacobian_blocks`]), and
-/// the structure class of each. A pass depends only on its axis and the
-/// inlining seed a second axis adds ([`crate::second_order`]); that seed
-/// changes nothing when the second axis is the first, so such a pair shares
-/// the plain pass's key: a block list asking for `States` and `(States,
-/// States)` differentiates the system once. Every other pair keeps its own
+/// the structure class of each. A pass is keyed by its axis and the pair it
+/// is the first pass of (`None` for a plain block). A pair reaches
+/// [`Self::ext`] only through an active recurrence
+/// ([`crate::second_order`], the products' pair systems), where its first
+/// pass inlines and the plain pass composes through named steps (§4.6): a
+/// pair `(a1, a1)` never shares the plain `a1` pass, whose coefficients read
+/// named intermediates the pair cannot see through. Every pair keeps its own
 /// pass, the time axis's included: time is pruned from `{t} ∪ seed` like the
 /// other axes, so the second axis's seed can follow an observed the plain
-/// time pass leaves an opaque read.
+/// time pass leaves an opaque read. The structure class of `(a1, a1)` is
+/// the plain pass's: a pair without an active recurrence classifies the
+/// plain pass's rows.
 #[derive(Default)]
 pub(crate) struct FirstOrder {
     ext: HashMap<(Wrt, Option<Wrt>), Rc<ExtendedBands>>,
@@ -945,7 +955,7 @@ pub(crate) struct FirstOrder {
 }
 
 impl FirstOrder {
-    /// The memo key of the pass `(a1, a2)`.
+    /// The memo key of the structure class of the pass `(a1, a2)`.
     fn key(a1: Wrt, a2: Option<Wrt>) -> (Wrt, Option<Wrt>) {
         (a1, if a2 == Some(a1) { None } else { a2 })
     }
@@ -963,7 +973,7 @@ impl FirstOrder {
         forcing: Option<&[String]>,
         seed: &[String],
     ) -> Result<Rc<ExtendedBands>, BandError> {
-        let key = Self::key(a1, a2);
+        let key = (a1, a2);
         if let Some(e) = self.ext.get(&key) {
             return Ok(e.clone());
         }
@@ -993,7 +1003,7 @@ impl FirstOrder {
         forcing: Option<&[String]>,
         seed: &[String],
     ) -> Result<Rc<Vec<JacEntry>>, BandError> {
-        let key = Self::key(a1, a2);
+        let key = (a1, a2);
         if let Some(e) = self.bands.get(&key) {
             return Ok(e.clone());
         }
