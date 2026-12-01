@@ -558,3 +558,88 @@ def test_full_mode_through_a_recurrence_is_linear_in_the_observed_graph(depth):
     for c in cells:
         want = sum(lam[r] * sweep.get((r, c), 0.0) for r in cells)
         assert vjp[c] == pytest.approx(want, rel=1e-12, abs=1e-14), c
+
+
+@pytest.mark.parametrize(
+    "name,axes", [(NAME, ("states", "parameters")), ("pbl_rank1", ("states",))]
+)
+def test_entries_contract_only_indices_their_column_reads(name, axes, valid_dir):
+    # a composite through a recurrence's transfer carries contracted indices
+    # its column does not read (the transfer's κ): they are summed into the
+    # coefficient (spec §4, `contracted`), in both modes
+    from earthsci_ast.expression import free_variables
+
+    file = _load(valid_dir, name)
+    for wrt in axes:
+        for co in (True, False):
+            for en in jacobian_bands(file, wrt=wrt, coefficients=co):
+                read = set()
+                for c in en.band.cidx:
+                    read |= set(free_variables(c))
+                assert all(n in read for n, _, _ in en.band.contracted), (name, wrt, en)
+
+
+def test_a_many_to_one_gather_is_reindexed_by_its_column_cell():
+    # a gathered column that maps many contracted tuples to one column cell
+    # (x[floor((j - 1)/2) + 1], j over 6 values, x over 3 cells): the band's
+    # contraction is re-indexed by the column cell (spec §4, `contracted`);
+    # the Jacobian matches central differences of the source
+    gather = {
+        "op": "faq",
+        "args": [],
+        "output_idx": [],
+        "ranges": {"j": [1, 6]},
+        "reduce": "+",
+        "expr": _o(
+            "*",
+            "j",
+            "i",
+            _o("^", _ix("x", _o("+", _o("floor", _o("/", _o("-", "j", 1), 2)), 1)), 2),
+        ),
+    }
+
+    def row(s, body):
+        return {
+            "op": "faq",
+            "args": [],
+            "output_idx": ["i"],
+            "ranges": {"i": {"from": s}},
+            "expr": body,
+        }
+
+    doc = {
+        "esm": "1.1.0",
+        "metadata": {"name": "G"},
+        "index_sets": {"a": {"kind": "interval", "size": 3}, "b": {"kind": "interval", "size": 2}},
+        "models": {
+            "G": {
+                "variables": {
+                    "x": {"type": "unknown", "shape": ["a"], "default": 0.5},
+                    "y": {"type": "unknown", "shape": ["b"], "default": 1.0},
+                },
+                "equations": [
+                    {
+                        "lhs": {"op": "D", "args": ["x"], "wrt": "t"},
+                        "rhs": row("a", _o("*", -0.1, _ix("x", "i"))),
+                    },
+                    {"lhs": {"op": "D", "args": ["y"], "wrt": "t"}, "rhs": row("b", gather)},
+                ],
+            }
+        },
+    }
+    file = ea.load_document(json.loads(json.dumps(doc)))
+    sv = sysview(file)
+    es = jacobian_bands(sv)
+    yx = [en for en in es if (en.u, en.v) == ("y", "x")]
+    assert yx and all([hi - lo + 1 for _, lo, hi in en.band.contracted] == [3] for en in yx)
+    cells = state_cells(sv)
+    u = {"x[1]": 0.4, "x[2]": 0.7, "x[3]": 0.9, "y[1]": 1.1, "y[2]": 0.8}
+    sweep = doc_jacobian(file, states=u, params={}, t=0.0).J
+    src = _Doc(json.loads(json.dumps(doc)), "G", cells)
+    h = 1e-6
+    for col in cells:
+        up = src.call({**u, col: u[col] + h}, {}, 0.0, {})
+        dn = src.call({**u, col: u[col] - h}, {}, 0.0, {})
+        for r in cells:
+            fd = (up(r) - dn(r)) / (2 * h)
+            assert sweep.get((r, col), 0.0) == pytest.approx(fd, rel=1e-7, abs=1e-7), (r, col)

@@ -23,7 +23,34 @@ end
 _eval_cidx(c::ASTExpr, bind::Dict{String, Float64})::Int =
     Int(round(evaluate_expr(_fold_const_gathers(c, bind), bind)))
 _eval_guard(g::ASTExpr, bind::Dict{String, Float64})::Bool =
-    evaluate_expr(_fold_const_gathers(g, bind), bind) != 0
+    evaluate_expr(_fold_const_gathers(_fold_index_sums(g, bind), bind), bind) != 0
+
+# A scalar `reduce: "+"` faq node over literal index ranges in a `where`
+# guard (the count of a folded contraction's tuples, esm-jacobian-spec.md §4
+# `contracted`) folded to its value at the point: its index tuples
+# enumerated, its `filter` decided at each, its body summed. Index
+# arithmetic, like the rest of the walk.
+function _fold_index_sums(e::ASTExpr, bind::Dict{String, Float64})::ASTExpr
+    e isa OpExpr || return e
+    if e.op == "faq" && isempty(something(e.output_idx, Any[])) && e.ranges !== nothing &&
+            something(e.reduce, "+") == "+" &&
+            all(r -> r isa AbstractVector && length(r) == 2 && all(x -> x isa Integer, r), values(e.ranges))
+        names = sort!(collect(keys(e.ranges)))
+        b2 = copy(bind)
+        total = 0.0
+        body = e.expr_body
+        for tup in Iterators.product((Int(e.ranges[n][1]):Int(e.ranges[n][2]) for n in names)...)
+            for (n, v) in zip(names, tup)
+                b2[n] = v
+            end
+            e.filter === nothing || _eval_guard(e.filter, b2) || continue
+            total += body isa IntExpr ? Float64(body.value) :
+                evaluate_expr(_fold_const_gathers(_fold_index_sums(body, b2), b2), b2)
+        end
+        return NumExpr(total)
+    end
+    return map_children(x -> _fold_index_sums(x, bind), e)
+end
 
 # Every point of one band: `f(cell, cc, cidx)` per (row cell, contracted cell),
 # first index fastest, with the column index evaluated there. Column index

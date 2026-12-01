@@ -87,7 +87,47 @@ def _eval_cidx(c, bind: dict[str, float]) -> int:
 
 
 def _eval_guard(g, bind: dict[str, float]) -> bool:
-    return float(evaluate(_fold_const_gathers(g, bind), bind)) != 0
+    return float(evaluate(_fold_const_gathers(_fold_index_sums(g, bind), bind), bind)) != 0
+
+
+def _fold_index_sums(e, bind: dict[str, float]):
+    """A scalar ``reduce: "+"`` faq node over literal index ranges in a
+    ``where`` guard (the count of a folded contraction's tuples, spec §4
+    ``contracted``) folded to its value at the point (assemble.jl
+    ``_fold_index_sums``)."""
+    import itertools
+
+    from earthsci_ast.esm_types import ExprNode
+    from earthsci_ast.expr_walk import map_children
+
+    if not isinstance(e, ExprNode):
+        return e
+    rs = e.ranges or {}
+    if (
+        e.op == "faq"
+        and not (e.output_idx or [])
+        and rs
+        and (e.reduce or "+") == "+"
+        and all(
+            isinstance(r, list) and len(r) == 2 and all(isinstance(x, int) for x in r)
+            for r in rs.values()
+        )
+    ):
+        names = sorted(rs)
+        b2 = dict(bind)
+        total = 0.0
+        for tup in itertools.product(*(range(rs[n][0], rs[n][1] + 1) for n in names)):
+            for n, v in zip(names, tup, strict=True):
+                b2[n] = float(v)
+            if e.filter is not None and not _eval_guard(e.filter, b2):
+                continue
+            body = e.expr
+            if isinstance(body, int) and not isinstance(body, bool):
+                total += body
+            else:
+                total += float(evaluate(_fold_const_gathers(_fold_index_sums(body, b2), b2), b2))
+        return total
+    return map_children(e, lambda x: _fold_index_sums(x, bind))
 
 
 def foreach_point(b: Band):

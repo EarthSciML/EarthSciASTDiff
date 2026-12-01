@@ -94,10 +94,77 @@ pub fn eval_cidx(c: &Expr, bind: &HashMap<String, f64>) -> R<i64> {
 /// A band guard at one point (assemble.jl `_eval_guard`): `const` gathers
 /// folded like column indices, then evaluated; nonzero holds.
 pub fn eval_guard(g: &Expr, bind: &HashMap<String, f64>) -> R<bool> {
-    let folded = fold_const_gathers(g, bind)?;
+    let folded = fold_const_gathers(&fold_index_sums(g, bind)?, bind)?;
     evaluate(&folded, bind)
         .map(|v| v != 0.0)
         .map_err(|er| BandError(format!("evaluate guard: {er:?}")))
+}
+
+/// A scalar `reduce: "+"` faq node over literal index ranges in a `where`
+/// guard (the count of a folded contraction's tuples, spec §4
+/// `contracted`) folded to its value at the point: its index tuples
+/// enumerated, its `filter` decided at each, its body summed (assemble.jl
+/// `_fold_index_sums`).
+fn fold_index_sums(e: &Expr, bind: &HashMap<String, f64>) -> R<Expr> {
+    let Expr::Operator(n) = e else {
+        return Ok(e.clone());
+    };
+    if n.op == "faq"
+        && n.output_idx.as_ref().is_none_or(|o| o.is_empty())
+        && n.reduce.as_deref().unwrap_or("+") == "+"
+    {
+        if let Some(rs) = &n.ranges {
+            let mut names: Vec<&String> = rs.keys().collect();
+            names.sort();
+            let lits: Option<Vec<(i64, i64)>> = names
+                .iter()
+                .map(|k| match &rs[*k] {
+                    earthsci_ast::extension::types::RangeSpec::Interval([lo, hi]) => {
+                        Some((*lo, *hi))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if let (Some(lits), false) = (lits, names.is_empty()) {
+                let mut b2 = bind.clone();
+                let mut total = 0.0;
+                let body = n.expr.as_deref().cloned().unwrap_or(Expr::Integer(0));
+                for tup in product_first_fastest(&lits) {
+                    for (k, v) in names.iter().zip(&tup) {
+                        b2.insert((*k).clone(), *v as f64);
+                    }
+                    if let Some(f) = &n.filter {
+                        if !eval_guard(f, &b2)? {
+                            continue;
+                        }
+                    }
+                    total += match &body {
+                        Expr::Integer(i) => *i as f64,
+                        _ => {
+                            let x = fold_const_gathers(&fold_index_sums(&body, &b2)?, &b2)?;
+                            evaluate(&x, &b2)
+                                .map_err(|er| BandError(format!("evaluate guard: {er:?}")))?
+                        }
+                    };
+                }
+                return Ok(Expr::Number(total));
+            }
+        }
+    }
+    let mut err: Option<BandError> = None;
+    let out = map_expr_children(e, &mut |x| match fold_index_sums(x, bind) {
+        Ok(v) => v,
+        Err(er) => {
+            if err.is_none() {
+                err = Some(er);
+            }
+            x.clone()
+        }
+    });
+    match err {
+        Some(er) => Err(er),
+        None => Ok(out),
+    }
 }
 
 pub fn product_first_fastest(ranges: &[(i64, i64)]) -> Vec<Vec<i64>> {

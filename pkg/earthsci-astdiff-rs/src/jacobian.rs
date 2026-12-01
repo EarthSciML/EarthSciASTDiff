@@ -366,6 +366,26 @@ fn bands_seeded_in(
     seed: &[String],
     co: bool,
 ) -> Result<Vec<JacEntry>, BandError> {
+    let es = bands_seeded_raw(sv, ctx, obs, wrt, forcing, seed, co)?;
+    // the contracted indices a band's column does not read, summed into its
+    // coefficient (fold.rs), on a single axis's entries; a pair's first
+    // pass (`seed`) is differentiated again as it is
+    Ok(if seed.is_empty() {
+        crate::fold::fold_entries(es, co, &ctx.shapes)
+    } else {
+        es
+    })
+}
+
+fn bands_seeded_raw(
+    sv: &SysView,
+    ctx: &Ctx,
+    obs: &HashMap<String, Expr>,
+    wrt: Wrt,
+    forcing: Option<&[String]>,
+    seed: &[String],
+    co: bool,
+) -> Result<Vec<JacEntry>, BandError> {
     let ext = extended_pass_in(sv, ctx, obs, wrt, forcing, seed, co, seed.is_empty())?;
     if ext.recurrences.is_empty() {
         return Ok(ext.rows);
@@ -978,7 +998,15 @@ impl FirstOrder {
             return Ok(e.clone());
         }
         let ext = self.ext(sv, ctx, obs, a1, a2, forcing, seed)?;
-        let e = Rc::new(materialized(ctx, Cow::Borrowed(&*ext))?);
+        let es = materialized(ctx, Cow::Borrowed(&*ext))?;
+        // a single axis's entries, as `jacobian_bands_view` gives them
+        // (fold.rs)
+        let es = if a2.is_none() && seed.is_empty() {
+            crate::fold::fold_entries(es, true, &ctx.shapes)
+        } else {
+            es
+        };
+        let e = Rc::new(es);
         self.bands.insert(key, e.clone());
         Ok(e)
     }

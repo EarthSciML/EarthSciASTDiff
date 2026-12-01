@@ -93,6 +93,7 @@ include("system.jl")         # SysView over Model / FlattenedSystem, expansion
 include("recurrence.jl")     # causal recurrences: extended system, transfer, sweeps
 include("companions.jl")     # time companions: d/dt of each moving observed, named once
 include("jacobian.jl")       # jacobian_bands driver
+include("fold.jl")           # unread contracted indices summed into the coefficient
 include("coalesce.jl")       # structure-only pieces coalesced through a recurrence
 include("steps.jl")          # named steps: bands composed through the observed graph
 include("eval_cse.jl")       # evaluation-model CSE (hoisted observed buffers)

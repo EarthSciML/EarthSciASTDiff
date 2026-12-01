@@ -832,3 +832,113 @@ fn full_mode_through_a_recurrence_is_linear_in_the_observed_graph() {
         }
     }
 }
+
+/// A composite through a recurrence's transfer carries contracted indices
+/// its column does not read (the transfer's `κ`): they are summed into the
+/// coefficient (spec §4, `contracted`), so every first-order entry lists
+/// only contracted names its column reads, in both modes; the values are
+/// the central differences' above (recurrence_test.jl).
+#[test]
+fn entries_contract_only_indices_their_column_reads() {
+    for (name, axes) in [
+        (NAME, vec![Wrt::States, Wrt::Parameters]),
+        ("pbl_rank1", vec![Wrt::States]),
+    ] {
+        let file = load(name);
+        let sv = sysview(&file, None).unwrap();
+        for wrt in axes {
+            let full = jacobian_bands_view(&sv, wrt, None).unwrap();
+            let so = earthsci_astdiff::jacobian_structure_view(&sv, wrt, None).unwrap();
+            let check = |cidx: &[earthsci_ast::Expr], ctr: &[(String, i64, i64)]| {
+                let read: std::collections::HashSet<String> =
+                    cidx.iter().flat_map(earthsci_ast::free_variables).collect();
+                for (n, _, _) in ctr {
+                    assert!(
+                        read.contains(n),
+                        "{name} {wrt:?}: `{n}` is not read by the column"
+                    );
+                }
+            };
+            for en in &full {
+                check(&en.band.cidx, &en.band.contracted);
+            }
+            for en in &so {
+                check(&en.band.cidx, &en.band.contracted);
+            }
+        }
+    }
+}
+
+/// A gathered column that maps many contracted tuples to one column cell
+/// (`x[floor((j - 1)/2) + 1]`, `j` over 6 values, `x` over 3 cells): the
+/// band's contraction is re-indexed by the column cell (spec §4,
+/// `contracted`), so its field holds rows × 3 values; the Jacobian matches
+/// central differences of the source (recurrence_test.jl checks it against
+/// AD).
+#[test]
+fn a_many_to_one_gather_is_reindexed_by_its_column_cell() {
+    let gather = json!({"op": "faq", "args": [], "output_idx": [], "ranges": {"j": [1, 6]},
+        "reduce": "+",
+        "expr": o("*", vec![json!("j"), json!("i"), o("^", vec![
+            ix("x", vec![o("+", vec![o("floor", vec![o("/", vec![o("-", vec![json!("j"), json!(1)]), json!(2)])]), json!(1)])]),
+            json!(2)])])});
+    let row = |set: &str, body: Value| {
+        json!({"op": "faq", "args": [], "output_idx": ["i"],
+               "ranges": {"i": {"from": set}}, "expr": body})
+    };
+    let src = json!({"esm": "1.1.0", "metadata": {"name": "G"},
+        "index_sets": {"a": {"kind": "interval", "size": 3}, "b": {"kind": "interval", "size": 2}},
+        "models": {"G": {
+            "variables": {"x": {"type": "unknown", "shape": ["a"], "default": 0.5},
+                          "y": {"type": "unknown", "shape": ["b"], "default": 1.0}},
+            "equations": [
+                {"lhs": {"op": "D", "args": ["x"], "wrt": "t"},
+                 "rhs": row("a", o("*", vec![json!(-0.1), ix("x", vec![json!("i")])]))},
+                {"lhs": {"op": "D", "args": ["y"], "wrt": "t"}, "rhs": row("b", gather)}]}}});
+    let file = earthsci_ast::load_document(&src).unwrap();
+    let sv = sysview(&file, None).unwrap();
+    let es = jacobian_bands_view(&sv, Wrt::States, None).unwrap();
+    let yx: Vec<_> = es.iter().filter(|en| en.u == "y" && en.v == "x").collect();
+    assert!(!yx.is_empty());
+    for en in &yx {
+        let ext: Vec<i64> = en
+            .band
+            .contracted
+            .iter()
+            .map(|(_, lo, hi)| hi - lo + 1)
+            .collect();
+        assert_eq!(ext, [3], "{:?}", en.band.contracted);
+    }
+    let env = Env {
+        states: HashMap::from([
+            ("x".to_string(), json!([0.4, 0.7, 0.9])),
+            ("y".to_string(), json!([1.1, 0.8])),
+        ]),
+        params: HashMap::new(),
+        t: 0.0,
+    };
+    let sweep = doc_jacobian(&file, None, Wrt::States, None, &env).unwrap();
+    let mat = materialized_of(&file, Wrt::States, &env);
+    let ev = DocEval::new(&src, "G", &env);
+    let cells = column_cells(&sv, Wrt::States, None).unwrap();
+    for col in &cells {
+        let h = 1e-6;
+        let x0 = state_value(&env, col);
+        let up = ev.call(&HashMap::from([(col.clone(), x0 + h)]));
+        let dn = ev.call(&HashMap::from([(col.clone(), x0 - h)]));
+        for row in &cells {
+            let fd = (up.at(row) - dn.at(row)) / (2.0 * h);
+            let key = (row.clone(), col.clone());
+            let j = sweep.get(&key).copied().unwrap_or(0.0);
+            let m = mat.get(&key).copied().unwrap_or(0.0);
+            assert!(
+                (j - fd).abs() <= 1e-7 * (1.0 + fd.abs()),
+                "J[{row}, {col}] = {j}, fd {fd}"
+            );
+            assert!(
+                (m - j).abs() <= 1e-12 * (1.0 + j.abs()),
+                "{key:?}: {m} vs {j}"
+            );
+        }
+    }
+}

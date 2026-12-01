@@ -605,7 +605,10 @@ end
     # every recurrence of the view is named, active or not
     @test Set(keys(ext.transfer)) == Set(r.name for r in recurrences(sv))
     # materialized, the extended system is `jacobian_bands`'s list
-    @test serialize_band.(materialize(sv, ext)) == serialize_band.(jacobian_bands(sv))
+    # (with the contracted indices no column reads summed, as `jacobian_bands`
+    # gives them, esm-jacobian-spec.md §4)
+    @test serialize_band.(EarthSciASTDiff._fold_entries(materialize(sv, ext), true, _ctx(sv).shapes)) ==
+        serialize_band.(jacobian_bands(sv))
     # a pair's first pass is seeded with the second axis's targets: the
     # recurrences that move with either axis are active
     names(e) = Set(r.name for r in e.recurrences)
@@ -690,5 +693,108 @@ end
         λ = [sin(0.7 * n + 0.3) for n in eachindex(layout.rownames)]
         jtl, _ = doc_vjp(file, λ; u = u)
         @test jtl ≈ Jad' * λ rtol = 1.0e-10 atol = 1.0e-13
+    end
+end
+
+# A composite through a recurrence's transfer carries contracted indices its
+# column does not read (the transfer's `κ`): they are summed into the
+# coefficient (esm-jacobian-spec.md §4, `contracted`), so every first-order
+# entry lists only contracted names its column reads, in both modes, and the
+# values are unchanged (the central differences and the three derivations
+# above read these entries).
+@testset "recurrences: entries contract only indices their column reads" begin
+    for (name, axes) in ((_REC, (:states, :parameters)), ("pbl_rank1", (:states,)))
+        file = _rec_file(name)
+        sv = sysview(file, first(keys(file.models)))
+        for wrt in axes, co in (true, false)
+            es = jacobian_bands(sv; wrt = wrt, coefficients = co)
+            for en in es
+                read = Set{String}()
+                foreach(c -> union!(read, EarthSciAST.free_variables(c)), en.band.cidx)
+                @test all(c -> c[1] in read, en.band.contracted)
+            end
+        end
+    end
+    # one band: `m` unread by the column, read by the coefficient and a
+    # `where` conjunct, is summed into the coefficient with that conjunct as
+    # the sum's filter; `k` stays
+    E = EarthSciASTDiff
+    o(op, a...) = OpExpr(op, ASTExpr[a...])
+    b = E.Band(
+        [(1, 2)], Union{String, Int}["i"], ASTExpr[VarExpr("k")],
+        o("+", o("*", VarExpr("m"), VarExpr("k")), VarExpr("i")),
+        [("k", 1, 3), ("m", 1, 4)], o("and", o("<=", VarExpr("m"), VarExpr("k")), o(">=", VarExpr("i"), IntExpr(1))),
+        nothing
+    )
+    f = E._fold_band(b, true)
+    @test f.contracted == [("k", 1, 3)]
+    gs = EarthSciASTDiff._conjuncts(f.guard)
+    @test length(gs) == 2 && E.skey(gs[1]) == E.skey(o(">=", VarExpr("i"), IntExpr(1)))
+    # the point holds where some `m` meets the moved conjunct: kept exact
+    @test gs[2].op == ">=" && gs[2].args[1].op == "faq" &&
+        E.skey(gs[2].args[1].filter) == E.skey(o("<=", VarExpr("m"), VarExpr("k")))
+    @test f.coef isa OpExpr && f.coef.op == "faq" && f.coef.reduce == "+"
+    @test E.skey(f.coef.filter) == E.skey(o("<=", VarExpr("m"), VarExpr("k")))
+    s = E._fold_band(b, false)
+    @test s.contracted == [("k", 1, 3)] && s.coef === b.coef
+    # no conjunct and a coefficient that does not read it: times the count
+    b2 = E.Band(b.rows, b.ridx, b.cidx, VarExpr("i"), b.contracted, nothing, nothing)
+    @test E.skey(E._fold_band(b2, true).coef) == E.skey(E._simp(E.mul(IntExpr(4), VarExpr("i"))))
+end
+
+# A gathered column that maps many contracted tuples to one column cell
+# (`x[floor((j - 1)/2) + 1]`, j over 6 values, x over 3 cells): the band's
+# contraction is re-indexed by the column cell, a fresh contracted index over
+# x's extent, the sum filtered to the tuples landing on it (spec §4,
+# `contracted`), so its field holds rows × 3 values, not rows × 6; the
+# points and the Jacobian are unchanged (AD through the source).
+@testset "folding: a many-to-one gather is re-indexed by its column cell" begin
+    gather = _O(
+        "op" => "faq", "args" => Any[], "output_idx" => Any[], "ranges" => _O("j" => Any[1, 6]),
+        "reduce" => "+",
+        "expr" => _o(
+            "*", "j", "i",
+            _o("^", _ix("x", _o("+", _o("floor", _o("/", _o("-", "j", 1), 2)), 1)), 2)
+        )
+    )
+    doc = _O(
+        "esm" => "1.1.0", "metadata" => _O("name" => "G"),
+        "index_sets" => _O(
+            "a" => _O("kind" => "interval", "size" => 3), "b" => _O("kind" => "interval", "size" => 2)
+        ),
+        "models" => _O(
+            "G" => _O(
+                "variables" => _O(
+                    "x" => _O("type" => "unknown", "shape" => Any["a"], "default" => 0.5),
+                    "y" => _O("type" => "unknown", "shape" => Any["b"], "default" => 1.0),
+                ),
+                "equations" => Any[
+                    _O(
+                        "lhs" => _O("op" => "D", "args" => Any["x"], "wrt" => "t"),
+                        "rhs" => _faqk(_o("*", -0.1, _ix("x", "i")); idx = "i", range = _O("from" => "a")),
+                    ),
+                    _O(
+                        "lhs" => _O("op" => "D", "args" => Any["y"], "wrt" => "t"),
+                        "rhs" => _faqk(gather; idx = "i", range = _O("from" => "b")),
+                    ),
+                ],
+            )
+        ),
+    )
+    file = EarthSciAST.load_document(doc)
+    sv = sysview(file, "G")
+    es = jacobian_bands(sv)
+    yx = [en for en in es if (en.u, en.v) == ("y", "x")]
+    @test !isempty(yx) && all(en -> [c[3] - c[2] + 1 for c in en.band.contracted] == [3], yx)
+    @test _points(es) == _points(jacobian_bands(sv; coefficients = false))
+    f!, u0, p, _, _ = tw_build(file)
+    for _ in 1:3
+        u = u0 .* (0.5 .+ rand(length(u0)))
+        @test Matrix(doc_jacobian(file; u = u).J) ≈ Matrix(ad_jacobian(f!, u, p, 0.0)) rtol = 1.0e-10 atol = 1.0e-13
+        layout = _doc_source(file, nothing, NamedTuple())
+        mat = _materialized(file, :states, u, layout.p, 0.0)
+        res = _sparse_dict(doc_jacobian(file; u = u))
+        @test Set(keys(mat)) == Set(keys(res))
+        @test all(k -> isapprox(mat[k], res[k]; rtol = 1.0e-12, atol = 1.0e-14), keys(res))
     end
 end

@@ -159,7 +159,12 @@ function jacobian_bands(
     )
     _check_axis(wrt)
     sv = _with_parameters(sv, parameters)
-    return _jacobian_bands(sv, wrt, forcing, String[]; coefficients = coefficients)
+    # the contracted indices a band's column does not read, summed into its
+    # coefficient (fold.jl)
+    return _fold_entries(
+        _jacobian_bands(sv, wrt, forcing, String[]; coefficients = coefficients), coefficients,
+        _ctx(sv).shapes
+    )
 end
 
 _check_axis(wrt::Symbol) = wrt in (:states, :parameters, :forcing, :time) || throw(
@@ -241,8 +246,10 @@ _closed_axis(wrt::Symbol) = wrt in (:parameters, :forcing)
 function _first_order!(memo::_FirstOrder, sv::SysView, a1::Symbol, a2, forcing, seed = String[])
     return get!(memo.bands, _memo_key(memo, sv, a1, a2)) do
         ext = _first_order_ext!(memo, sv, a1, a2, forcing, seed)
-        isempty(ext.recurrences) ? ext.rows :
+        es = isempty(ext.recurrences) ? ext.rows :
             _intern_entries(materialize(sv, ext; closed = _closed_axis(a1)))
+        # a single axis's entries, as `jacobian_bands` gives them (fold.jl)
+        a2 === nothing && isempty(seed) ? _fold_entries(es, true, _ctx(sv).shapes) : es
     end
 end
 
