@@ -508,7 +508,8 @@ def _binder_names(e: Expr, acc: set) -> None:
 def _band_names(b: Band) -> set[str]:
     t = {r for r in b.ridx if isinstance(r, str)}
     t |= {n for n, _, _ in b.contracted}
-    all_names(b.coef, t)
+    if b.coef is not None:
+        all_names(b.coef, t)
     for c in b.cidx:
         all_names(c, t)
     if b.guard is not None:
@@ -591,7 +592,10 @@ def compose(outer: Band, inner: Band, shape_v: list) -> Band | None:
         rows,
         list(outer.ridx),
         [subst_free(c, sigma) for c in inner.cidx],
-        simp(mul(outer.coef, subst_free(inner.coef, sigma))),
+        # structure-only (spec §2.1): a band without a coefficient composes to one
+        None
+        if outer.coef is None or inner.coef is None
+        else simp(mul(outer.coef, subst_free(inner.coef, sigma))),
         [tuple(c) for c in ctr] + extra,
         guard,
     )
