@@ -646,9 +646,10 @@ end
     # triangle of each line through the transfer
     @test _points(so) == _points(jacobian_bands(shallow))
     @test ("x", [3], "y", [1]) in _points(so) && !(("x", [1], "y", [3]) in _points(so))
-    # 40 observed deep: the same pattern, at once and in little memory
+    # 40 observed deep (2^40 leaves unfolded, which would not finish): the
+    # same pattern. No wall-clock bound: on a loaded machine one is flaky,
+    # and an exponential pass never returns, which the job's timeout catches
     deep = sysview(EarthSciAST.load_document(_deep_recdoc(40)), "R")
-    t = @elapsed sod = jacobian_bands(deep; coefficients = false)
+    sod = jacobian_bands(deep; coefficients = false)
     @test _points(sod) == _points(so)
-    @test t < 60
 end

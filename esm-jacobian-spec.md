@@ -89,7 +89,8 @@ entries are, with these differences, and no others:
 2. **Merging on structure.** Entries are coalesced as in the full mode
    (adjacent `rows` boxes along one dimension, iterated to a fixed point),
    but two entries need only agree on `row_idx`, `col_idx`, `contracted` and
-   `where`.
+   `where`. Through a recurrence (below) entries that agree on everything
+   but `where` are coalesced too, where their guards' points tile a box.
 3. **Pinning.** A free row index over a one-cell range, or a one-value
    contraction, is pinned to its value in `row_idx`, `col_idx` and `where`
    exactly as in the full mode.
@@ -114,13 +115,36 @@ number of entries, nor entries in one-to-one correspondence: merging on
 structure alone can coalesce entries that the full mode keeps apart, and
 the full mode can drop an entry the structure-only list keeps.
 
-**Through a recurrence.** On an axis with an active recurrence (§4.5) the
-entries are composed through the transfer, which reads the coefficients. A
-producer MAY then compute the structure-only entries from the full entries:
-without `coef`, merged again on structure (item 2) and pinned (item 3), so
-the two point sets are equal. As in the full mode, only entries of one row
-equation and one column merge: two equations of one state stay apart even
-where one's entries of a column meet the next one's. (The bindings that run recurrences do this.)
+**Through a recurrence.** On an axis with an active recurrence (§4.5) a
+producer composes the structure-only entries through the observed graph
+(named steps, §4.6), each active recurrence a column, and through the
+transfer as the full mode does, every band without `coef`: a composite has
+a `coef` only where both bands it composes have one. A producer MAY instead
+compute them from the full entries, without `coef`. Either way the
+entries are merged again on structure (item 2) and pinned (item 3), and the
+relation to the full mode is the one above: no entry is dropped for a
+coefficient that would simplify to zero.
+
+Composition splits one band of an inner definition at its breakpoints into
+pieces whose composites read the same column cells and differ only in their
+`where`. The producer coalesces them: in each recurrence's own rows and each
+`dV/dx` before they are composed with the rows, and again in each merge
+group of the result. Each piece's `where` is read as a box: one interval
+per integer-valued index expression `e`, from its conjuncts `e ⋈ c` (`⋈`
+one of `<= >= < > ==`, `c` an integer literal; `e` built from integer
+literals, the band's row and contracted index names, `+ - * neg min max abs
+floor ceil`, and operator references whose bodies are such), and the
+remaining conjuncts. Pieces with a `where`, equal on every field but
+`where`, with the same remaining conjuncts and intervals on the same
+expressions, merge two boxes at a time when they are equal on every
+expression but one and their intervals on that one overlap or are adjacent
+(integer intervals have no gap), iterated to a fixed point. The merged
+entry's points are then exactly the union of the pieces' (never padded). A
+conjunct that holds over the static range of its sides (a clamp's own
+bounds) is dropped from a merged guard.
+As in the full mode, only entries of one row equation and one column merge:
+two equations of one state stay apart even where one's entries of a column
+meet the next one's.
 
 On the `parameters` and `forcing` axes the closed-column rule of §4.3
 applies to the structure-only entries too. Since none is dropped, a document

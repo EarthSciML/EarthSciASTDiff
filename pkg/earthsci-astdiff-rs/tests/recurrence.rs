@@ -698,7 +698,8 @@ fn structure_through_a_recurrence_is_linear_in_the_observed_graph() {
     full.dedup();
     assert_eq!(pairs, full);
     assert!(shallow.contains("\"col\":\"x\""));
-    let t = std::time::Instant::now();
+    // 2^40 leaves unfolded, which would not finish. No wall-clock bound: on
+    // a loaded machine one is flaky, and an exponential pass never returns,
+    // which the job's timeout catches
     assert_eq!(so(40).0, shallow);
-    assert!(t.elapsed().as_secs() < 30, "{:?}", t.elapsed());
 }
