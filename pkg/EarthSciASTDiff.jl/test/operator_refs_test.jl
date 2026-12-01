@@ -398,6 +398,39 @@ end
     @test Matrix(J.J) ≈ Matrix(ad_jacobian(f!, u, p, 0.0)) rtol = 1.0e-10 atol = 1.0e-14
 end
 
+# Gathers at a level found by a search over the state, as YSU reads its bulk
+# Richardson profile and heights at the boundary-layer top: `kb` is the first
+# level where `x` exceeds `c`, an operator reference binding the whole state;
+# `g` reads a parameter profile there and `h` the state itself. The subscript
+# only selects a cell, so its derivative is 0 (spec §3.2), and the read of `x`
+# is the one-hot union over the axis (§3.5): `y` reads every cell of `x`, and
+# the Jacobian is the expanded document's and AD's.
+@testset "operator references: a gather at a level found from the state" begin
+    flat = EarthSciAST.flatten(fixture("state_level_gather.esm"))
+    expanded = EarthSciAST.expand_flattened_refs(flat)
+    sv = sysview(flat)
+    goldens = joinpath(@__DIR__, "..", "..", "..", "tests", "goldens")
+    for (co, tag) in ((true, ""), (false, ".structure"))
+        es = jacobian_bands(sv; coefficients = co)
+        @test stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in es]) ==
+            read(joinpath(goldens, "state_level_gather$tag.bands.json"), String)
+        cols = Set{Int}()
+        for en in es
+            en.u == "M.y" && en.v == "M.x" &&
+                EarthSciASTDiff._foreach_point((cell, _, ci) -> push!(cols, ci[1]), en.band)
+        end
+        @test cols == Set(1:5)
+    end
+    f!, u0, p, _, _ = tw_build(flat)
+    for _ in 1:3
+        u = u0 .* (0.5 .+ rand(length(u0)))
+        J = doc_jacobian(flat; u = u, p = p)
+        Je = doc_jacobian(expanded; u = u, p = p)
+        @test Matrix(J.J) ≈ Matrix(Je.J) rtol = 1.0e-12
+        @test Matrix(J.J) ≈ Matrix(ad_jacobian(f!, u, p, 0.0)) rtol = 1.0e-10 atol = 1.0e-14
+    end
+end
+
 @testset "operator references: a scalar body's value parameters stay in its own pass" begin
     E = EarthSciASTDiff
     ip() = get(task_local_storage(), :esad_index_params, nothing)

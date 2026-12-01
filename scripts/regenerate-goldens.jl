@@ -133,6 +133,18 @@ let name = "ref_alias_array"
         println("wrote ", path)
     end
 end
+# gathers at a level found by a search over the state (one-hot, §3.5):
+# bands and structure-only entries
+let name = "state_level_gather"
+    flat = EarthSciAST.flatten(EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm")))
+    sv = sysview(flat)
+    for (co, tag) in ((true, ""), (false, ".structure"))
+        path = joinpath(root, "tests", "goldens", "$name$tag.bands.json")
+        es = jacobian_bands(sv; coefficients = co)
+        write(path, stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in es]))
+        println("wrote ", path)
+    end
+end
 # a scalar definition read through its array parameters, at a use whose
 # bindings read the row index (spec §3.6): band definitions per site,
 # `pair.d_w.s<k>@<shape>`, composed at the use
