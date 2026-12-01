@@ -394,6 +394,91 @@ end
     end
 end
 
+# A scalar definition with a parameter its body never reads, bound to a whole
+# array inside a row's faq, as EarthSciAST's elementwise lift leaves EqWeFiC's
+# WSM6 collection kernels' unread `rslope_a`: a faq body reads an array through
+# `index` (esm-spec §4.3.1; EarthSciAST's evaluator refuses the same document),
+# so the read is refused in both modes, naming the parameter and the
+# definition. A whole array bound to a parameter the body reads keeps the
+# plain refusal.
+@testset "operator references: a whole array bound to a parameter never read is refused" begin
+    path = joinpath(FIXTURES, "dead_array_binding.esm")
+    sv = sysview(EarthSciAST.flatten(EarthSciAST.load_path(path)))
+    msg(f) = try
+        f(); ""
+    catch e
+        e isa EarthSciASTDiff.BandError || rethrow()
+        sprint(showerror, e)
+    end
+    for co in (true, false)
+        m = msg(() -> jacobian_bands(sv; coefficients = co))
+        @test occursin("whole-array reference to `M.", m)
+        @test occursin("bound to parameter `a` of `kern`, which its body never reads", m)
+        @test occursin("esm-spec §4.3.1", m)
+    end
+    raw = EarthSciASTDiff.JSON3.read(read(path, String), Dict{String, Any})
+    for t in raw["models"]["M"]["equations"][3]["rhs"]["expr"]["args"]
+        t["bindings"]["b"] = t["bindings"]["a"]
+    end
+    sv2 = sysview(EarthSciAST.flatten(EarthSciAST.load_document(raw)))
+    m = msg(() -> jacobian_bands(sv2))
+    @test occursin("whole-array reference to `M.", m) && !occursin("never reads", m)
+    # the dead binding inside a binding of another reference: named
+    nested() = EarthSciASTDiff.JSON3.read(read(path, String), Dict{String, Any})
+    raw = nested()
+    t = raw["models"]["M"]["equations"][3]["rhs"]["expr"]["args"]
+    t[1] = Dict{String, Any}(
+        "op" => "apply_operator", "args" => Any[], "name" => "kern",
+        "bindings" => Dict{String, Any}("a" => 0, "b" => t[1], "c" => t[1]["bindings"]["c"])
+    )
+    m = msg(() -> jacobian_bands(sysview(EarthSciAST.flatten(EarthSciAST.load_document(raw)))))
+    @test occursin("bound to parameter `a` of `kern`, which its body never reads", m)
+    # a bare read outside any reference beside the dead bindings: the plain
+    # refusal, never blamed on a dead binding
+    raw = nested()
+    e = raw["models"]["M"]["equations"][3]["rhs"]
+    e["expr"] = Dict{String, Any}("op" => "-", "args" => Any[e["expr"], Dict{String, Any}("op" => "+", "args" => Any["q", "r"])])
+    m = msg(() -> jacobian_bands(sysview(EarthSciAST.flatten(EarthSciAST.load_document(raw)))))
+    @test occursin("whole-array reference to `M.", m) && !occursin("never reads", m)
+end
+
+# An array observed defined directly by a reference to an alias definition
+# whose body is itself a reference (`column_cell_center(ze) =
+# nonuniform_cell_center(xe = ze)`, as EqWeFiC's geometry library writes it):
+# the alias reads the referenced definition's extents and bands at its
+# bindings, so its row has the structure of the row that reads the direct
+# reference, the Jacobian matches the expanded document's, and the bands and
+# structure are the goldens every binding matches.
+@testset "operator references: an array observed through an alias definition" begin
+    file = fixture("ref_alias_array.esm")
+    flat = EarthSciAST.flatten(file)
+    expanded = EarthSciAST.expand_flattened_refs(flat)
+    sv = sysview(flat)
+    so = jacobian_bands(sv; coefficients = false)
+    row(u) = [
+        (
+            en.v == u ? "self" : en.v,
+            stable_json(filter(kv -> !(kv[1] in ("row", "col")), EarthSciASTDiff.serialize_band(en))),
+        )
+            for en in so if en.u == u
+    ]
+    @test row("M.u") == row("M.v")
+    @test any(en -> (en.u, en.v) == ("M.u", "M.w"), so)
+    goldens = joinpath(@__DIR__, "..", "..", "..", "tests", "goldens")
+    @test stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in so]) ==
+        read(joinpath(goldens, "ref_alias_array.structure.bands.json"), String)
+    entries = jacobian_bands(sv)
+    @test stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in entries]) ==
+        read(joinpath(goldens, "ref_alias_array.bands.json"), String)
+    f!, u0, p, _, _ = tw_build(flat)
+    u = u0 .* (0.5 .+ rand(length(u0)))
+    J = doc_jacobian(flat; u = u, p = p)
+    Je = doc_jacobian(expanded; u = u, p = p)
+    @test J.pattern == Je.pattern
+    @test Matrix(J.J) ≈ Matrix(Je.J) rtol = 1.0e-12
+    @test Matrix(J.J) ≈ Matrix(ad_jacobian(f!, u, p, 0.0)) rtol = 1.0e-10 atol = 1.0e-14
+end
+
 @testset "operator references: a scalar body's value parameters stay in its own pass" begin
     E = EarthSciASTDiff
     ip() = get(task_local_storage(), :esad_index_params, nothing)

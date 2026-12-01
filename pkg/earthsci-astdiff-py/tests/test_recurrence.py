@@ -446,3 +446,111 @@ def test_structure_only_keeps_each_equation_of_a_state_apart():
     xy = [en.band.rows[0] for en in so if (en.u, en.v) == ("x", "y")]
     assert (1, 2) in xy
     assert all(hi <= 2 or lo >= 3 for lo, hi in xy), xy
+
+
+def _deep_chain(depth):
+    # a recurrence V sweeping the last of a chain of observed, each reading
+    # the one before it twice (o1 = x² + y, o_{n+1} = o_n·o_n + o_n):
+    # unfolded into a row, the chain is 2^depth leaves
+    lev = {"type": "unknown", "shape": ["lev"], "default": 0.5}
+    obs = {"type": "unknown", "shape": ["lev"]}
+
+    def faqk(body, idx="k"):
+        return {
+            "op": "faq",
+            "args": [],
+            "output_idx": [idx],
+            "ranges": {idx: {"from": "lev"}},
+            "expr": body,
+        }
+
+    variables = {"x": lev, "y": lev, "V": obs, "o1": obs}
+    eqs = [{"lhs": "o1", "rhs": faqk(_o("+", _o("^", _ix("x", "k"), 2), _ix("y", "k")))}]
+    for n in range(1, depth):
+        o = f"o{n}"
+        variables[f"o{n + 1}"] = obs
+        eqs.append(
+            {
+                "lhs": f"o{n + 1}",
+                "rhs": faqk(_o("+", _o("*", _ix(o, "k"), _ix(o, "k")), _ix(o, "k"))),
+            }
+        )
+    eqs.append(_sweep("V", f"o{depth}", 0.5))
+    eqs.append(
+        {
+            "lhs": {"op": "D", "args": ["x"], "wrt": "t"},
+            "rhs": faqk(_o("-", _ix("V", "i")), "i"),
+        }
+    )
+    eqs.append(
+        {
+            "lhs": {"op": "D", "args": ["y"], "wrt": "t"},
+            "rhs": faqk(_o("*", -0.1, _ix("y", "i")), "i"),
+        }
+    )
+    return _model(variables, eqs)
+
+
+def test_structure_through_a_recurrence_is_linear_in_the_observed_graph():
+    # structure-only (spec §2.1) through the active recurrence composes its
+    # bands through the observed graph (named steps, §4.6) with V a column,
+    # so the pass stays linear in the chain's length; the full mode inlines
+    # and runs on the shallow chain only (the Julia reference's
+    # recurrence_test.jl, the Rust binding's tests/recurrence.rs)
+    shallow = sysview(ea.load_document(_deep_chain(3)))
+    so = jacobian_bands(shallow, coefficients=False)
+    assert all(en.band.coef is None for en in so)
+    assert _points(so) == _points(jacobian_bands(shallow))
+    deep = sysview(ea.load_document(_deep_chain(40)))
+    assert _points(jacobian_bands(deep, coefficients=False)) == _points(so)
+
+
+def _coupled_doc():
+    # V and W each read themselves and each other one level back
+    def step(a, b):
+        return {
+            "op": "faq",
+            "args": [],
+            "output_idx": ["k"],
+            "ranges": {"k": {"from": "lev"}},
+            "expr": _o(
+                "ifelse",
+                _o("<=", "k", 1),
+                _ix("x", 1),
+                _o(
+                    "+",
+                    _ix("x", "k"),
+                    _o("*", 0.5, _ix(a, _o("-", "k", 1))),
+                    _o("*", 0.25, _ix(b, _o("-", "k", 1))),
+                ),
+            ),
+        }
+
+    lev = {"type": "unknown", "shape": ["lev"], "default": 0.5}
+    obs = {"type": "unknown", "shape": ["lev"]}
+    row = {
+        "op": "faq",
+        "args": [],
+        "output_idx": ["i"],
+        "ranges": {"i": {"from": "lev"}},
+        "expr": _o("+", _ix("V", "i"), _ix("W", "i")),
+    }
+    return _model(
+        {"x": lev, "V": obs, "W": obs},
+        [
+            {"lhs": "V", "rhs": step("V", "W")},
+            {"lhs": "W", "rhs": step("W", "V")},
+            {"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": row},
+        ],
+    )
+
+
+@pytest.mark.parametrize("co", [True, False])
+def test_a_coupled_pair_is_refused(co):
+    # one coupled system, which no transfer per recurrence expresses:
+    # refused in both modes, naming the cycle (recurrence.jl
+    # `_check_uncoupled`), not a RecursionError
+    sv = sysview(ea.load_document(_coupled_doc()))
+    assert [r.name for r in recurrences(sv, observed_defs(sv), ctx_of(sv))] == ["V", "W"]
+    with pytest.raises(BandError, match="read each other"):
+        jacobian_bands(sv, coefficients=co)

@@ -688,6 +688,116 @@ pub(crate) fn dref_check(
     Ok(nz)
 }
 
+// ── dead bindings ───────────────────────────────────────────────────────────
+
+/// The reference and parameter `(D, p)` a bare read of `v` in `e` is bound
+/// to, when every bare read of `v` (the name itself, not an `index` of it)
+/// is bound to a parameter its reference's definition never reads (one with
+/// no role in the body); `None` otherwise, or outside a layer. Such a
+/// binding is dead, but a whole array read by bare name inside a faq body is
+/// still ill-formed (esm-spec §4.3.1), so the band calculus refuses it naming
+/// both (operator_refs.jl `_dead_bare_binding`).
+pub(crate) fn dead_bare_binding(e: &Expr, v: &str) -> R<Option<(String, String)>> {
+    let Some(l) = current_layer() else {
+        return Ok(None);
+    };
+    let mut dead = None;
+    Ok(if live_bare(&l, e, v, &mut dead)? {
+        None
+    } else {
+        dead
+    })
+}
+
+fn live_bare(l: &RefLayer, x: &Expr, v: &str, dead: &mut Option<(String, String)>) -> R<bool> {
+    let n = match x {
+        Expr::Variable(n) => return Ok(n == v),
+        Expr::Operator(n) => n,
+        _ => return Ok(false),
+    };
+    if REF_OPS.contains(&n.op.as_str()) {
+        let d = l.def(n.name.as_deref().unwrap_or(""))?;
+        if let Some(bs) = &n.bindings {
+            let mut keys: Vec<&String> = bs.keys().collect();
+            keys.sort();
+            for q in keys {
+                let b = &bs[q];
+                // a key that is not one of d's parameters is no parameter
+                // d's body never reads: the plain refusal, as for a live one
+                if d.value.contains(q)
+                    || d.array.contains(q)
+                    || d.structural.contains(q)
+                    || !d.params.contains(q)
+                {
+                    if live_bare(l, b, v, dead)? {
+                        return Ok(true);
+                    }
+                } else if dead.is_none() && reads_bare(b, v) {
+                    *dead = Some((d.name.clone(), q.clone()));
+                }
+            }
+        }
+        for a in &n.args {
+            if live_bare(l, a, v, dead)? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+    if n.op == "index" && !n.args.is_empty() {
+        if !matches!(n.args[0], Expr::Variable(_)) && live_bare(l, &n.args[0], v, dead)? {
+            return Ok(true);
+        }
+        for a in &n.args[1..] {
+            if live_bare(l, a, v, dead)? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+    if n.op == "faq" && !n.args.is_empty() {
+        // a faq's operand list reads nothing (`sites_of`)
+        let mut m = ExpressionNode::clone(n);
+        m.args.clear();
+        return live_bare(l, &Expr::operator(m), v, dead);
+    }
+    let mut out = Ok(false);
+    n.for_each_child(&mut |c: &Expr| {
+        if matches!(out, Ok(false)) {
+            out = live_bare(l, c, v, dead);
+        }
+    });
+    out
+}
+
+/// Whether `e` reads `v` bare anywhere (an `index` of it is not a bare read).
+fn reads_bare(e: &Expr, v: &str) -> bool {
+    match e {
+        Expr::Variable(n) => n == v,
+        Expr::Operator(n) => {
+            if n.op == "index" && matches!(n.args.first(), Some(Expr::Variable(_))) {
+                return n.args[1..].iter().any(|a| reads_bare(a, v));
+            }
+            let mut hit = false;
+            n.for_each_child(&mut |c: &Expr| hit = hit || reads_bare(c, v));
+            hit
+        }
+        _ => false,
+    }
+}
+
+/// The refusal of a whole array `v` bound inside a faq body to parameter `p`
+/// of `d`, which `d`'s body never reads ([`dead_bare_binding`]).
+pub(crate) fn dead_binding_message(v: &str, d: &str, p: &str) -> String {
+    format!(
+        "whole-array reference to `{v}` inside a faq body, bound to parameter `{p}` of \
+         `{d}`, which its body never reads: a faq body reads an array through `index` \
+         (esm-spec §4.3.1; EarthSciAST's evaluator refuses the same read as \
+         `faq_bare_array_operand`). Bind `{p}` to the array at the cell, or drop the \
+         parameter"
+    )
+}
+
 // ── array definitions ───────────────────────────────────────────────────────
 
 /// A binding shape: per array parameter its extents (`[6, 4]`), per
@@ -782,9 +892,14 @@ impl RefLayer {
                 shapes.insert(p.clone(), dims);
             }
         }
+        // the layer itself (operator_refs.jl `_def_ctx`): a body that is a
+        // reference to another array definition (an alias such as
+        // `column_cell_center(ze) = nonuniform_cell_center(xe = ze)`) reads
+        // that definition's extents and bands through it
         Ctx {
             index_sets: self.index_sets.clone(),
             shapes,
+            refs: current_layer().filter(|l| std::ptr::eq(l.as_ref(), self)),
             ..Default::default()
         }
     }
