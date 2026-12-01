@@ -215,6 +215,42 @@ def active(recs: list[Recurrence], obs: dict, seeds: set) -> list[Recurrence]:
     return [r for r in recs if r.name in moving]
 
 
+def _check_uncoupled(act: list[Recurrence], rec_rows: list) -> None:
+    """Refuse active recurrences whose definitions read one another (directly
+    or through other recurrences): one coupled system along the axis, which
+    one transfer ``T = (I − G)⁻¹`` per recurrence cannot express, and through
+    which the chain rule would not terminate. Names the cycle (recurrence.jl
+    ``_check_uncoupled``)."""
+    deps: dict[str, set[str]] = {r.name: set() for r in act}
+    for en in rec_rows:
+        if en.u != en.v and en.v in deps and en.u in deps:
+            deps[en.u].add(en.v)
+    state: dict[str, int] = {}  # 1 on the path, 2 done
+    path: list[str] = []
+
+    def visit(n: str) -> None:
+        s = state.get(n, 0)
+        if s == 2:
+            return
+        if s == 1:
+            cyc = path[path.index(n) :]
+            raise BandError(
+                "recurrences "
+                + ", ".join(f"`{c}`" for c in cyc)
+                + " read each other: a coupled system has no transfer per "
+                "recurrence (esm-jacobian-spec.md §4.5)"
+            )
+        state[n] = 1
+        path.append(n)
+        for d in sorted(deps[n]):
+            visit(d)
+        path.pop()
+        state[n] = 2
+
+    for r in act:
+        visit(r.name)
+
+
 # ── the lag of a self band ───────────────────────────────────────────────────
 
 
@@ -508,7 +544,8 @@ def _binder_names(e: Expr, acc: set) -> None:
 def _band_names(b: Band) -> set[str]:
     t = {r for r in b.ridx if isinstance(r, str)}
     t |= {n for n, _, _ in b.contracted}
-    all_names(b.coef, t)
+    if b.coef is not None:
+        all_names(b.coef, t)
     for c in b.cidx:
         all_names(c, t)
     if b.guard is not None:
@@ -591,7 +628,10 @@ def compose(outer: Band, inner: Band, shape_v: list) -> Band | None:
         rows,
         list(outer.ridx),
         [subst_free(c, sigma) for c in inner.cidx],
-        simp(mul(outer.coef, subst_free(inner.coef, sigma))),
+        # structure-only (spec §2.1): a band without a coefficient composes to one
+        None
+        if outer.coef is None or inner.coef is None
+        else simp(mul(outer.coef, subst_free(inner.coef, sigma))),
         [tuple(c) for c in ctr] + extra,
         guard,
     )

@@ -12,7 +12,8 @@ use crate::clip::RIdx;
 use crate::hashcons::Interner;
 use crate::inline::inline_observed_aligned;
 use crate::recurrence::{
-    active, lag, materialize, materialize_eq, recurrences, transfer_names, ExtendedBands,
+    active, check_uncoupled, lag, materialize, materialize_eq, recurrences, transfer_names,
+    ExtendedBands,
 };
 use crate::system::{
     ctx_of, data_rules, inlinable_observed, is_derivative, lhs_state, observed_defs, sysview,
@@ -352,11 +353,11 @@ pub(crate) fn jacobian_bands_seeded(
 }
 
 /// [`jacobian_bands_seeded`], or with `co = false` the structure-only
-/// entries (spec §2.1), each with a placeholder coefficient. Through an
-/// active recurrence the pass runs in full ([`extended_pass_in`]), so its
-/// entries are then merged again on structure alone (§2.1 item 2: two
-/// entries the full mode kept apart for their coefficients alone coalesce)
-/// and pinned (item 3).
+/// entries (spec §2.1), each with a placeholder coefficient. Where a pass
+/// through an active recurrence runs in full ([`extended_pass_in`]: the time
+/// axis, a pair's first pass), its entries are then merged again on
+/// structure alone (§2.1 item 2: two entries the full mode kept apart for
+/// their coefficients alone coalesce) and pinned (item 3).
 fn bands_seeded_in(
     sv: &SysView,
     ctx: &Ctx,
@@ -477,10 +478,13 @@ pub(crate) fn extended_pass(
 }
 
 /// [`extended_pass`], or with `co = false` its structure-only bands (spec
-/// §2.1), each with a placeholder coefficient. An axis with an active
-/// recurrence is the exception: its composition through the transfer
-/// (§4.5) reads the coefficients, so that pass runs in full and only the
-/// caller drops them (spec §2.1).
+/// §2.1), each with a placeholder coefficient. Through an active recurrence
+/// the state, parameter and forcing axes compose through named steps on
+/// structure alone (`rec_steps`: each active recurrence a column, its
+/// definition a row, the transfer composed with placeholder coefficients).
+/// The time axis and a pair's first pass are the exception: their
+/// composition through the transfer (§4.5) runs in full and only the caller
+/// drops the coefficients (spec §2.1).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn extended_pass_in(
     sv: &SysView,
@@ -506,7 +510,16 @@ pub(crate) fn extended_pass_in(
         s.extend(seed.iter().cloned());
         active(&recs, obs, &s)
     };
-    let co = co || !act.is_empty();
+    // Structure-only (spec §2.1) through an active recurrence composes its
+    // bands through the observed graph like any structure-only pass (named
+    // steps, below), each active recurrence a column, and the transfer
+    // composition (§4.5, `materialize`) reads only their structure. Only a
+    // pass that must inline (a pair's first pass, or without named steps)
+    // runs in full there, and the caller drops the coefficients: inlining
+    // unfolds every shared observed into every row that reads it, which on a
+    // deep observed graph grows exponentially.
+    let rec_steps = !co && !act.is_empty() && companions && seed.is_empty() && wrt != Wrt::Time;
+    let co = co || (!act.is_empty() && !rec_steps);
     // A single time axis keeps the chain through the observed that move with
     // `t` as named steps (spec §4.2, companions.rs): each is a column of the
     // pass, composed with its companion `_dt_<o>`, rather than inlined into
@@ -554,9 +567,11 @@ pub(crate) fn extended_pass_in(
     // The other axes compose their bands through the observed graph (named
     // steps, spec §4.6, steps.rs): each observed that moves with a target is
     // a column, its bands composed once, and (full mode) each of its bands'
-    // coefficients a named intermediate. A pair's first pass (`seed`) and a
-    // pass through an active recurrence inline, as below.
-    if companions && seed.is_empty() && act.is_empty() && wrt != Wrt::Time {
+    // coefficients a named intermediate. In structure-only mode an active
+    // recurrence is composed through the same way (`rec_steps`). A pair's
+    // first pass (`seed`) and a full-mode pass through an active recurrence
+    // inline, as below.
+    if companions && seed.is_empty() && (act.is_empty() || rec_steps) && wrt != Wrt::Time {
         let mut nr = src_obs.clone();
         for r in &recs {
             nr.remove(&r.name);
@@ -566,7 +581,11 @@ pub(crate) fn extended_pass_in(
             Wrt::Parameters => "p",
             _ => "f",
         };
-        let mut st = crate::steps::steps_setup(sv, ctx, nr, &tset, &scalars, co, letter)?;
+        // each active recurrence is a column of the pass like a target (its
+        // readers' bands end on it), and a row of its own (`rec_rows`)
+        let mut cols = tset.clone();
+        cols.extend(act.iter().map(|r| r.name.clone()));
+        let mut st = crate::steps::steps_setup(sv, ctx, nr, &cols, &scalars, co, letter)?;
         let mut entries = Vec::new();
         let mut row_eq = Vec::new();
         for (q, eq) in sv.equations.iter().enumerate() {
@@ -582,20 +601,46 @@ pub(crate) fn extended_pass_in(
             row_eq.resize(row_eq.len() + es.len(), q);
             entries.extend(es);
         }
+        let mut rec_rows = Vec::new();
+        for r in &act {
+            let shape_r = ctx.shapes.get(&r.name).cloned().unwrap_or_default();
+            let inl = st.inline.clone();
+            rec_rows.extend(crate::steps::steps_row(
+                &mut st,
+                &r.name,
+                &src_obs[&r.name],
+                &inl,
+                &shape_r,
+            )?);
+        }
+        for en in rec_rows.iter().filter(|en| en.u == en.v) {
+            // every self band is a lag back along the axis, or refused
+            if let Some(r) = act.iter().find(|r| r.name == en.u) {
+                lag(r, &en.band)?;
+            }
+        }
+        check_uncoupled(&act, &rec_rows)?;
         if wrt.has_columns() {
-            for en in &entries {
-                check_closed_columns(en)?;
+            for en in entries.iter().chain(&rec_rows) {
+                if tset.contains(&en.v) {
+                    check_closed_columns(en)?;
+                }
             }
         }
         if co {
             intern_entries(entries.iter_mut().map(|en| &mut en.band));
         }
+        let transfer = if act.is_empty() {
+            HashMap::new()
+        } else {
+            transfer_names(sv, &recs)
+        };
         return Ok(ExtendedBands {
-            recurrences: Vec::new(),
+            recurrences: act,
             rows: entries,
-            rec_rows: Vec::new(),
+            rec_rows,
             row_eq,
-            transfer: HashMap::new(),
+            transfer,
         });
     }
     // Inline only the observed that can move with THIS `wrt`'s targets (and
@@ -668,6 +713,7 @@ pub(crate) fn extended_pass_in(
             lag(r, &en.band)?;
         }
     }
+    check_uncoupled(&act, &rec_rows)?;
     if wrt.has_columns() {
         for en in entries.iter().chain(&rec_rows) {
             if tset.contains(&en.v) {

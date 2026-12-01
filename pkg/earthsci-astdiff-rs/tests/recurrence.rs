@@ -633,3 +633,140 @@ fn structure_only_keeps_each_equation_of_a_state_apart() {
     assert!(xy.contains(&(1, 2)), "{xy:?}");
     assert!(xy.iter().all(|&(lo, hi)| hi <= 2 || lo >= 3), "{xy:?}");
 }
+
+/// A recurrence `V` that sweeps the last of a chain of observed, each reading
+/// the one before it twice (`o1 = x² + y`, `o_{n+1} = o_n · o_n + o_n`):
+/// unfolded into a row, the chain is 2^depth leaves.
+fn deep_chain(depth: usize) -> Value {
+    let lev = json!({"type": "unknown", "shape": ["lev"], "default": 0.5});
+    let obs = json!({"type": "unknown", "shape": ["lev"]});
+    let k = || json!("k");
+    let faqk = |body: Value| {
+        json!({"op": "faq", "args": [], "output_idx": ["k"],
+               "ranges": {"k": {"from": "lev"}}, "expr": body})
+    };
+    let mut vars = json!({"x": lev, "y": lev, "V": obs, "o1": obs});
+    let mut eqs = vec![json!({"lhs": "o1", "rhs": faqk(o("+", vec![
+        o("^", vec![ix("x", vec![k()]), json!(2)]), ix("y", vec![k()])]))})];
+    for n in 1..depth {
+        let on = format!("o{n}");
+        vars[format!("o{}", n + 1)] = obs.clone();
+        eqs.push(
+            json!({"lhs": format!("o{}", n + 1), "rhs": faqk(o("+", vec![
+            o("*", vec![ix(&on, vec![k()]), ix(&on, vec![k()])]), ix(&on, vec![k()])]))}),
+        );
+    }
+    eqs.push(sweep("V", &format!("o{depth}"), 0.5));
+    let row = |body: Value| {
+        json!({"op": "faq", "args": [], "output_idx": ["i"],
+               "ranges": {"i": {"from": "lev"}}, "expr": body})
+    };
+    eqs.push(json!({"lhs": {"op": "D", "args": ["x"], "wrt": "t"},
+                    "rhs": row(o("-", vec![ix("V", vec![json!("i")])]))}));
+    eqs.push(json!({"lhs": {"op": "D", "args": ["y"], "wrt": "t"},
+                    "rhs": row(o("*", vec![json!(-0.1), ix("y", vec![json!("i")])]))}));
+    model(vars, eqs)
+}
+
+/// The (row cell, column cell) points of `entries`, in range of their
+/// column's shape.
+fn point_set(
+    file: &earthsci_ast::EsmFile,
+    entries: &[earthsci_astdiff::StructureEntry],
+) -> std::collections::BTreeSet<(String, String)> {
+    let ctx = ctx_of(&sysview(file, None).unwrap()).unwrap();
+    let mut out = std::collections::BTreeSet::new();
+    for en in entries {
+        let s = &en.band;
+        let band = earthsci_astdiff::Band {
+            rows: s.rows.clone(),
+            ridx: s.ridx.clone(),
+            cidx: s.cidx.clone(),
+            coef: earthsci_ast::Expr::Integer(1),
+            contracted: s.contracted.clone(),
+            guard: s.guard.clone(),
+            join: s.join.clone(),
+        };
+        foreach_point(&band, &mut |cell, _, _, cidx| {
+            if !outside(ctx.shapes.get(&en.v), cidx) {
+                out.insert((cellname(&en.u, cell), cellname(&en.v, cidx)));
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+    out
+}
+
+/// Structure-only (spec §2.1) through an active recurrence composes its
+/// bands through the observed graph (named steps, §4.6) with the recurrence
+/// a column, so it stays linear in the chain's length: 40 observed deep, the
+/// entries are the 3-deep chain's, byte for byte, and their points are the
+/// full mode's (the full mode inlines; it runs on the shallow chain only).
+#[test]
+fn structure_through_a_recurrence_is_linear_in_the_observed_graph() {
+    let so = |depth: usize| {
+        let file = earthsci_ast::load_document(&deep_chain(depth)).unwrap();
+        let es = earthsci_astdiff::jacobian_structure(&file, None, Wrt::States).unwrap();
+        let text = stable_json(&Value::Array(
+            es.iter()
+                .map(earthsci_astdiff::serialize_structure_band)
+                .collect(),
+        ));
+        (text, point_set(&file, &es))
+    };
+    let (shallow, points) = so(3);
+    let file = earthsci_ast::load_document(&deep_chain(3)).unwrap();
+    let full: Vec<earthsci_astdiff::StructureEntry> = jacobian_bands(&file, None, Wrt::States)
+        .unwrap()
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    let full = point_set(&file, &full);
+    assert!(!full.is_empty());
+    assert_eq!(points, full);
+    assert!(points.contains(&("x[4]".to_string(), "x[1]".to_string())));
+    let t = std::time::Instant::now();
+    assert_eq!(so(40).0, shallow);
+    assert!(t.elapsed().as_secs() < 30, "{:?}", t.elapsed());
+}
+
+/// `V` and `W` each read themselves and each other one level back: one
+/// coupled system, which no transfer per recurrence expresses. Refused in
+/// the full mode and in structure-only mode (named steps through active
+/// recurrences), naming the cycle, as recurrence.jl `_check_uncoupled`.
+#[test]
+fn a_coupled_pair_is_refused() {
+    let k = json!("k");
+    let step = |a: &str, b: &str| {
+        json!({"op": "faq", "args": [], "output_idx": ["k"],
+        "ranges": {"k": {"from": "lev"}},
+        "expr": o("ifelse", vec![
+            o("<=", vec![k.clone(), json!(1)]),
+            ix("x", vec![json!(1)]),
+            o("+", vec![
+                ix("x", vec![k.clone()]),
+                o("*", vec![json!(0.5), ix(a, vec![o("-", vec![k.clone(), json!(1)])])]),
+                o("*", vec![json!(0.25), ix(b, vec![o("-", vec![k.clone(), json!(1)])])]),
+            ]),
+        ])})
+    };
+    let lev = json!({"type": "unknown", "shape": ["lev"], "default": 0.5});
+    let obs = json!({"type": "unknown", "shape": ["lev"]});
+    let row = json!({"op": "faq", "args": [], "output_idx": ["i"],
+                     "ranges": {"i": {"from": "lev"}},
+                     "expr": o("+", vec![ix("V", vec![json!("i")]), ix("W", vec![json!("i")])])});
+    let doc = model(
+        json!({"x": lev, "V": obs, "W": obs}),
+        vec![
+            json!({"lhs": "V", "rhs": step("V", "W")}),
+            json!({"lhs": "W", "rhs": step("W", "V")}),
+            json!({"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": row}),
+        ],
+    );
+    let file = earthsci_ast::load_document(&doc).unwrap();
+    let full = jacobian_bands(&file, None, Wrt::States).unwrap_err();
+    assert!(full.0.contains("read each other"), "{}", full.0);
+    let so = earthsci_astdiff::jacobian_structure(&file, None, Wrt::States).unwrap_err();
+    assert!(so.0.contains("read each other"), "{}", so.0);
+}
