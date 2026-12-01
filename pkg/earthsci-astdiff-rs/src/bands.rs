@@ -1019,9 +1019,12 @@ fn bands_faq(
             let mut taken = None;
             for s in sorted_sites(&body2, v) {
                 if matches!(&s.expr, Expr::Variable(_)) && is_array(ctx, v) {
-                    return Err(BandError(format!(
-                        "whole-array reference to `{v}` inside a faq body"
-                    )));
+                    return Err(BandError(
+                        match crate::operator_refs::dead_bare_binding(&body2, v)? {
+                            Some((d, p)) => crate::operator_refs::dead_binding_message(v, &d, &p),
+                            None => format!("whole-array reference to `{v}` inside a faq body"),
+                        },
+                    ));
                 }
                 let (d0, nz) = site_deriv(co, &body2, &s, &occ)?;
                 let (cidx, d, extra, g) = lift_nested(

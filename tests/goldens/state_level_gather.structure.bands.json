@@ -1,0 +1,1 @@
+[{"col":"M.x","col_idx":["i"],"row":"M.x","row_idx":["i"],"rows":[[1,5]]},{"col":"M.x","col_idx":["k_j"],"contracted":[["k_j",1,5]],"row":"M.y","row_idx":["i"],"rows":[[1,5]]},{"col":"M.x","col_idx":["_oh1"],"contracted":[["_oh1",1,5]],"row":"M.y","row_idx":["i"],"rows":[[1,5]]},{"col":"M.y","col_idx":["i"],"row":"M.y","row_idx":["i"],"rows":[[1,5]]}]

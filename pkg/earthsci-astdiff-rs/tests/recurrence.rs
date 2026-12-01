@@ -668,90 +668,68 @@ fn deep_chain(depth: usize) -> Value {
     model(vars, eqs)
 }
 
+/// The (row cell, column cell) points of `entries`, in range of their
+/// column's shape.
+fn point_set(
+    file: &earthsci_ast::EsmFile,
+    entries: &[earthsci_astdiff::StructureEntry],
+) -> std::collections::BTreeSet<(String, String)> {
+    let ctx = ctx_of(&sysview(file, None).unwrap()).unwrap();
+    let mut out = std::collections::BTreeSet::new();
+    for en in entries {
+        let s = &en.band;
+        let band = earthsci_astdiff::Band {
+            rows: s.rows.clone(),
+            ridx: s.ridx.clone(),
+            cidx: s.cidx.clone(),
+            coef: earthsci_ast::Expr::Integer(1),
+            contracted: s.contracted.clone(),
+            guard: s.guard.clone(),
+            join: s.join.clone(),
+        };
+        foreach_point(&band, &mut |cell, _, _, cidx| {
+            if !outside(ctx.shapes.get(&en.v), cidx) {
+                out.insert((cellname(&en.u, cell), cellname(&en.v, cidx)));
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+    out
+}
+
 /// Structure-only (spec §2.1) through an active recurrence composes its
 /// bands through the observed graph (named steps, §4.6) with the recurrence
 /// a column, so it stays linear in the chain's length: 40 observed deep, the
-/// entries are the 3-deep chain's, byte for byte, and those cover the full
-/// mode's (state, column) pairs (the full mode composes the same way; see
-/// below).
+/// entries are the 3-deep chain's, byte for byte, and their points are the
+/// full mode's (the full mode composes the same way; see below).
 #[test]
 fn structure_through_a_recurrence_is_linear_in_the_observed_graph() {
     let so = |depth: usize| {
         let file = earthsci_ast::load_document(&deep_chain(depth)).unwrap();
         let es = earthsci_astdiff::jacobian_structure(&file, None, Wrt::States).unwrap();
-        let pairs: Vec<(String, String)> = es.iter().map(|e| (e.u.clone(), e.v.clone())).collect();
         let text = stable_json(&Value::Array(
             es.iter()
                 .map(earthsci_astdiff::serialize_structure_band)
                 .collect(),
         ));
-        (text, pairs)
+        (text, point_set(&file, &es))
     };
-    let (shallow, mut pairs) = so(3);
+    let (shallow, points) = so(3);
     let file = earthsci_ast::load_document(&deep_chain(3)).unwrap();
-    let mut full: Vec<(String, String)> = jacobian_bands(&file, None, Wrt::States)
+    let full: Vec<earthsci_astdiff::StructureEntry> = jacobian_bands(&file, None, Wrt::States)
         .unwrap()
         .into_iter()
-        .map(|e| (e.u, e.v))
+        .map(Into::into)
         .collect();
-    pairs.dedup();
-    full.dedup();
-    assert_eq!(pairs, full);
-    assert!(shallow.contains("\"col\":\"x\""));
+    let full = point_set(&file, &full);
+    assert!(!full.is_empty());
+    assert_eq!(points, full);
+    assert!(points.contains(&("x[4]".to_string(), "x[1]".to_string())));
     // 2^40 leaves unfolded, which would not finish. No wall-clock bound: on
     // a loaded machine one is flaky, and an exponential pass never returns,
     // which the job's timeout catches
     assert_eq!(so(40).0, shallow);
-}
-
-/// `V` and `W` each read themselves and each other one level back: one
-/// coupled system, which no transfer per recurrence expresses, refused in
-/// both modes (recurrence_test.jl "a coupled pair is refused").
-#[test]
-fn a_coupled_pair_is_refused() {
-    let k = || json!("k");
-    let step = |v: &str, a: &str, b: &str| {
-        json!({"lhs": v, "rhs": {"op": "faq", "args": [], "output_idx": ["k"],
-        "ranges": {"k": {"from": "lev"}},
-        "expr": o("ifelse", vec![
-            o("<=", vec![k(), json!(1)]),
-            ix("x", vec![json!(1)]),
-            o("+", vec![
-                ix("x", vec![k()]),
-                o("*", vec![json!(0.5), ix(a, vec![o("-", vec![k(), json!(1)])])]),
-                o("*", vec![json!(0.25), ix(b, vec![o("-", vec![k(), json!(1)])])]),
-            ]),
-        ])}})
-    };
-    let obs = json!({"type": "unknown", "shape": ["lev"]});
-    let doc = model(
-        json!({"x": {"type": "unknown", "shape": ["lev"], "default": 0.5}, "V": obs, "W": obs}),
-        vec![
-            step("V", "V", "W"),
-            step("W", "W", "V"),
-            json!({"lhs": {"op": "D", "args": ["x"], "wrt": "t"},
-                   "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
-                           "ranges": {"i": {"from": "lev"}},
-                           "expr": ix("V", vec![json!("i")])}}),
-        ],
-    );
-    let file = earthsci_ast::load_document(&doc).unwrap();
-    let names: Vec<String> = recurrences(
-        &sysview(&file, None).unwrap(),
-        &earthsci_astdiff::system::observed_defs(&sysview(&file, None).unwrap()).unwrap(),
-        &ctx_of(&sysview(&file, None).unwrap()).unwrap(),
-    )
-    .unwrap()
-    .into_iter()
-    .map(|r| r.name)
-    .collect();
-    assert_eq!(names, ["V", "W"]);
-    let full = jacobian_bands(&file, None, Wrt::States).unwrap_err().0;
-    assert!(full.contains("read each other"), "{full}");
-    let so = earthsci_astdiff::jacobian_structure(&file, None, Wrt::States)
-        .unwrap_err()
-        .0;
-    assert!(so.contains("read each other"), "{so}");
 }
 
 /// [`deep_chain`] with `o_{n+1} = cos(o_n)·o_n`, so its values and
@@ -913,4 +891,44 @@ fn a_lag_through_a_constant_observed() {
         stable_json(&earthsci_astdiff::jacobian_block(&file, None, Wrt::States, false, 12).unwrap())
     };
     assert_eq!(block(&obs), block(&lit));
+}
+
+/// `V` and `W` each read themselves and each other one level back: one
+/// coupled system, which no transfer per recurrence expresses. Refused in
+/// the full mode and in structure-only mode (named steps through active
+/// recurrences), naming the cycle, as recurrence.jl `_check_uncoupled`.
+#[test]
+fn a_coupled_pair_is_refused() {
+    let k = json!("k");
+    let step = |a: &str, b: &str| {
+        json!({"op": "faq", "args": [], "output_idx": ["k"],
+        "ranges": {"k": {"from": "lev"}},
+        "expr": o("ifelse", vec![
+            o("<=", vec![k.clone(), json!(1)]),
+            ix("x", vec![json!(1)]),
+            o("+", vec![
+                ix("x", vec![k.clone()]),
+                o("*", vec![json!(0.5), ix(a, vec![o("-", vec![k.clone(), json!(1)])])]),
+                o("*", vec![json!(0.25), ix(b, vec![o("-", vec![k.clone(), json!(1)])])]),
+            ]),
+        ])})
+    };
+    let lev = json!({"type": "unknown", "shape": ["lev"], "default": 0.5});
+    let obs = json!({"type": "unknown", "shape": ["lev"]});
+    let row = json!({"op": "faq", "args": [], "output_idx": ["i"],
+                     "ranges": {"i": {"from": "lev"}},
+                     "expr": o("+", vec![ix("V", vec![json!("i")]), ix("W", vec![json!("i")])])});
+    let doc = model(
+        json!({"x": lev, "V": obs, "W": obs}),
+        vec![
+            json!({"lhs": "V", "rhs": step("V", "W")}),
+            json!({"lhs": "W", "rhs": step("W", "V")}),
+            json!({"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": row}),
+        ],
+    );
+    let file = earthsci_ast::load_document(&doc).unwrap();
+    let full = jacobian_bands(&file, None, Wrt::States).unwrap_err();
+    assert!(full.0.contains("read each other"), "{}", full.0);
+    let so = earthsci_astdiff::jacobian_structure(&file, None, Wrt::States).unwrap_err();
+    assert!(so.0.contains("read each other"), "{}", so.0);
 }

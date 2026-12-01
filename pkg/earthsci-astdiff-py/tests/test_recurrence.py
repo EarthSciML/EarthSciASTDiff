@@ -596,3 +596,54 @@ def test_a_lag_through_a_constant_observed():
     blk_obs = jacobian_block(ea.load_document(obs), cse=False)
     blk_lit = jacobian_block(ea.load_document(lit), cse=False)
     assert json.dumps(blk_obs, sort_keys=True) == json.dumps(blk_lit, sort_keys=True)
+
+
+def _coupled_doc():
+    # V and W each read themselves and each other one level back
+    def step(a, b):
+        return {
+            "op": "faq",
+            "args": [],
+            "output_idx": ["k"],
+            "ranges": {"k": {"from": "lev"}},
+            "expr": _o(
+                "ifelse",
+                _o("<=", "k", 1),
+                _ix("x", 1),
+                _o(
+                    "+",
+                    _ix("x", "k"),
+                    _o("*", 0.5, _ix(a, _o("-", "k", 1))),
+                    _o("*", 0.25, _ix(b, _o("-", "k", 1))),
+                ),
+            ),
+        }
+
+    lev = {"type": "unknown", "shape": ["lev"], "default": 0.5}
+    obs = {"type": "unknown", "shape": ["lev"]}
+    row = {
+        "op": "faq",
+        "args": [],
+        "output_idx": ["i"],
+        "ranges": {"i": {"from": "lev"}},
+        "expr": _o("+", _ix("V", "i"), _ix("W", "i")),
+    }
+    return _model(
+        {"x": lev, "V": obs, "W": obs},
+        [
+            {"lhs": "V", "rhs": step("V", "W")},
+            {"lhs": "W", "rhs": step("W", "V")},
+            {"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": row},
+        ],
+    )
+
+
+@pytest.mark.parametrize("co", [True, False])
+def test_a_coupled_pair_is_refused(co):
+    # one coupled system, which no transfer per recurrence expresses:
+    # refused in both modes, naming the cycle (recurrence.jl
+    # `_check_uncoupled`), not a RecursionError
+    sv = sysview(ea.load_document(_coupled_doc()))
+    assert [r.name for r in recurrences(sv, observed_defs(sv), ctx_of(sv))] == ["V", "W"]
+    with pytest.raises(BandError, match="read each other"):
+        jacobian_bands(sv, coefficients=co)

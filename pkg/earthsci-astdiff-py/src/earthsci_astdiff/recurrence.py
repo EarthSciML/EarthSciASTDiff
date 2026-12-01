@@ -215,6 +215,42 @@ def active(recs: list[Recurrence], obs: dict, seeds: set) -> list[Recurrence]:
     return [r for r in recs if r.name in moving]
 
 
+def _check_uncoupled(act: list[Recurrence], rec_rows: list) -> None:
+    """Refuse active recurrences whose definitions read one another (directly
+    or through other recurrences): one coupled system along the axis, which
+    one transfer ``T = (I − G)⁻¹`` per recurrence cannot express, and through
+    which the chain rule would not terminate. Names the cycle (recurrence.jl
+    ``_check_uncoupled``)."""
+    deps: dict[str, set[str]] = {r.name: set() for r in act}
+    for en in rec_rows:
+        if en.u != en.v and en.v in deps and en.u in deps:
+            deps[en.u].add(en.v)
+    state: dict[str, int] = {}  # 1 on the path, 2 done
+    path: list[str] = []
+
+    def visit(n: str) -> None:
+        s = state.get(n, 0)
+        if s == 2:
+            return
+        if s == 1:
+            cyc = path[path.index(n) :]
+            raise BandError(
+                "recurrences "
+                + ", ".join(f"`{c}`" for c in cyc)
+                + " read each other: a coupled system has no transfer per "
+                "recurrence (esm-jacobian-spec.md §4.5)"
+            )
+        state[n] = 1
+        path.append(n)
+        for d in sorted(deps[n]):
+            visit(d)
+        path.pop()
+        state[n] = 2
+
+    for r in act:
+        visit(r.name)
+
+
 # ── the lag of a self band ───────────────────────────────────────────────────
 
 
@@ -426,40 +462,6 @@ def transfer_names(sv, recs: list[Recurrence]) -> dict[str, str]:
         taken.add(nm)
         out[r.name] = nm
     return out
-
-
-def _check_uncoupled(act: list, rec_rows: list) -> None:
-    """Refuse recurrences that read each other in a cycle (recurrence.jl
-    ``_check_uncoupled``): a coupled system has no transfer per recurrence
-    (spec §4.5)."""
-    deps: dict = {r.name: set() for r in act}
-    for en in rec_rows:
-        if en.u != en.v and en.v in deps and en.u in deps:
-            deps[en.u].add(en.v)
-    state: dict = {}  # 1 on the path, 2 done
-    path: list = []
-
-    def visit(n):
-        s = state.get(n, 0)
-        if s == 2:
-            return
-        if s == 1:
-            cyc = path[path.index(n) :]
-            raise BandError(
-                "recurrences "
-                + ", ".join(f"`{c}`" for c in cyc)
-                + " read each other: a coupled system has no transfer per recurrence "
-                "(esm-jacobian-spec.md §4.5)"
-            )
-        state[n] = 1
-        path.append(n)
-        for m in sorted(deps[n]):
-            visit(m)
-        path.pop()
-        state[n] = 2
-
-    for r in act:
-        visit(r.name)
 
 
 def _self_bands(

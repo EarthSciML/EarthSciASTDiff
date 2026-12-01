@@ -1,0 +1,270 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "RefAliasArray",
+    "description": "Array observeds defined directly by an operator reference, once through an alias definition whose body is itself a reference (column_cell_center(ze) = nonuniform_cell_center(xe = ze)) and once directly: the two rows have the same structure."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 4
+    },
+    "lev_nodes": {
+      "kind": "interval",
+      "size": 5
+    }
+  },
+  "models": {
+    "M": {
+      "operators": {
+        "nonuniform_cell_center": {
+          "params": [
+            "xe"
+          ],
+          "body": {
+            "op": "faq",
+            "output_idx": [
+              "gi"
+            ],
+            "args": [
+              "xe"
+            ],
+            "ranges": {
+              "gi": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                0.5,
+                {
+                  "op": "+",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "xe",
+                        "gi"
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "xe",
+                        {
+                          "op": "+",
+                          "args": [
+                            "gi",
+                            1
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "column_cell_center": {
+          "params": [
+            "ze"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "nonuniform_cell_center",
+            "bindings": {
+              "xe": "ze"
+            }
+          }
+        }
+      },
+      "variables": {
+        "w": {
+          "type": "unknown",
+          "shape": [
+            "lev_nodes"
+          ],
+          "default": 0.5
+        },
+        "u": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ],
+          "default": 1.5
+        },
+        "v": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ],
+          "default": 2.5
+        },
+        "w_c": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "w_d": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "k": {
+          "type": "parameter",
+          "default": 0.3
+        }
+      },
+      "equations": [
+        {
+          "lhs": "w_c",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "column_cell_center",
+            "bindings": {
+              "ze": "w"
+            }
+          }
+        },
+        {
+          "lhs": "w_d",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "nonuniform_cell_center",
+            "bindings": {
+              "xe": "w"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "w"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "n"
+            ],
+            "args": [],
+            "ranges": {
+              "n": {
+                "from": "lev_nodes"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "-",
+                  "args": [
+                    "k"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "w",
+                    "n"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "i"
+            ],
+            "args": [],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "k",
+                {
+                  "op": "index",
+                  "args": [
+                    "w_c",
+                    "i"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "v"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "i"
+            ],
+            "args": [],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "k",
+                {
+                  "op": "index",
+                  "args": [
+                    "w_d",
+                    "i"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "v",
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

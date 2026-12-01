@@ -13,7 +13,7 @@ use earthsci_astdiff::{
     evaluation_document, jacobian_bands_view, jacobian_structure_view, serialize_band,
     serialize_structure_band, stable_json, sysview_flat, Wrt,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 
 mod common;
 use common::{load, root};
@@ -201,5 +201,145 @@ fn second_order_through_a_reference_over_row_names() {
     assert_eq!(
         stable_json(&Value::Array(ser)),
         golden(&format!("{name}.states-states.bands.json"))
+    );
+}
+
+/// Gathers at a level found by a search over the state, as YSU reads its
+/// bulk Richardson profile and heights at the boundary-layer top: the
+/// subscript only selects a cell, so its derivative is 0 (spec §3.2), and
+/// the read of the state is the one-hot union over the axis (§3.5). The
+/// bands and structure match the reference's goldens byte for byte.
+#[test]
+fn a_gather_at_a_level_found_from_the_state() {
+    let name = "state_level_gather";
+    let flat = earthsci_ast::flatten(&load(name)).unwrap();
+    let sv = sysview_flat(&flat).unwrap();
+    let full = jacobian_bands_view(&sv, Wrt::States, None).unwrap();
+    assert_eq!(
+        stable_json(&Value::Array(full.iter().map(serialize_band).collect())),
+        golden(&format!("{name}.bands.json"))
+    );
+    let so = jacobian_structure_view(&sv, Wrt::States, None).unwrap();
+    assert!(so.iter().any(|e| e.u == "M.y" && e.v == "M.x"));
+    assert_eq!(
+        stable_json(&Value::Array(
+            so.iter().map(serialize_structure_band).collect()
+        )),
+        golden(&format!("{name}.structure.bands.json"))
+    );
+}
+
+/// A scalar definition with a parameter its body never reads, bound to a
+/// whole array inside a row's faq, as EarthSciAST's elementwise lift leaves
+/// EqWeFiC's WSM6 collection kernels' unread `rslope_a`: a faq body reads an
+/// array through `index` (esm-spec §4.3.1; EarthSciAST's evaluator refuses
+/// the same document), so the read is refused in both modes, naming the
+/// parameter and the definition (operator_refs_test.jl). A whole array bound
+/// to a parameter the body reads keeps the plain refusal.
+#[test]
+fn whole_array_bound_to_a_parameter_never_read_is_refused() {
+    let name = "dead_array_binding";
+    let text =
+        fs::read_to_string(root().join("tests/invalid").join(format!("{name}.esm"))).unwrap();
+    let flat = earthsci_ast::flatten(&earthsci_ast::load_string(&text).unwrap()).unwrap();
+    let sv = sysview_flat(&flat).unwrap();
+    let full = jacobian_bands_view(&sv, Wrt::States, None).unwrap_err().0;
+    let so = jacobian_structure_view(&sv, Wrt::States, None)
+        .unwrap_err()
+        .0;
+    for m in [&full, &so] {
+        assert!(m.contains("whole-array reference to `M."), "{m}");
+        assert!(
+            m.contains("bound to parameter `a` of `kern`, which its body never reads"),
+            "{m}"
+        );
+        assert!(m.contains("esm-spec §4.3.1"), "{m}");
+    }
+    let mut raw: Value = serde_json::from_str(&text).unwrap();
+    for t in raw["models"]["M"]["equations"][2]["rhs"]["expr"]["args"]
+        .as_array_mut()
+        .unwrap()
+    {
+        t["bindings"]["b"] = t["bindings"]["a"].clone();
+    }
+    let flat2 =
+        earthsci_ast::flatten(&earthsci_ast::load_string(&raw.to_string()).unwrap()).unwrap();
+    let m = jacobian_bands_view(&sysview_flat(&flat2).unwrap(), Wrt::States, None)
+        .unwrap_err()
+        .0;
+    assert!(
+        m.contains("whole-array reference to `M.") && !m.contains("never reads"),
+        "{m}"
+    );
+    let refusal = |raw: &Value| {
+        let flat =
+            earthsci_ast::flatten(&earthsci_ast::load_string(&raw.to_string()).unwrap()).unwrap();
+        jacobian_bands_view(&sysview_flat(&flat).unwrap(), Wrt::States, None)
+            .unwrap_err()
+            .0
+    };
+    // the dead binding inside a binding of another reference: named
+    let mut raw: Value = serde_json::from_str(&text).unwrap();
+    let t = &mut raw["models"]["M"]["equations"][2]["rhs"]["expr"]["args"][0];
+    *t = json!({"op": "apply_operator", "args": [], "name": "kern",
+                "bindings": {"a": 0, "b": t.clone(), "c": t["bindings"]["c"].clone()}});
+    let m = refusal(&raw);
+    assert!(
+        m.contains("bound to parameter `a` of `kern`, which its body never reads"),
+        "{m}"
+    );
+    // a bare read outside any reference beside the dead bindings: the plain
+    // refusal, never blamed on a dead binding
+    let mut raw: Value = serde_json::from_str(&text).unwrap();
+    let e = &mut raw["models"]["M"]["equations"][2]["rhs"]["expr"];
+    *e = json!({"op": "-", "args": [e.clone(), {"op": "+", "args": ["q", "r"]}]});
+    let m = refusal(&raw);
+    assert!(
+        m.contains("whole-array reference to `M.") && !m.contains("never reads"),
+        "{m}"
+    );
+}
+
+/// An array observed defined directly by a reference to an alias definition
+/// whose body is itself a reference (`column_cell_center(ze) =
+/// nonuniform_cell_center(xe = ze)`): the alias's extents and bands are the
+/// referenced definition's at its bindings, so the row reading it has the
+/// structure of the row reading the direct reference, in both modes, and
+/// the bands and structure match the reference's goldens byte for byte.
+#[test]
+fn array_observed_through_an_alias_definition() {
+    let name = "ref_alias_array";
+    let flat = earthsci_ast::flatten(&load(name)).unwrap();
+    let sv = sysview_flat(&flat).unwrap();
+    let so = jacobian_structure_view(&sv, Wrt::States, None).unwrap();
+    // a row's entries with its own name and its own column written `self`
+    let row = |u: &str| -> Vec<String> {
+        so.iter()
+            .filter(|e| e.u == u)
+            .map(|e| {
+                let mut x = serialize_structure_band(e);
+                let m = x.as_object_mut().unwrap();
+                m.remove("row");
+                let col = m.remove("col").unwrap();
+                let col = if col.as_str() == Some(u) {
+                    "self".into()
+                } else {
+                    col
+                };
+                format!("{col} {}", stable_json(&x))
+            })
+            .collect()
+    };
+    assert_eq!(row("M.u"), row("M.v"));
+    assert!(so.iter().any(|e| e.u == "M.u" && e.v == "M.w"));
+    let text = stable_json(&Value::Array(
+        so.iter().map(serialize_structure_band).collect(),
+    ));
+    assert_eq!(text, golden(&format!("{name}.structure.bands.json")));
+    let entries = jacobian_bands_view(&sv, Wrt::States, None).unwrap();
+    let ser: Vec<Value> = entries.iter().map(serialize_band).collect();
+    assert_eq!(
+        stable_json(&Value::Array(ser)),
+        golden(&format!("{name}.bands.json"))
     );
 }

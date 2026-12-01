@@ -226,7 +226,8 @@ def _jacobian_bands(
 
 
 def _structure_only(entries: list[JacEntry], eqs: list[int]) -> list[JacEntry]:
-    # Full entries (the pass through an active recurrence runs in full) as
+    # Full entries (a pass through an active recurrence that runs in full:
+    # the time axis, or a pair's first pass) as
     # structure-only ones (spec §2.1): without `coef`, merged again on
     # structure alone (item 2) — two entries the full mode kept apart for
     # their coefficients alone coalesce — and pinned (item 3). A merge group
@@ -351,8 +352,10 @@ def _extended_pass(
     # The other axes compose their bands through the observed graph (named
     # steps, spec §4.6, steps.py): each observed that moves with a target is a
     # column, its bands composed once, and (full mode) each of its bands'
-    # coefficients a named intermediate. A pair's first pass (`seed`) and a
-    # pass through an active recurrence inline, as below.
+    # coefficients a named intermediate. In structure-only mode an active
+    # recurrence is composed through the same way (`rec_steps`). A pair's
+    # first pass (`seed`) and a full-mode pass through an active recurrence
+    # inline, as below.
     if companions and not seed and (not act or rec_steps) and wrt != "time":
         from .steps import steps_row, steps_setup
 

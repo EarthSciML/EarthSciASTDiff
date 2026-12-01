@@ -121,6 +121,19 @@ let name = "two_shape_stencil"
     write(evpath, stable_json(first(EarthSciASTDiff._evaluation_document(sv, entries))))
     println("wrote ", path, ", ", evpath)
 end
+# gathers at a level found by a search over the state (one-hot, §3.5), and
+# an array observed defined by a reference to an alias definition whose body
+# is itself a reference: bands and structure-only entries
+for name in ("state_level_gather", "ref_alias_array")
+    flat = EarthSciAST.flatten(EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm")))
+    sv = sysview(flat)
+    for (co, tag) in ((true, ""), (false, ".structure"))
+        path = joinpath(root, "tests", "goldens", "$name$tag.bands.json")
+        es = jacobian_bands(sv; coefficients = co)
+        write(path, stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in es]))
+        println("wrote ", path)
+    end
+end
 # a scalar definition read through its array parameters, at a use whose
 # bindings read the row index (spec §3.6): band definitions per site,
 # `pair.d_w.s<k>@<shape>`, composed at the use

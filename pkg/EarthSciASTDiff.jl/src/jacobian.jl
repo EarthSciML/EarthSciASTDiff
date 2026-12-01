@@ -138,8 +138,10 @@ derivative is taken, no coefficient simplified, and bands merge on
 full mode drops a band whose coefficient simplifies to zero. Use them where
 only the pattern is needed ([`jacobian_pattern`](@ref),
 [`detect_structure`](@ref)); a document or product needs the full mode.
-Through an active recurrence the pass runs in full and the coefficients are
-dropped.
+Through an active recurrence the state, parameter and forcing axes compose
+through named steps on structure alone, each active recurrence a column and
+its definition a row (spec §4.5, §4.6). Only the time axis and a pair's
+first pass run in full through one and then drop the coefficients.
 
 An observed that reads itself at an earlier cell (a causal recurrence,
 esm-jacobian-spec.md §4.5, [`recurrences`](@ref)) is differentiated as an
@@ -268,7 +270,8 @@ function _jacobian_bands(
     return _structure_only(entries, eqs)
 end
 
-# Full entries (the pass through an active recurrence runs in full) as
+# Full entries (a pass through an active recurrence that runs in full: the
+# time axis, a pair's first pass, or with named steps off) as
 # structure-only ones (spec §2.1): without `coef`, merged again on structure
 # alone (item 2) — two entries the full mode kept apart for their
 # coefficients alone coalesce — and pinned (item 3). A merge group is one
@@ -405,8 +408,10 @@ function _extended_pass(
     # The other axes compose their bands through the observed graph (named
     # steps, spec §4.6, steps.jl): each observed that moves with a target is a
     # column, its bands composed once, and (full mode) each of its bands'
-    # coefficients a named intermediate. A pair's first pass (`seed`) and a
-    # pass through an active recurrence inline, as below.
+    # coefficients a named intermediate. In structure-only mode an active
+    # recurrence is composed through the same way (`rec_steps`). A pair's
+    # first pass (`seed`) and a full-mode pass through an active recurrence
+    # inline, as below.
     if steps && isempty(seed) && (isempty(act) || rec_steps) && wrt != :time
         # each active recurrence is a column of the pass like a target (its
         # readers' bands end on it), and a row of its own (`rec_rows`)

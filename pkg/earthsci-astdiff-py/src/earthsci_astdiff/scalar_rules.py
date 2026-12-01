@@ -72,7 +72,12 @@ def _derf(a: Expr, da: Expr) -> Expr:
 
 
 def dscalar(e: Expr, s: Site) -> Expr:
-    """Derivative of the scalar expression ``e`` w.r.t. site ``s``."""
+    """Derivative of the scalar expression ``e`` w.r.t. site ``s``.
+
+    Raises :class:`DerivativeRuleError` on an op with no rule, including an
+    ``index`` of an array expression that reads the site (a read whose site
+    occurs only in its subscripts is piecewise constant: 0).
+    """
     if is_site(e, s):
         return 1
     if not isinstance(e, ExprNode):
@@ -195,14 +200,21 @@ def dscalar(e: Expr, s: Site) -> Expr:
         # A site-bearing `index` that is not itself the site. Its subscripts
         # are integer-valued, so a read of a literal array (an expanded
         # template's `const` table or axis) is piecewise-constant in them: 0.
-        # A read of a variable (which may be the site's own, or a recurrence
-        # array that depends on it) at a site-dependent subscript, or of an
-        # array expression that reads variables, has no rule.
         if _index_is_literal_read(e):
             return 0
+        # So is a read of a variable, or of an array expression the site does
+        # not occur in, at subscripts the site occurs in (a gather at a level
+        # found by a search over the state, `x[k(u)]`): the read's own value
+        # is a site of its own, a column of the pass, or constant, and the
+        # subscripts only select a cell, so the derivative through them is 0
+        # (the `floor` rule, spec 3.2). Its pattern is the one-hot union over
+        # the axis.
+        if isinstance(a[0], str) or not occurs(a[0], s):
+            return 0
+        # An array expression the site occurs in: no array-level rule.
         raise DerivativeRuleError(
-            "`index` of a non-variable array expression (or a site-dependent "
-            "index) has no scalar rule"
+            "`index` of a non-variable array expression that reads the "
+            "differentiation site has no scalar rule"
         )
     raise DerivativeRuleError(
         f"no derivative rule for op `{o}` "
