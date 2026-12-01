@@ -459,7 +459,8 @@ end
     # the parameter-valued index is one-hot (spec §3.5), so the composites
     # through V's transfer have closed columns (§4.3, which `materialize`
     # checks on every composite); on the parameters axis `jj` is itself a
-    # target, and the site-dependent read is refused before any composite
+    # target, read only in the subscript, where its derivative is 0 (the
+    # `floor` rule, §3.2): the bands are on `p` alone, columns closed
     isets = _O(
         "lev" => _O("kind" => "interval", "size" => 4),
         "col" => _O("kind" => "interval", "size" => 2),
@@ -504,9 +505,16 @@ end
             union!(bound, first.(en.band.contracted))
             @test all(c -> issubset(EarthSciAST.free_variables(c), bound), en.band.cidx)
         end
-        @test_throws EarthSciASTDiff.DerivativeRuleError jacobian_bands(
-            sv; wrt = :parameters, coefficients = co
-        )
+        ep = jacobian_bands(sv; wrt = :parameters, coefficients = co)
+        # structure-only keeps the zero entry on `jj` that the full mode drops
+        # (spec §2.1, item 1) where it composes through named steps
+        @test !isempty(ep) && all(en -> en.v == "p" || (!co && en.v == "jj"), ep)
+        @test any(en -> en.v == "p", ep)
+        for en in ep
+            bound = Set{String}(r for r in en.band.ridx if r isa String)
+            union!(bound, first.(en.band.contracted))
+            @test all(c -> issubset(EarthSciAST.free_variables(c), bound), en.band.cidx)
+        end
     end
 end
 

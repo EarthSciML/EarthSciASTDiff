@@ -132,26 +132,11 @@ function _layer()
     return L::RefLayer
 end
 
-# The parameters of the definition whose body is being analysed. Inside a
-# body two parameters are independent inputs, so a read of one array
+# Outside a body D's value parameters (below) are not in scope: a name that
+# matches one is another variable. (Inside a body, a read of one array
 # parameter at a subscript that depends on another is piecewise-constant in
-# it (the `index` rule of the derivative table).
-_defmode_params() = get(task_local_storage(), :esad_ref_defparams, nothing)
-
-function _with_defparams(f, ps)
-    old = _defmode_params()
-    task_local_storage(:esad_ref_defparams, ps)
-    try
-        return f()
-    finally
-        task_local_storage(:esad_ref_defparams, old)
-    end
-end
-
-_with_defmode(f, params) = _with_defparams(f, Set{String}(params))
-# Outside a body neither D's parameters nor its value parameters (below) are
-# in scope: a name that matches one is another variable.
-_no_defmode(f) = _with_defparams(() -> _with_index_params(f, nothing), nothing)
+# it by the derivative table's `index` rule, which needs no scope.)
+_no_defmode(f) = _with_index_params(f, nothing)
 
 # The value parameters of the scalar definition whose site bands are being
 # read (§3.6), which index like names there (`_one_hot`, reductions.jl);
@@ -452,10 +437,8 @@ function _dparam!(L::RefLayer, D::_DefInfo, p::String)::ASTExpr
     D.rank == 0 || throw(
         BandError("`$(D.name)` is an array definition; its derivative is a band list")
     )
-    body = _with_defmode(D.params) do
-        _with_index_params(nothing) do
-            _simp(dscalar(D.body, Site(VarExpr(p))))
-        end
+    body = _with_index_params(nothing) do
+        _simp(dscalar(D.body, Site(VarExpr(p))))
     end
     T = if _leafy(body)
         body
@@ -712,10 +695,8 @@ function _def_bands!(L::RefLayer, D::_DefInfo, sk, p::String, co::Bool)::Vector{
     # a scalar body's sites: its value parameters index like names; an array
     # body's (or one reached from another definition's sites) reads none
     ip = D.rank == 0 ? Set{String}(D.value) : nothing
-    raw = _with_defmode(D.params) do
-        _with_index_params(ip) do
-            _ref_bands(body, p, ctx, ext, co)
-        end
+    raw = _with_index_params(ip) do
+        _ref_bands(body, p, ctx, ext, co)
     end
     bs = Band[normalize_band(b) for b in merge_bands(raw)]
     out = Band[]
