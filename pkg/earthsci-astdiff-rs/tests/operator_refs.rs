@@ -203,3 +203,47 @@ fn second_order_through_a_reference_over_row_names() {
         golden(&format!("{name}.states-states.bands.json"))
     );
 }
+
+/// An array observed defined directly by a reference to an alias definition
+/// whose body is itself a reference (`column_cell_center(ze) =
+/// nonuniform_cell_center(xe = ze)`): the alias's extents and bands are the
+/// referenced definition's at its bindings, so the row reading it has the
+/// structure of the row reading the direct reference, in both modes, and
+/// the bands and structure match the reference's goldens byte for byte.
+#[test]
+fn array_observed_through_an_alias_definition() {
+    let name = "ref_alias_array";
+    let flat = earthsci_ast::flatten(&load(name)).unwrap();
+    let sv = sysview_flat(&flat).unwrap();
+    let so = jacobian_structure_view(&sv, Wrt::States, None).unwrap();
+    // a row's entries with its own name and its own column written `self`
+    let row = |u: &str| -> Vec<String> {
+        so.iter()
+            .filter(|e| e.u == u)
+            .map(|e| {
+                let mut x = serialize_structure_band(e);
+                let m = x.as_object_mut().unwrap();
+                m.remove("row");
+                let col = m.remove("col").unwrap();
+                let col = if col.as_str() == Some(u) {
+                    "self".into()
+                } else {
+                    col
+                };
+                format!("{col} {}", stable_json(&x))
+            })
+            .collect()
+    };
+    assert_eq!(row("M.u"), row("M.v"));
+    assert!(so.iter().any(|e| e.u == "M.u" && e.v == "M.w"));
+    let text = stable_json(&Value::Array(
+        so.iter().map(serialize_structure_band).collect(),
+    ));
+    assert_eq!(text, golden(&format!("{name}.structure.bands.json")));
+    let entries = jacobian_bands_view(&sv, Wrt::States, None).unwrap();
+    let ser: Vec<Value> = entries.iter().map(serialize_band).collect();
+    assert_eq!(
+        stable_json(&Value::Array(ser)),
+        golden(&format!("{name}.bands.json"))
+    );
+}
