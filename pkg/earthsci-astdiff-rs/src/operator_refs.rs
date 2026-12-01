@@ -114,11 +114,10 @@ impl RefLayer {
     }
 }
 
-// ── the current layer and the definition mode ───────────────────────────────
+// ── the current layer ───────────────────────────────────────────────────────
 
 thread_local! {
     static LAYER: RefCell<Vec<Rc<RefLayer>>> = const { RefCell::new(Vec::new()) };
-    static DEFPARAMS: RefCell<Vec<Option<HashSet<String>>>> = const { RefCell::new(Vec::new()) };
 }
 
 pub(crate) fn with_layer<T>(l: &Option<Rc<RefLayer>>, f: impl FnOnce() -> T) -> T {
@@ -141,32 +140,6 @@ fn layer() -> Result<Rc<RefLayer>, DerivativeRuleError> {
                 .into(),
         )
     })
-}
-
-fn with_defparams<T>(ps: Option<HashSet<String>>, f: impl FnOnce() -> T) -> T {
-    DEFPARAMS.with(|s| s.borrow_mut().push(ps));
-    let out = f();
-    DEFPARAMS.with(|s| s.borrow_mut().pop());
-    out
-}
-
-/// Inside a definition's body two parameters are independent inputs: an
-/// array parameter read at a subscript that depends on another is
-/// piecewise constant in it (the derivative table's `index` rule).
-pub(crate) fn index_is_independent_param(n: &ExpressionNode, s: &Site) -> bool {
-    let site_var = match &s.expr {
-        Expr::Variable(v) => v.clone(),
-        Expr::Operator(sn) => match sn.args.first() {
-            Some(Expr::Variable(v)) => v.clone(),
-            _ => return false,
-        },
-        _ => return false,
-    };
-    let Some(Expr::Variable(a)) = n.args.first() else {
-        return false;
-    };
-    DEFPARAMS
-        .with(|st| matches!(st.borrow().last(), Some(Some(ps)) if ps.contains(a) && *a != site_var))
 }
 
 // ── definitions ─────────────────────────────────────────────────────────────
@@ -552,10 +525,8 @@ impl RefLayer {
             )));
         }
         let site = Site::of(&Expr::Variable(p.to_string()));
-        let body = with_defparams(Some(ps), || {
-            crate::reductions::with_index_params(None, || {
-                dscalar_in(&d.body, &site, &SiteScan::plain())
-            })
+        let body = crate::reductions::with_index_params(None, || {
+            dscalar_in(&d.body, &site, &SiteScan::plain())
         })?;
         let body = simp(&body);
         let t = if leafy(&body) {
@@ -868,15 +839,12 @@ impl RefLayer {
         } else {
             body_extents(n, &ctx)?.0
         };
-        let ps: HashSet<String> = d.params.iter().cloned().collect();
         // a scalar body's sites: its value parameters index like names; an
         // array body's (or one reached from another definition's sites)
         // reads none, so what is memoized never depends on where it was
         // reached from (operator_refs.jl `_with_index_params`)
         let ip = (d.rank == 0).then(|| d.value.clone());
-        let raw = with_defparams(Some(ps), || {
-            crate::reductions::with_index_params(ip, || ref_bands(&body, p, &ctx, &ext, co))
-        })?;
+        let raw = crate::reductions::with_index_params(ip, || ref_bands(&body, p, &ctx, &ext, co))?;
         let bs: Vec<Band> = merge_bands(raw).iter().map(normalize_band).collect();
         let mut out = Vec::new();
         for (k, mut b) in bs.into_iter().enumerate() {
@@ -1444,11 +1412,10 @@ pub(crate) fn ref_value_bands(
         } else {
             vec![]
         };
-        // outside the body neither D's parameters nor its value parameters
-        // are in scope (operator_refs.jl `_no_defmode`)
-        let inner = with_defparams(None, || {
-            crate::reductions::with_index_params(None, || ref_bands(arg, v, ctx, &shape_p, co))
-        })?;
+        // outside the body D's value parameters are not in scope
+        // (operator_refs.jl `_no_defmode`)
+        let inner =
+            crate::reductions::with_index_params(None, || ref_bands(arg, v, ctx, &shape_p, co))?;
         if inner.is_empty() {
             continue;
         }
