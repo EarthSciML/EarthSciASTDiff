@@ -12,7 +12,8 @@ use crate::clip::RIdx;
 use crate::hashcons::Interner;
 use crate::inline::inline_observed_aligned;
 use crate::recurrence::{
-    active, lag, materialize, materialize_eq, recurrences, transfer_names, ExtendedBands,
+    active, check_uncoupled, lag, materialize, materialize_eq, recurrences, transfer_names,
+    ExtendedBands,
 };
 use crate::system::{
     ctx_of, data_rules, inlinable_observed, is_derivative, lhs_state, observed_defs, sysview,
@@ -506,15 +507,18 @@ pub(crate) fn extended_pass_in(
         s.extend(seed.iter().cloned());
         active(&recs, obs, &s)
     };
-    // Structure-only (spec §2.1) through an active recurrence composes its
-    // bands through the observed graph like any structure-only pass (named
-    // steps, below), each active recurrence a column, and the transfer
-    // composition (§4.5, `materialize`) reads only their structure. Only a
-    // pass that must inline (a pair's first pass, or without named steps)
-    // runs in full there, and the caller drops the coefficients: inlining
-    // unfolds every shared observed into every row that reads it, which on a
-    // deep observed graph grows exponentially.
-    let rec_steps = !co && !act.is_empty() && companions && seed.is_empty() && wrt != Wrt::Time;
+    // Through an active recurrence a single axis composes its bands through
+    // the observed graph like any other pass (named steps, below), each
+    // active recurrence a column and a row of its own (`rec_rows`); the
+    // transfer composition (§4.5, `materialize`) and the sweeps (§9.7) read
+    // those rows, their coefficients reading the named intermediates.
+    // Inlining instead would unfold every shared observed into every row that
+    // reads it, which on a deep observed graph grows exponentially. A pair's
+    // first pass (`seed`, or without `companions`) still inlines: its
+    // coefficients are differentiated again. Structure-only (spec §2.1) runs
+    // without coefficients except on that inlining path, where the caller
+    // drops them.
+    let rec_steps = !act.is_empty() && companions && seed.is_empty() && wrt != Wrt::Time;
     let co = co || (!act.is_empty() && !rec_steps);
     // A single time axis keeps the chain through the observed that move with
     // `t` as named steps (spec §4.2, companions.rs): each is a column of the
@@ -620,8 +624,14 @@ pub(crate) fn extended_pass_in(
                 }
             }
         }
+        check_uncoupled(&act, &rec_rows)?;
         if co {
-            intern_entries(entries.iter_mut().map(|en| &mut en.band));
+            intern_entries(
+                entries
+                    .iter_mut()
+                    .chain(rec_rows.iter_mut())
+                    .map(|en| &mut en.band),
+            );
         }
         let transfer = if act.is_empty() {
             HashMap::new()
@@ -706,6 +716,7 @@ pub(crate) fn extended_pass_in(
             lag(r, &en.band)?;
         }
     }
+    check_uncoupled(&act, &rec_rows)?;
     if wrt.has_columns() {
         for en in entries.iter().chain(&rec_rows) {
             if tset.contains(&en.v) {

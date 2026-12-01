@@ -280,7 +280,14 @@ def _extended_pass(
     # `seed` (a pair's second axis); recurrences are never inlined (no
     # fixpoint exists), so an inactive one stays an opaque read, constant
     # with respect to every target.
-    from .recurrence import ExtendedBands, _lag, active, recurrences, transfer_names
+    from .recurrence import (
+        ExtendedBands,
+        _check_uncoupled,
+        _lag,
+        active,
+        recurrences,
+        transfer_names,
+    )
 
     src_obs = obs
     # declared scalars that are not observed: an elementwise observed read at
@@ -290,11 +297,18 @@ def _extended_pass(
     tset = set(targets)
     recs = recurrences(sv, obs, ctx)
     act = active(recs, obs, tset | set(seed)) if recs else []
-    # Structure-only (`co` false, spec §2.1) runs on a placeholder
-    # coefficient, except through an active recurrence: its composition
-    # through the transfer (§4.5) reads the coefficients, so that pass runs
-    # in full and only the caller drops them.
-    co = co or bool(act)
+    # Through an active recurrence a single axis composes its bands through
+    # the observed graph like any other pass (named steps, below), each active
+    # recurrence a column and a row of its own (`rec_rows`); the transfer
+    # composition (§4.5, `materialize`) and the sweeps (§9.7) read those rows,
+    # their coefficients reading the named intermediates. Inlining instead
+    # would unfold every shared observed into every row that reads it, which
+    # on a deep observed graph grows exponentially. A pair's first pass
+    # (`seed`, or without `companions`) still inlines: its coefficients are
+    # differentiated again. Structure-only (spec §2.1) runs without
+    # coefficients except on that inlining path, where the caller drops them.
+    rec_steps = bool(act) and companions and not seed and wrt != "time"
+    co = co or (bool(act) and not rec_steps)
     # A single time axis keeps the chain through the observed that move with
     # `t` as named steps (spec §4.2, companions.py): each is a column of the
     # pass, composed with its companion `_dt_<o>`, rather than inlined into
@@ -337,16 +351,18 @@ def _extended_pass(
     # column, its bands composed once, and (full mode) each of its bands'
     # coefficients a named intermediate. A pair's first pass (`seed`) and a
     # pass through an active recurrence inline, as below.
-    if companions and not seed and not act and wrt != "time":
+    if companions and not seed and (not act or rec_steps) and wrt != "time":
         from .steps import steps_row, steps_setup
 
         names = {r.name for r in recs}
         letter = {"states": "u", "parameters": "p", "forcing": "f"}[wrt]
+        # each active recurrence is a column of the pass like a target (its
+        # readers' bands end on it), and a row of its own (`rec_rows`)
         st = steps_setup(
             sv,
             ctx,
             {k: v for k, v in src_obs.items() if k not in names},
-            targets,
+            list(targets) + [r.name for r in act],
             scalars,
             co,
             letter,
@@ -365,10 +381,23 @@ def _extended_pass(
             es = steps_row(st, u, eq.rhs, st.inline, ctx.shapes.get(u, []))
             entries.extend(es)
             row_eq.extend([q] * len(es))
+        rec_rows: list[JacEntry] = []
+        for r in act:
+            rec_rows.extend(
+                steps_row(st, r.name, src_obs[r.name], st.inline, ctx.shapes.get(r.name, []))
+            )
+        for en in rec_rows:
+            if en.u == en.v:
+                # every self band is a lag back along the axis, or refused
+                _lag(next(r for r in act if r.name == en.u), en.band)
+        _check_uncoupled(act, rec_rows)
         if wrt in ("parameters", "forcing"):
-            for en in entries:
-                _check_closed_columns(en)
-        return ExtendedBands([], entries, [], row_eq)
+            for en in entries + rec_rows:
+                if en.v in tset:
+                    _check_closed_columns(en)
+        if not act:
+            return ExtendedBands([], entries, [], row_eq)
+        return ExtendedBands(act, entries, rec_rows, row_eq, transfer_names(sv, recs))
     obs = inlinable_observed(obs, sv.equations, tset | set(seed))
     if recs:
         names = {r.name for r in recs}
@@ -408,6 +437,7 @@ def _extended_pass(
         if en.u == en.v:
             # every self band is a lag back along the axis, or refused
             _lag(next(r for r in act if r.name == en.u), en.band)
+    _check_uncoupled(act, rec_rows)
     if wrt in ("parameters", "forcing"):
         for en in entries + rec_rows:
             if en.v in tset:

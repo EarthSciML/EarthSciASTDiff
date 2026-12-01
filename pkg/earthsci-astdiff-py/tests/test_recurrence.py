@@ -446,3 +446,115 @@ def test_structure_only_keeps_each_equation_of_a_state_apart():
     xy = [en.band.rows[0] for en in so if (en.u, en.v) == ("x", "y")]
     assert (1, 2) in xy
     assert all(hi <= 2 or lo >= 3 for lo, hi in xy), xy
+
+
+def _deep_chain(depth):
+    # a recurrence V sweeping the last of a chain of observed, each reading
+    # the one before it twice (o1 = x² + y, o_{n+1} = o_n·o_n + o_n):
+    # unfolded into a row, the chain is 2^depth leaves
+    lev = {"type": "unknown", "shape": ["lev"], "default": 0.5}
+    obs = {"type": "unknown", "shape": ["lev"]}
+
+    def faqk(body, idx="k"):
+        return {
+            "op": "faq",
+            "args": [],
+            "output_idx": [idx],
+            "ranges": {idx: {"from": "lev"}},
+            "expr": body,
+        }
+
+    variables = {"x": lev, "y": lev, "V": obs, "o1": obs}
+    eqs = [{"lhs": "o1", "rhs": faqk(_o("+", _o("^", _ix("x", "k"), 2), _ix("y", "k")))}]
+    for n in range(1, depth):
+        o = f"o{n}"
+        variables[f"o{n + 1}"] = obs
+        eqs.append(
+            {
+                "lhs": f"o{n + 1}",
+                "rhs": faqk(_o("+", _o("*", _ix(o, "k"), _ix(o, "k")), _ix(o, "k"))),
+            }
+        )
+    eqs.append(_sweep("V", f"o{depth}", 0.5))
+    eqs.append(
+        {
+            "lhs": {"op": "D", "args": ["x"], "wrt": "t"},
+            "rhs": faqk(_o("-", _ix("V", "i")), "i"),
+        }
+    )
+    eqs.append(
+        {
+            "lhs": {"op": "D", "args": ["y"], "wrt": "t"},
+            "rhs": faqk(_o("*", -0.1, _ix("y", "i")), "i"),
+        }
+    )
+    return _model(variables, eqs)
+
+
+def test_structure_through_a_recurrence_is_linear_in_the_observed_graph():
+    # structure-only (spec §2.1) through the active recurrence composes its
+    # bands through the observed graph (named steps, §4.6) with V a column,
+    # so the pass stays linear in the chain's length; the full mode inlines
+    # and runs on the shallow chain only (the Julia reference's
+    # recurrence_test.jl, the Rust binding's tests/recurrence.rs)
+    shallow = sysview(ea.load_document(_deep_chain(3)))
+    so = jacobian_bands(shallow, coefficients=False)
+    assert all(en.band.coef is None for en in so)
+    assert _points(so) == _points(jacobian_bands(shallow))
+    deep = sysview(ea.load_document(_deep_chain(40)))
+    assert _points(jacobian_bands(deep, coefficients=False)) == _points(so)
+
+
+def _deep_chain_c(depth):
+    # the chain above with o_{n+1} = cos(o_n)·o_n, so its values and
+    # derivatives stay of order one
+    doc = _deep_chain(depth)
+    for eq in doc["models"]["R"]["equations"][1:depth]:
+        o = eq["rhs"]["expr"]["args"][1]
+        eq["rhs"]["expr"] = _o("*", _o("cos", o), o)
+    return doc
+
+
+@pytest.mark.parametrize("depth", [3, 30])
+def test_full_mode_through_a_recurrence_is_linear_in_the_observed_graph(depth):
+    # in full mode too the bands through the active recurrence are composed
+    # through the observed graph, each coefficient reading the named
+    # intermediates (§4.6), and the recurrence rows composed through the
+    # transfer (§4.5) and the sweeps (§9.7): the materialized Jacobian and the
+    # tangent sweeps match central differences of the source, which
+    # EarthSciAST evaluates, 30 observed deep (2^30 leaves unfolded); the
+    # adjoint sweeps match the tangent ones
+    doc = _deep_chain_c(depth)
+    file = ea.load_document(doc)
+    sv = sysview(file)
+    cells = state_cells(sv)
+    u = {c: 0.3 + 0.1 * n for n, c in enumerate(cells, start=1)}
+    sweep = doc_jacobian(file, states=u, params={}, t=0.0).J
+    ctx = ctx_of(sv)
+    entries = jacobian_bands(sv)
+    edoc, names = _evaluation_document(sv, entries)
+    out = _Doc(edoc, "JacobianEval", cells).call(u, {}, 0.0, {})
+    mat: dict = {}
+    for en, nm in zip(entries, names, strict=True):
+        shape = ctx.shapes.get(en.v) or []
+        for cell, cc, _, cidx in foreach_point(en.band):
+            if any(not (1 <= c <= n) for c, n in zip(cidx, shape, strict=False)):
+                continue
+            key = (_cellname(en.u, cell), _cellname(en.v, cidx))
+            mat[key] = mat.get(key, 0.0) + out(_cellname(nm, [*cell, *cc]))
+    src = _Doc(json.loads(json.dumps(doc)), "R", cells)
+    h = 1e-6
+    for col in cells:
+        up = src.call({**u, col: u[col] + h}, {}, 0.0, {})
+        dn = src.call({**u, col: u[col] - h}, {}, 0.0, {})
+        for row in cells:
+            fd = (up(row) - dn(row)) / (2 * h)
+            assert sweep.get((row, col), 0.0) == pytest.approx(fd, rel=1e-7, abs=1e-7), (row, col)
+            assert mat.get((row, col), 0.0) == pytest.approx(
+                sweep.get((row, col), 0.0), rel=1e-12, abs=1e-14
+            )
+    lam = {r: math.sin(0.7 * n + 0.3) for n, r in enumerate(cells)}
+    vjp = doc_vjp(file, lam, states=u, params={}, t=0.0)
+    for c in cells:
+        want = sum(lam[r] * sweep.get((r, c), 0.0) for r in cells)
+        assert vjp[c] == pytest.approx(want, rel=1e-12, abs=1e-14), c

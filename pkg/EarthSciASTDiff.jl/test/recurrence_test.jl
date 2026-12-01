@@ -649,3 +649,43 @@ end
     @test _points(sod) == _points(so)
     @test t < 60
 end
+
+# The chain above with o_{n+1} = cos(o_n)·o_n, so its values and derivatives
+# stay of order one: in full mode too the bands through the active recurrence are
+# composed through the observed graph, each coefficient reading the named
+# intermediates (§4.6), the recurrence rows composed through the transfer
+# (§4.5) and the sweeps (§9.7). The materialized Jacobian (the evaluation
+# document), the tangent sweeps and the adjoint sweeps agree with AD through
+# EarthSciAST's evaluation of the source, 30 observed deep (2^30 leaves when
+# unfolded).
+function _deep_recdoc_c(depth)
+    doc = _deep_recdoc(depth)
+    for eq in doc["models"]["R"]["equations"][2:depth]
+        o = eq["rhs"]["expr"]["args"][2]
+        eq["rhs"]["expr"] = _o("*", _o("cos", o), o)
+    end
+    return doc
+end
+
+@testset "recurrences: full mode through a recurrence is linear in the observed graph" begin
+    for depth in (3, 30)
+        file = EarthSciAST.load_document(_deep_recdoc_c(depth))
+        sv = sysview(file, "R")
+        t = @elapsed es = jacobian_bands(sv)
+        @test t < 120
+        @test _points(es) == _points(jacobian_bands(sv; coefficients = false))
+        layout = _doc_source(file, nothing, NamedTuple())
+        u = [0.3 + 0.1 * k for k in eachindex(layout.u0)]
+        f!, _, p, _, _ = tw_build(file)
+        Jad = Matrix(ad_jacobian(f!, u, p, 0.0))
+        res = doc_jacobian(file; u = u)
+        @test Matrix(res.J) ≈ Jad rtol = 1.0e-10 atol = 1.0e-13
+        sweep = _sparse_dict(res)
+        mat = _materialized(file, :states, u, layout.p, 0.0)
+        @test Set(keys(sweep)) == Set(keys(mat))
+        @test all(k -> isapprox(mat[k], sweep[k]; rtol = 1.0e-12, atol = 1.0e-14), keys(sweep))
+        λ = [sin(0.7 * n + 0.3) for n in eachindex(layout.rownames)]
+        jtl, _ = doc_vjp(file, λ; u = u)
+        @test jtl ≈ Jad' * λ rtol = 1.0e-10 atol = 1.0e-13
+    end
+end

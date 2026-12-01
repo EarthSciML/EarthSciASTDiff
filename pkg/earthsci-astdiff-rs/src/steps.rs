@@ -494,9 +494,17 @@ pub(crate) fn intermediates(
                     if lv > 0 {
                         o2.extend(defs.iter().map(|(m, (_, d, _))| (m.clone(), d.clone())));
                     }
-                    let tset: HashSet<String> = crate::jacobian::targets(sv, wrt, forcing, &obs)?
-                        .into_iter()
-                        .collect();
+                    let mut tset: HashSet<String> =
+                        crate::jacobian::targets(sv, wrt, forcing, &obs)?
+                            .into_iter()
+                            .collect();
+                    // a single axis's pass has its active recurrences as
+                    // columns (jacobian.rs `extended_pass_in`): the same
+                    // pass, so the same names
+                    if lv == 0 && !recs.is_empty() {
+                        let act = crate::recurrence::active(&recs, &obs, &tset);
+                        tset.extend(act.into_iter().map(|r| r.name));
+                    }
                     let letter = match wrt {
                         Wrt::States => "u",
                         Wrt::Parameters => "p",
