@@ -272,14 +272,24 @@ function _dscalar_op(e::OpExpr, s::Site, occ::_Occ)::ASTExpr
         # array that depends on it) at a site-dependent subscript, or of an
         # array expression that reads variables, has no rule.
         _index_is_literal_read(e) && return lit(0)
+        # So is a read of a variable, or of an array expression the site does
+        # not occur in, at subscripts the site occurs in (a gather at a level
+        # found by a search over the state, `x[κ(u)]`): the read's own value
+        # is a site of its own (a variable's `index` node), a column of the
+        # pass (an observed or recurrence that moves), or constant, and the
+        # subscripts only select a cell, so the derivative through them is 0
+        # (the `floor` rule, spec §3.2). Its pattern is the one-hot union over
+        # the axis (`_one_hot`, reductions.jl).
+        (a[1] isa VarExpr || !occurs(a[1], s, occ)) && return lit(0)
         # Inside a definition's body (its derivatives, operator_refs.jl) an
         # array parameter other than the site's is an independent input:
         # read at an integer subscript, piecewise constant in the site.
         _index_is_independent_param(e, s) && return lit(0)
+        # An array expression the site occurs in: no array-level rule.
         throw(
             DerivativeRuleError(
-                "`index` of a non-variable array expression (or a site-dependent " *
-                    "index) has no scalar rule: $(skey(e))"
+                "`index` of a non-variable array expression that reads the " *
+                    "differentiation site has no scalar rule: $(skey(e))"
             )
         )
     else

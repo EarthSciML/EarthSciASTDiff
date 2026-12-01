@@ -92,18 +92,20 @@ end
     tbl = ex(Dict("op" => "const", "args" => Any[], "value" => [1.0, 3.0, 2.0]))
     fx = OpExpr("floor", ASTExpr[VarExpr("x")])
     @test EarthSciASTDiff.iszero_lit(dscalar(OpExpr("index", ASTExpr[tbl, fx]), s))
-    # ... but a site-dependent read of a variable has no rule (another
-    # variable may depend on the site: a recurrence array is never inlined),
-    # nor a read of an array expression that reads variables
-    @test_throws EarthSciASTDiff.DerivativeRuleError dscalar(
-        OpExpr("index", ASTExpr[VarExpr("q"), fx]), s
-    )
+    # ... and so is a read of a variable at a site-dependent subscript (the
+    # read's own value is its own site, or a column of the pass), the site's
+    # own array included, and of an array expression the site does not occur in
+    @test EarthSciASTDiff.iszero_lit(dscalar(OpExpr("index", ASTExpr[VarExpr("q"), fx]), s))
     ui = Site(OpExpr("index", ASTExpr[VarExpr("u"), IntExpr(1)]))
-    @test_throws EarthSciASTDiff.DerivativeRuleError dscalar(
-        OpExpr("index", ASTExpr[VarExpr("u"), OpExpr("floor", ASTExpr[ui.expr])]), ui
+    @test EarthSciASTDiff.iszero_lit(
+        dscalar(OpExpr("index", ASTExpr[VarExpr("u"), OpExpr("floor", ASTExpr[ui.expr])]), ui)
     )
+    @test EarthSciASTDiff.iszero_lit(
+        dscalar(OpExpr("index", ASTExpr[OpExpr("+", ASTExpr[tbl, VarExpr("y")]), fx]), s)
+    )
+    # a read of an array expression the site occurs in has no rule
     @test_throws EarthSciASTDiff.DerivativeRuleError dscalar(
-        OpExpr("index", ASTExpr[OpExpr("+", ASTExpr[tbl, VarExpr("y")]), fx]), s
+        OpExpr("index", ASTExpr[OpExpr("+", ASTExpr[tbl, VarExpr("x")]), IntExpr(2)]), s
     )
     # `Pre(x)` differentiates as `x` (spec §3.2): it is the identity in a
     # right-hand side, as EarthSciAST evaluates it, not a constant.

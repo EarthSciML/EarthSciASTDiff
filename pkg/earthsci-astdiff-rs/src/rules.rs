@@ -318,18 +318,25 @@ fn dscalar_op(e: &Expr, n: &ExpressionNode, s: &Site, sc: &SiteScan) -> R {
         // A site-bearing `index` that is not itself the site. Its subscripts
         // are integer-valued, so a read of a literal array (an expanded
         // template's `const` table or axis) is piecewise-constant in them: 0.
-        // A read of a variable (which may be the site's own, or a recurrence
-        // array that depends on it) at a site-dependent subscript, or of an
-        // array expression that reads variables, has no rule.
         "index" if index_is_literal_read(n) => Ok(lit(0)),
+        // So is a read of a variable, or of an array expression the site does
+        // not occur in, at subscripts the site occurs in (a gather at a
+        // level found by a search over the state, `x[κ(u)]`): the read's own
+        // value is a site of its own (a variable's `index` node), a column of
+        // the pass (an observed or recurrence that moves), or constant, and
+        // the subscripts only select a cell, so the derivative through them
+        // is 0 (the `floor` rule, spec §3.2). Its pattern is the one-hot
+        // union over the axis (`reductions::one_hot`).
+        "index" if index_site_in_subscripts_only(n, s, sc) => Ok(lit(0)),
         // Inside a definition's body an array parameter other than the
         // site's is an independent input (operator_refs.rs).
         "index" if crate::operator_refs::index_is_independent_param(n, s) => Ok(lit(0)),
         // An operator reference: the chain rule through derived definitions.
         o if crate::operator_refs::REF_OPS.contains(&o) => crate::operator_refs::dref(n, s, sc),
+        // An array expression the site occurs in: no array-level rule.
         "index" => Err(DerivativeRuleError(
-            "`index` of a non-variable array expression (or a site-dependent \
-             index) has no scalar rule"
+            "`index` of a non-variable array expression that reads the \
+             differentiation site has no scalar rule"
                 .into(),
         )),
         o => Err(DerivativeRuleError(format!(
@@ -537,6 +544,17 @@ fn dsum(n: &ExpressionNode, s: &Site, sc: &SiteScan) -> R {
 
 /// Does the `index` node `n` read a literal array (one that reads no
 /// variable)? Its derivative is then 0 (spec §3.2).
+/// Whether the site occurs in `index` node `n` only in its subscripts: its
+/// array is a variable (whose read at a cell is a site of its own, never a
+/// bare occurrence of the site) or an expression the site does not occur in.
+fn index_site_in_subscripts_only(n: &ExpressionNode, s: &Site, sc: &SiteScan) -> bool {
+    match n.args.first() {
+        Some(Expr::Variable(_)) => true,
+        Some(a) => !sc.occurs(a, s),
+        None => false,
+    }
+}
+
 fn index_is_literal_read(n: &ExpressionNode) -> bool {
     matches!(n.args.first(), Some(a @ Expr::Operator(_)) if free_vars(a).is_empty())
 }
@@ -561,17 +579,21 @@ mod tests {
         let fx = json!({"op": "floor", "args": ["x"]});
         let e = ex(json!({"op": "index", "args": [tbl, fx]}));
         assert!(is_zero(&dscalar(&e, &s).unwrap()));
-        // ... but a site-dependent read of a variable has no rule (another
-        // variable may depend on the site: a recurrence array is never
-        // inlined), nor a read of an array expression that reads variables
+        // ... and so is a read of a variable at a site-dependent subscript
+        // (the read's own value is its own site, or a column of the pass),
+        // the site's own array included, and of an array expression the site
+        // does not occur in
         let q = ex(json!({"op": "index", "args": ["q", fx]}));
-        assert!(dscalar(&q, &s).is_err());
+        assert!(is_zero(&dscalar(&q, &s).unwrap()));
         let ui = Site::of(&ex(json!({"op": "index", "args": ["u", 1]})));
         let uu = ex(json!({"op": "index", "args": ["u",
             {"op": "floor", "args": [{"op": "index", "args": ["u", 1]}]}]}));
-        assert!(dscalar(&uu, &ui).is_err());
-        let ay = ex(json!({"op": "index", "args": [{"op": "+", "args": [tbl, "y"]}, fx]}));
-        assert!(dscalar(&ay, &s).is_err());
+        assert!(is_zero(&dscalar(&uu, &ui).unwrap()));
+        let ay = ex(json!({"op": "index", "args": [{"op": "+", "args": [tbl.clone(), "y"]}, fx]}));
+        assert!(is_zero(&dscalar(&ay, &s).unwrap()));
+        // a read of an array expression the site occurs in has no rule
+        let ax = ex(json!({"op": "index", "args": [{"op": "+", "args": [tbl, "x"]}, 2]}));
+        assert!(dscalar(&ax, &s).is_err());
     }
 
     #[test]
