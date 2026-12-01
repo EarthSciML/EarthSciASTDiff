@@ -123,7 +123,8 @@ def fold_entries(es: list, co: bool, shapes=None) -> list:
     """The entries with each band's unread contracted indices summed into its
     coefficient; the list as it was when no band has one. Structure-only
     (``co`` false), a band that folding made equal to an earlier one of the
-    same run of row and column is dropped: it has no point of its own."""
+    same run of row and column is dropped: it has no point of its own. Each
+    band is folded once."""
     from .emit import serialize_band
     from .jacobian import JacEntry
 
@@ -132,13 +133,13 @@ def fold_entries(es: list, co: bool, shapes=None) -> list:
     def sh(v):
         return list(shapes.get(v) or [])
 
-    if not any(_fold_band(en.band, co, sh(en.v)) is not None for en in es):
+    fs = [_fold_band(en.band, co, sh(en.v)) for en in es]
+    if all(b is None for b in fs):
         return es
     out: list = []
     seen: set = set()
     run = None
-    for en in es:
-        b = _fold_band(en.band, co, sh(en.v))
+    for en, b in zip(es, fs, strict=True):
         e2 = JacEntry(en.u, en.v, en.band if b is None else b)
         if not co:
             key = (en.u, en.v)

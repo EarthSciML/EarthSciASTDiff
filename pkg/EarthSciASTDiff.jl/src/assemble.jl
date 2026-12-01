@@ -25,31 +25,149 @@ _eval_cidx(c::ASTExpr, bind::Dict{String, Float64})::Int =
 _eval_guard(g::ASTExpr, bind::Dict{String, Float64})::Bool =
     evaluate_expr(_fold_const_gathers(_fold_index_sums(g, bind), bind), bind) != 0
 
-# A scalar `reduce: "+"` faq node over literal index ranges in a `where`
-# guard (the count of a folded contraction's tuples, esm-jacobian-spec.md §4
-# `contracted`) folded to its value at the point: its index tuples
-# enumerated, its `filter` decided at each, its body summed. Index
-# arithmetic, like the rest of the walk.
+# A scalar `reduce: "+"` faq node over literal index ranges (the count of a
+# folded contraction's tuples in a `where` guard, esm-jacobian-spec.md §4
+# `contracted`): one `_fold_index_sums` folds to its value at a point.
+_is_index_sum(e) =
+    e isa OpExpr && e.op == "faq" && isempty(something(e.output_idx, Any[])) &&
+    e.ranges !== nothing && !isempty(e.ranges) && something(e.reduce, "+") == "+" &&
+    all(r -> r isa AbstractVector && length(r) == 2 && all(x -> x isa Integer, r), values(e.ranges))
+
+# One index-sum's body at the binding `b2`.
+_index_sum_body(body, b2) = body isa IntExpr ? Float64(body.value) :
+    evaluate_expr(_fold_const_gathers(_fold_index_sums(body, b2), b2), b2)
+
+# Every scalar index sum (`_is_index_sum`) in `e` folded to its value at the
+# point: its index tuples enumerated, its `filter` decided at each, its body
+# summed. Index arithmetic, like the rest of the walk.
 function _fold_index_sums(e::ASTExpr, bind::Dict{String, Float64})::ASTExpr
     e isa OpExpr || return e
-    if e.op == "faq" && isempty(something(e.output_idx, Any[])) && e.ranges !== nothing &&
-            something(e.reduce, "+") == "+" &&
-            all(r -> r isa AbstractVector && length(r) == 2 && all(x -> x isa Integer, r), values(e.ranges))
+    if _is_index_sum(e)
         names = sort!(collect(keys(e.ranges)))
         b2 = copy(bind)
         total = 0.0
-        body = e.expr_body
         for tup in Iterators.product((Int(e.ranges[n][1]):Int(e.ranges[n][2]) for n in names)...)
             for (n, v) in zip(names, tup)
                 b2[n] = v
             end
             e.filter === nothing || _eval_guard(e.filter, b2) || continue
-            total += body isa IntExpr ? Float64(body.value) :
-                evaluate_expr(_fold_const_gathers(_fold_index_sums(body, b2), b2), b2)
+            total += _index_sum_body(e.expr_body, b2)
         end
         return NumExpr(total)
     end
     return map_children(x -> _fold_index_sums(x, bind), e)
+end
+
+# One index sum of a band guard, evaluated across a point walk. Its value
+# depends on the point only through `keys` (every name it reads but binds),
+# so it is enumerated once per distinct binding of those, not once per point.
+# When its `filter` has a conjunct `lhs == c` with `c` a name nothing else in
+# the sum reads (a folded column dimension's `cidx == _c`), `c` leaves the key:
+# one enumeration buckets the tuples by `lhs`'s value, and each `c` reads its
+# bucket. A remapped band's walk then costs what the unfolded band's did.
+struct _IndexSum
+    slot::String
+    node::OpExpr
+    names::Vector{String}
+    keys::Vector{String}
+    c::Union{Nothing, String}
+    lhs::Union{Nothing, ASTExpr}
+    rest::Union{Nothing, ASTExpr}
+    memo::Dict{Vector{Float64}, Any}
+end
+
+function _IndexSum(slot::String, e::OpExpr)
+    names = sort!(collect(keys(e.ranges)))
+    bound = Set{String}(names)
+    reads = Set{String}()
+    _all_names!(reads, e.expr_body)
+    e.filter === nothing || _all_names!(reads, e.filter)
+    ks = sort!([n for n in reads if !(n in bound)])
+    cs = e.filter === nothing ? ASTExpr[] : _conjuncts(e.filter)
+    for (k, cj) in enumerate(cs)
+        (cj isa OpExpr && cj.op == "==" && length(cj.args) == 2) || continue
+        for (a, l) in ((cj.args[2], cj.args[1]), (cj.args[1], cj.args[2]))
+            (a isa VarExpr && !(a.name in bound)) || continue
+            others = Set{String}()
+            _all_names!(others, e.expr_body)
+            _all_names!(others, l)
+            foreach(j -> j == k || _all_names!(others, cs[j]), eachindex(cs))
+            a.name in others && continue
+            rest = _conj(ASTExpr[cs[j] for j in eachindex(cs) if j != k])
+            return _IndexSum(
+                slot, e, names, filter(!=(a.name), ks), a.name, l, rest,
+                Dict{Vector{Float64}, Any}()
+            )
+        end
+    end
+    return _IndexSum(slot, e, names, ks, nothing, nothing, nothing, Dict{Vector{Float64}, Any}())
+end
+
+function _index_sum_value(s::_IndexSum, bind::Dict{String, Float64})::Float64
+    s.c === nothing || haskey(bind, s.c) ||
+        return (_fold_index_sums(s.node, bind)::NumExpr).value
+    key = Float64[get(bind, n, NaN) for n in s.keys]
+    tab = get!(s.memo, key) do
+        b2 = copy(bind)
+        e = s.node
+        total = 0.0
+        buckets = Dict{Float64, Float64}()
+        for tup in Iterators.product((Int(e.ranges[n][1]):Int(e.ranges[n][2]) for n in s.names)...)
+            for (n, v) in zip(s.names, tup)
+                b2[n] = v
+            end
+            f = s.c === nothing ? e.filter : s.rest
+            f === nothing || _eval_guard(f, b2) || continue
+            if s.c === nothing
+                total += _index_sum_body(e.expr_body, b2)
+            else
+                # `lhs == c` holds exactly where `c` is `lhs`'s value
+                v = evaluate_expr(_fold_const_gathers(_fold_index_sums(s.lhs, b2), b2), b2)
+                isnan(v) && continue
+                v += 0.0
+                buckets[v] = get(buckets, v, 0.0) + _index_sum_body(e.expr_body, b2)
+            end
+        end
+        s.c === nothing ? total : buckets
+    end
+    s.c === nothing && return tab::Float64
+    return get(tab::Dict{Float64, Float64}, bind[s.c] + 0.0, 0.0)
+end
+
+# A band guard prepared for a point walk: each index sum replaced by a fresh
+# slot name, bound at each point to the sum's memoized value.
+struct _GuardPlan
+    guard::ASTExpr
+    sums::Vector{_IndexSum}
+end
+
+function _guard_plan(b::Band)::_GuardPlan
+    taken = Set{String}(r for r in b.ridx if r isa String)
+    union!(taken, first.(b.contracted))
+    _all_names!(taken, b.guard)
+    sums = _IndexSum[]
+    function rw(e)
+        e isa OpExpr || return e
+        if _is_index_sum(e)
+            s = _IndexSum(_fresh!(taken, "_sum$(length(sums) + 1)", "_"), e)
+            push!(sums, s)
+            return VarExpr(s.slot)
+        end
+        # an index sum inside another faq reads that faq's indices: left to
+        # `_fold_index_sums`, as the faq around it is
+        e.op == "faq" && return e
+        return map_children(rw, e)
+    end
+    return _GuardPlan(rw(b.guard), sums)
+end
+
+function _eval_guard(p::_GuardPlan, bind::Dict{String, Float64})::Bool
+    isempty(p.sums) && return _eval_guard(p.guard, bind)
+    b2 = copy(bind)
+    for s in p.sums
+        b2[s.slot] = _index_sum_value(s, bind)
+    end
+    return _eval_guard(p.guard, b2)
 end
 
 # Every point of one band: `f(cell, cc, cidx)` per (row cell, contracted cell),
@@ -68,6 +186,7 @@ function _all_points(f, b::Band)::Bool
             collect(c) for c in
             Iterators.product(((lo:hi) for (_, lo, hi) in b.contracted)...)
         ]
+    plan = b.guard === nothing ? nothing : _guard_plan(b)
     for cell in rowcells, cc in ccells
         bind = Dict{String, Float64}(
             r => Float64(cell[k2]) for (k2, r) in enumerate(b.ridx) if r isa String
@@ -75,7 +194,7 @@ function _all_points(f, b::Band)::Bool
         for (k2, (n, _, _)) in enumerate(b.contracted)
             bind[n] = Float64(cc[k2])
         end
-        b.guard === nothing || _eval_guard(b.guard, bind) || continue
+        plan === nothing || _eval_guard(plan, bind) || continue
         f(cell, cc, [_eval_cidx(c, bind) for c in b.cidx]) || return false
     end
     return true

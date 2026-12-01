@@ -185,24 +185,27 @@ fn fold_band(b: &Band, co: bool, shape_v: &[i64]) -> Option<Band> {
 /// coefficient ([`fold_band`]); the list as it was when no band has one.
 /// Structure-only (`co` false), a band that folding made equal to an
 /// earlier one of the same run of row and column is dropped: it has no
-/// point of its own.
+/// point of its own. Each band is folded once, and a folded list is
+/// interned again (`intern_entries`), since folding builds its faq nodes
+/// afresh.
 pub(crate) fn fold_entries(
     es: Vec<JacEntry>,
     co: bool,
     shapes: &HashMap<String, Vec<i64>>,
 ) -> Vec<JacEntry> {
     let sh = |v: &str| shapes.get(v).cloned().unwrap_or_default();
-    if !es
+    let fs: Vec<Option<Band>> = es
         .iter()
-        .any(|en| fold_band(&en.band, co, &sh(&en.v)).is_some())
-    {
+        .map(|en| fold_band(&en.band, co, &sh(&en.v)))
+        .collect();
+    if fs.iter().all(Option::is_none) {
         return es;
     }
     let mut out: Vec<JacEntry> = Vec::with_capacity(es.len());
     let mut seen: HashSet<String> = HashSet::new();
     let mut run: Option<(String, String)> = None;
-    for en in es {
-        let band = fold_band(&en.band, co, &sh(&en.v)).unwrap_or(en.band);
+    for (en, f) in es.into_iter().zip(fs) {
+        let band = f.unwrap_or(en.band);
         let en = JacEntry {
             u: en.u,
             v: en.v,
@@ -220,5 +223,6 @@ pub(crate) fn fold_entries(
         }
         out.push(en);
     }
+    crate::jacobian::intern_entries(out.iter_mut().map(|en| &mut en.band));
     out
 }

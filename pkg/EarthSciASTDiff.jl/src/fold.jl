@@ -96,16 +96,16 @@ end
 # coefficient (`_fold_band`); the list as it was when no band has one.
 # Structure-only (`co` false), a band that folding made equal to an earlier
 # one of the same run of row and column is dropped: it has no point of its
-# own.
+# own. Each band is folded once, and a folded list is interned again
+# (`_intern_entries`), since folding builds its faq nodes afresh.
 function _fold_entries(es::Vector{JacEntry}, co::Bool, shapes = Dict{String, Vector{Int}}())
-    sh(en) = get(shapes, en.v, Int[])
-    any(en -> _fold_band(en.band, co, sh(en)) !== nothing, es) || return es
+    fs = [_fold_band(en.band, co, get(shapes, en.v, Int[])) for en in es]
+    all(isnothing, fs) && return es
     out = JacEntry[]
     seen = Set{String}()
     run = nothing
-    for en in es
-        b = something(_fold_band(en.band, co, sh(en)), en.band)
-        e2 = JacEntry(en.u, en.v, b)
+    for (en, f) in zip(es, fs)
+        e2 = JacEntry(en.u, en.v, something(f, en.band))
         if !co
             key = (en.u, en.v)
             if run != key
@@ -118,5 +118,5 @@ function _fold_entries(es::Vector{JacEntry}, co::Bool, shapes = Dict{String, Vec
         end
         push!(out, e2)
     end
-    return out
+    return _intern_entries(out)
 end

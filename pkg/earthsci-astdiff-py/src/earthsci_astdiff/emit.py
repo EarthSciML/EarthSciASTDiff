@@ -8,14 +8,20 @@ byte-identical to the Julia reference's goldens."""
 from __future__ import annotations
 
 import functools
+import itertools
+import math
 
+from earthsci_ast.esm_types import ExprNode
+from earthsci_ast.expr_walk import map_children
 from earthsci_ast.numpy_interpreter import evaluate
 from earthsci_ast.parse import _parse_expression as parse_expression
 from earthsci_ast.serialize import _serialize_domain
 
 from .bands import Band, BandError, join_ranges_into
 from .expr_helpers import ser_expr
+from .inline import all_names
 from .jacobian import JacEntry, _data_rules, _rule_reads, jacobian_bands, jacobian_columns
+from .reductions import conj_list, conjuncts, fresh
 from .second_order import JacEntry2, axis_pair, jacobian_block2, parse_band2, serialize_band2
 from .structure import cell_axes_list, cell_blocks, column_lines
 from .system import sysview
@@ -66,9 +72,6 @@ def _cellname(v: str, cell) -> str:
 
 
 def _fold_const_gathers(e, bind: dict[str, float]):
-    from earthsci_ast.esm_types import ExprNode
-    from earthsci_ast.expr_walk import map_children
-
     if not isinstance(e, ExprNode):
         return e
     if e.op == "index" and isinstance(e.args[0], ExprNode) and e.args[0].op == "const":
@@ -90,21 +93,15 @@ def _eval_guard(g, bind: dict[str, float]) -> bool:
     return float(evaluate(_fold_const_gathers(_fold_index_sums(g, bind), bind), bind)) != 0
 
 
-def _fold_index_sums(e, bind: dict[str, float]):
-    """A scalar ``reduce: "+"`` faq node over literal index ranges in a
-    ``where`` guard (the count of a folded contraction's tuples, spec §4
-    ``contracted``) folded to its value at the point (assemble.jl
-    ``_fold_index_sums``)."""
-    import itertools
-
-    from earthsci_ast.esm_types import ExprNode
-    from earthsci_ast.expr_walk import map_children
-
-    if not isinstance(e, ExprNode):
-        return e
-    rs = e.ranges or {}
-    if (
-        e.op == "faq"
+def _is_index_sum(e) -> bool:
+    """A scalar ``reduce: "+"`` faq node over literal index ranges (the count
+    of a folded contraction's tuples in a ``where`` guard, spec §4
+    ``contracted``), which :func:`_fold_index_sums` folds to its value at a
+    point (assemble.jl ``_is_index_sum``)."""
+    rs = e.ranges if isinstance(e, ExprNode) else None
+    return bool(
+        isinstance(e, ExprNode)
+        and e.op == "faq"
         and not (e.output_idx or [])
         and rs
         and (e.reduce or "+") == "+"
@@ -112,22 +109,142 @@ def _fold_index_sums(e, bind: dict[str, float]):
             isinstance(r, list) and len(r) == 2 and all(isinstance(x, int) for x in r)
             for r in rs.values()
         )
-    ):
-        names = sorted(rs)
+    )
+
+
+def _index_sum_body(body, b2: dict[str, float]) -> float:
+    if isinstance(body, int) and not isinstance(body, bool):
+        return float(body)
+    return float(evaluate(_fold_const_gathers(_fold_index_sums(body, b2), b2), b2))
+
+
+def _index_tuples(e, names):
+    return itertools.product(*(range(e.ranges[n][0], e.ranges[n][1] + 1) for n in names))
+
+
+def _fold_index_sums(e, bind: dict[str, float]):
+    """Every scalar index sum (:func:`_is_index_sum`) in ``e`` folded to its
+    value at the point (assemble.jl ``_fold_index_sums``)."""
+    if not isinstance(e, ExprNode):
+        return e
+    if _is_index_sum(e):
+        names = sorted(e.ranges)
         b2 = dict(bind)
         total = 0.0
-        for tup in itertools.product(*(range(rs[n][0], rs[n][1] + 1) for n in names)):
+        for tup in _index_tuples(e, names):
             for n, v in zip(names, tup, strict=True):
                 b2[n] = float(v)
             if e.filter is not None and not _eval_guard(e.filter, b2):
                 continue
-            body = e.expr
-            if isinstance(body, int) and not isinstance(body, bool):
-                total += body
-            else:
-                total += float(evaluate(_fold_const_gathers(_fold_index_sums(body, b2), b2), b2))
+            total += _index_sum_body(e.expr, b2)
         return total
     return map_children(e, lambda x: _fold_index_sums(x, bind))
+
+
+class _IndexSum:
+    """One index sum of a band guard across a point walk (assemble.jl
+    ``_IndexSum``): enumerated once per distinct binding of the names it
+    reads but binds, and, through a ``lhs == c`` filter conjunct with ``c``
+    read nowhere else in it, bucketed by ``lhs``'s value so ``c`` leaves
+    that key."""
+
+    def __init__(self, slot: str, e):
+        self.slot, self.node = slot, e
+        self.names = sorted(e.ranges)
+        bound = set(self.names)
+        reads = all_names(e.expr)
+        if e.filter is not None:
+            all_names(e.filter, reads)
+        ks = sorted(n for n in reads if n not in bound)
+        self.c = self.lhs = self.rest = None
+        self.memo: dict = {}
+        cs = conjuncts(e.filter) if e.filter is not None else []
+        for k, cj in enumerate(cs):
+            if not (isinstance(cj, ExprNode) and cj.op == "==" and len(cj.args) == 2):
+                continue
+            for a, lhs in ((cj.args[1], cj.args[0]), (cj.args[0], cj.args[1])):
+                if not isinstance(a, str) or a in bound:
+                    continue
+                others = all_names(e.expr)
+                all_names(lhs, others)
+                for j, x in enumerate(cs):
+                    if j != k:
+                        all_names(x, others)
+                if a in others:
+                    continue
+                self.c, self.lhs = a, lhs
+                self.rest = conj_list([x for j, x in enumerate(cs) if j != k])
+                self.keys = [n for n in ks if n != a]
+                return
+        self.keys = ks
+
+    def value(self, bind: dict[str, float]) -> float:
+        if self.c is not None and self.c not in bind:
+            return float(_fold_index_sums(self.node, bind))
+        key = tuple(bind.get(n, math.nan) for n in self.keys)
+        tab = self.memo.get(key)
+        if tab is None and key not in self.memo:
+            tab = self.memo[key] = self._enumerate(bind)
+        if self.c is None:
+            return tab
+        return tab.get(bind[self.c] + 0.0, 0.0)
+
+    def _enumerate(self, bind: dict[str, float]):
+        e = self.node
+        b2 = dict(bind)
+        total = 0.0
+        buckets: dict[float, float] = {}
+        f = e.filter if self.c is None else self.rest
+        for tup in _index_tuples(e, self.names):
+            for n, v in zip(self.names, tup, strict=True):
+                b2[n] = float(v)
+            if f is not None and not _eval_guard(f, b2):
+                continue
+            if self.c is None:
+                total += _index_sum_body(e.expr, b2)
+            else:
+                # `lhs == c` holds exactly where `c` is `lhs`'s value
+                v = float(evaluate(_fold_const_gathers(_fold_index_sums(self.lhs, b2), b2), b2))
+                if math.isnan(v):
+                    continue
+                v += 0.0
+                buckets[v] = buckets.get(v, 0.0) + _index_sum_body(e.expr, b2)
+        return total if self.c is None else buckets
+
+
+class _GuardPlan:
+    """A band guard prepared for a point walk (assemble.jl ``_guard_plan``):
+    each index sum replaced by a fresh slot name bound at each point to the
+    sum's memoized value."""
+
+    def __init__(self, b: Band):
+        taken = {r for r in b.ridx if isinstance(r, str)}
+        taken.update(n for n, _, _ in b.contracted)
+        all_names(b.guard, taken)
+        self.sums: list[_IndexSum] = []
+
+        def rw(e):
+            if not isinstance(e, ExprNode):
+                return e
+            if _is_index_sum(e):
+                s = _IndexSum(fresh(taken, f"_sum{len(self.sums) + 1}", "_"), e)
+                self.sums.append(s)
+                return s.slot
+            # an index sum inside another faq reads that faq's indices: left
+            # to `_fold_index_sums`, as the faq around it is
+            if e.op == "faq":
+                return e
+            return map_children(e, rw)
+
+        self.guard = rw(b.guard)
+
+    def holds(self, bind: dict[str, float]) -> bool:
+        if not self.sums:
+            return _eval_guard(self.guard, bind)
+        b2 = dict(bind)
+        for s in self.sums:
+            b2[s.slot] = s.value(bind)
+        return _eval_guard(self.guard, b2)
 
 
 def foreach_point(b: Band):
@@ -136,13 +253,14 @@ def foreach_point(b: Band):
     fastest, with ``bind`` the integer binding of the row and contracted
     names and ``cidx`` the column index evaluated there. A point the band's
     guard (``where``) excludes is not a point of the band."""
+    plan = None if b.guard is None else _GuardPlan(b)
     for cell in _product(b.rows):
         for cc in _product([(lo, hi) for _, lo, hi in b.contracted]):
             bind = {r: cell[k] for k, r in enumerate(b.ridx) if isinstance(r, str)}
             for k, (n, _, _) in enumerate(b.contracted):
                 bind[n] = cc[k]
             fbind = {k: float(v) for k, v in bind.items()}
-            if b.guard is not None and not _eval_guard(b.guard, fbind):
+            if plan is not None and not plan.holds(fbind):
                 continue
             yield cell, cc, bind, [_eval_cidx(c, fbind) for c in b.cidx]
 
