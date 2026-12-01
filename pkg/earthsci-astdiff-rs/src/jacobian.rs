@@ -12,7 +12,8 @@ use crate::clip::RIdx;
 use crate::hashcons::Interner;
 use crate::inline::inline_observed_aligned;
 use crate::recurrence::{
-    active, lag, materialize, materialize_eq, recurrences, transfer_names, ExtendedBands,
+    active, check_uncoupled, lag, materialize, materialize_eq, recurrences, transfer_names,
+    ExtendedBands,
 };
 use crate::system::{
     ctx_of, data_rules, inlinable_observed, is_derivative, lhs_state, observed_defs, sysview,
@@ -352,11 +353,11 @@ pub(crate) fn jacobian_bands_seeded(
 }
 
 /// [`jacobian_bands_seeded`], or with `co = false` the structure-only
-/// entries (spec §2.1), each with a placeholder coefficient. Through an
-/// active recurrence the pass runs in full ([`extended_pass_in`]), so its
-/// entries are then merged again on structure alone (§2.1 item 2: two
-/// entries the full mode kept apart for their coefficients alone coalesce)
-/// and pinned (item 3).
+/// entries (spec §2.1), each with a placeholder coefficient. Where a pass
+/// through an active recurrence runs in full ([`extended_pass_in`]: the time
+/// axis, a pair's first pass), its entries are then merged again on
+/// structure alone (§2.1 item 2: two entries the full mode kept apart for
+/// their coefficients alone coalesce) and pinned (item 3).
 fn bands_seeded_in(
     sv: &SysView,
     ctx: &Ctx,
@@ -477,10 +478,13 @@ pub(crate) fn extended_pass(
 }
 
 /// [`extended_pass`], or with `co = false` its structure-only bands (spec
-/// §2.1), each with a placeholder coefficient. An axis with an active
-/// recurrence is the exception: its composition through the transfer
-/// (§4.5) reads the coefficients, so that pass runs in full and only the
-/// caller drops them (spec §2.1).
+/// §2.1), each with a placeholder coefficient. Through an active recurrence
+/// the state, parameter and forcing axes compose through named steps on
+/// structure alone (`rec_steps`: each active recurrence a column, its
+/// definition a row, the transfer composed with placeholder coefficients).
+/// The time axis and a pair's first pass are the exception: their
+/// composition through the transfer (§4.5) runs in full and only the caller
+/// drops the coefficients (spec §2.1).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn extended_pass_in(
     sv: &SysView,
@@ -563,8 +567,10 @@ pub(crate) fn extended_pass_in(
     // The other axes compose their bands through the observed graph (named
     // steps, spec §4.6, steps.rs): each observed that moves with a target is
     // a column, its bands composed once, and (full mode) each of its bands'
-    // coefficients a named intermediate. A pair's first pass (`seed`) and a
-    // pass through an active recurrence inline, as below.
+    // coefficients a named intermediate. In structure-only mode an active
+    // recurrence is composed through the same way (`rec_steps`). A pair's
+    // first pass (`seed`) and a full-mode pass through an active recurrence
+    // inline, as below.
     if companions && seed.is_empty() && (act.is_empty() || rec_steps) && wrt != Wrt::Time {
         let mut nr = src_obs.clone();
         for r in &recs {
@@ -613,6 +619,7 @@ pub(crate) fn extended_pass_in(
                 lag(r, &en.band)?;
             }
         }
+        check_uncoupled(&act, &rec_rows)?;
         if wrt.has_columns() {
             for en in entries.iter().chain(&rec_rows) {
                 if tset.contains(&en.v) {
@@ -706,6 +713,7 @@ pub(crate) fn extended_pass_in(
             lag(r, &en.band)?;
         }
     }
+    check_uncoupled(&act, &rec_rows)?;
     if wrt.has_columns() {
         for en in entries.iter().chain(&rec_rows) {
             if tset.contains(&en.v) {

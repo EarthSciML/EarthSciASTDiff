@@ -226,7 +226,8 @@ def _jacobian_bands(
 
 
 def _structure_only(entries: list[JacEntry], eqs: list[int]) -> list[JacEntry]:
-    # Full entries (the pass through an active recurrence runs in full) as
+    # Full entries (a pass through an active recurrence that runs in full:
+    # the time axis, or a pair's first pass) as
     # structure-only ones (spec §2.1): without `coef`, merged again on
     # structure alone (item 2) — two entries the full mode kept apart for
     # their coefficients alone coalesce — and pinned (item 3). A merge group
@@ -280,7 +281,14 @@ def _extended_pass(
     # `seed` (a pair's second axis); recurrences are never inlined (no
     # fixpoint exists), so an inactive one stays an opaque read, constant
     # with respect to every target.
-    from .recurrence import ExtendedBands, _lag, active, recurrences, transfer_names
+    from .recurrence import (
+        ExtendedBands,
+        _check_uncoupled,
+        _lag,
+        active,
+        recurrences,
+        transfer_names,
+    )
 
     src_obs = obs
     # declared scalars that are not observed: an elementwise observed read at
@@ -341,8 +349,10 @@ def _extended_pass(
     # The other axes compose their bands through the observed graph (named
     # steps, spec §4.6, steps.py): each observed that moves with a target is a
     # column, its bands composed once, and (full mode) each of its bands'
-    # coefficients a named intermediate. A pair's first pass (`seed`) and a
-    # pass through an active recurrence inline, as below.
+    # coefficients a named intermediate. In structure-only mode an active
+    # recurrence is composed through the same way (`rec_steps`). A pair's
+    # first pass (`seed`) and a full-mode pass through an active recurrence
+    # inline, as below.
     if companions and not seed and (not act or rec_steps) and wrt != "time":
         from .steps import steps_row, steps_setup
 
@@ -382,6 +392,7 @@ def _extended_pass(
             if en.u == en.v:
                 # every self band is a lag back along the axis, or refused
                 _lag(next(r for r in act if r.name == en.u), en.band)
+        _check_uncoupled(act, rec_rows)
         if wrt in ("parameters", "forcing"):
             for en in entries + rec_rows:
                 if en.v in tset:
@@ -428,6 +439,7 @@ def _extended_pass(
         if en.u == en.v:
             # every self band is a lag back along the axis, or refused
             _lag(next(r for r in act if r.name == en.u), en.band)
+    _check_uncoupled(act, rec_rows)
     if wrt in ("parameters", "forcing"):
         for en in entries + rec_rows:
             if en.v in tset:

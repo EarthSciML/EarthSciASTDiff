@@ -402,13 +402,15 @@ end
     )
     sv = SysView(vars, eqs, sv0.index_sets, sv0.domain, sv0.data_sources)
     @test [r.name for r in recurrences(sv)] == ["V", "W"]
-    err = try
-        jacobian_bands(sv)
-        nothing
-    catch e
-        e
+    for co in (true, false)
+        err = try
+            jacobian_bands(sv; coefficients = co)
+            nothing
+        catch e
+            e
+        end
+        @test err isa BandError && occursin("read each other", err.msg)
     end
-    @test err isa BandError && occursin("read each other", err.msg)
 end
 
 @testset "recurrences: a free name spelled like the transfer index" begin
