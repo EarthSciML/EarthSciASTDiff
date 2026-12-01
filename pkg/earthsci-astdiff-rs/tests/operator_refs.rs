@@ -203,3 +203,28 @@ fn second_order_through_a_reference_over_row_names() {
         golden(&format!("{name}.states-states.bands.json"))
     );
 }
+
+/// Gathers at a level found by a search over the state, as YSU reads its
+/// bulk Richardson profile and heights at the boundary-layer top: the
+/// subscript only selects a cell, so its derivative is 0 (spec §3.2), and
+/// the read of the state is the one-hot union over the axis (§3.5). The
+/// bands and structure match the reference's goldens byte for byte.
+#[test]
+fn a_gather_at_a_level_found_from_the_state() {
+    let name = "state_level_gather";
+    let flat = earthsci_ast::flatten(&load(name)).unwrap();
+    let sv = sysview_flat(&flat).unwrap();
+    let full = jacobian_bands_view(&sv, Wrt::States, None).unwrap();
+    assert_eq!(
+        stable_json(&Value::Array(full.iter().map(serialize_band).collect())),
+        golden(&format!("{name}.bands.json"))
+    );
+    let so = jacobian_structure_view(&sv, Wrt::States, None).unwrap();
+    assert!(so.iter().any(|e| e.u == "M.y" && e.v == "M.x"));
+    assert_eq!(
+        stable_json(&Value::Array(
+            so.iter().map(serialize_structure_band).collect()
+        )),
+        golden(&format!("{name}.structure.bands.json"))
+    );
+}

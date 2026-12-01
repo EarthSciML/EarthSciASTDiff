@@ -200,9 +200,19 @@ def dscalar(e: Expr, s: Site) -> Expr:
         # array expression that reads variables, has no rule.
         if _index_is_literal_read(e):
             return 0
+        # So is a read of a variable, or of an array expression the site does
+        # not occur in, at subscripts the site occurs in (a gather at a level
+        # found by a search over the state, `x[k(u)]`): the read's own value
+        # is a site of its own, a column of the pass, or constant, and the
+        # subscripts only select a cell, so the derivative through them is 0
+        # (the `floor` rule, spec 3.2). Its pattern is the one-hot union over
+        # the axis.
+        if isinstance(a[0], str) or not occurs(a[0], s):
+            return 0
+        # An array expression the site occurs in: no array-level rule.
         raise DerivativeRuleError(
-            "`index` of a non-variable array expression (or a site-dependent "
-            "index) has no scalar rule"
+            "`index` of a non-variable array expression that reads the "
+            "differentiation site has no scalar rule"
         )
     raise DerivativeRuleError(
         f"no derivative rule for op `{o}` "

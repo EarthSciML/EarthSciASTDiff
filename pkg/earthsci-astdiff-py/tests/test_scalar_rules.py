@@ -120,16 +120,16 @@ def test_structural_zero_and_policies():
     tbl = ex({"op": "const", "args": [], "value": [1.0, 3.0, 2.0]})
     fx = op("floor", "x")
     assert dscalar(op("index", tbl, fx), Site.of("x")) == 0
-    # ... but a site-dependent read of a variable has no rule (another
-    # variable may depend on the site: a recurrence array is never inlined),
-    # nor a read of an array expression that reads variables
-    with pytest.raises(DerivativeRuleError):
-        dscalar(op("index", "q", fx), Site.of("x"))
+    # ... and so is a read of a variable at a site-dependent subscript (the
+    # read's own value is its own site, or a column of the pass), the site's
+    # own array included, and of an array expression the site does not occur in
+    assert dscalar(op("index", "q", fx), Site.of("x")) == 0
     ui = Site.of(op("index", "u", 1))
+    assert dscalar(op("index", "u", op("floor", op("index", "u", 1))), ui) == 0
+    assert dscalar(op("index", op("+", tbl, "y"), fx), Site.of("x")) == 0
+    # a read of an array expression the site occurs in has no rule
     with pytest.raises(DerivativeRuleError):
-        dscalar(op("index", "u", op("floor", op("index", "u", 1))), ui)
-    with pytest.raises(DerivativeRuleError):
-        dscalar(op("index", op("+", tbl, "y"), fx), Site.of("x"))
+        dscalar(op("index", op("+", tbl, "x"), 2), Site.of("x"))
     # unknown ops fail loudly
     with pytest.raises(DerivativeRuleError):
         dscalar(ex({"op": "grad", "args": ["x"]}), Site.of("x"))

@@ -1,0 +1,233 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "StateLevelGather",
+    "description": "Gathers at a level found by a search over the state, as YSU reads its bulk Richardson profile and heights at the boundary-layer top: kb is the first level where x exceeds c (an operator reference binding the whole state), g reads a parameter profile there and h the state itself. The subscript only selects a cell, so its derivative is 0 (spec 3.2), and the read of x is the one-hot union over the axis (spec 3.5)."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 5
+    }
+  },
+  "models": {
+    "M": {
+      "operators": {
+        "first_above": {
+          "params": [
+            "R",
+            "c",
+            "ktop"
+          ],
+          "body": {
+            "op": "faq",
+            "output_idx": [],
+            "args": [
+              "R"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "reduce": "min",
+            "expr": "k",
+            "filter": {
+              "op": "or",
+              "args": [
+                {
+                  "op": "and",
+                  "args": [
+                    {
+                      "op": ">=",
+                      "args": [
+                        "k",
+                        2
+                      ]
+                    },
+                    {
+                      "op": ">",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "R",
+                            "k"
+                          ]
+                        },
+                        "c"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "==",
+                  "args": [
+                    "k",
+                    "ktop"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "variables": {
+        "x": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ],
+          "default": 0.5
+        },
+        "y": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ],
+          "default": 1.5
+        },
+        "z": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": 2.0
+        },
+        "c": {
+          "type": "parameter",
+          "default": 0.6
+        },
+        "kb": {
+          "type": "unknown"
+        },
+        "g": {
+          "type": "unknown"
+        },
+        "h": {
+          "type": "unknown"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "kb",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "first_above",
+            "bindings": {
+              "R": "x",
+              "c": "c",
+              "ktop": 5
+            }
+          }
+        },
+        {
+          "lhs": "g",
+          "rhs": {
+            "op": "index",
+            "args": [
+              "z",
+              "kb"
+            ]
+          }
+        },
+        {
+          "lhs": "h",
+          "rhs": {
+            "op": "index",
+            "args": [
+              "x",
+              {
+                "op": "-",
+                "args": [
+                  "kb",
+                  1
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "x"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "i"
+            ],
+            "args": [],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                0.1,
+                {
+                  "op": "index",
+                  "args": [
+                    "x",
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "y"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "output_idx": [
+              "i"
+            ],
+            "args": [],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "+",
+                      "args": [
+                        "g",
+                        "h"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "y",
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}
