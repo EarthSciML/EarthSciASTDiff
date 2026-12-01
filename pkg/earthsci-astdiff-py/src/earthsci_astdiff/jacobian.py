@@ -280,7 +280,14 @@ def _extended_pass(
     # `seed` (a pair's second axis); recurrences are never inlined (no
     # fixpoint exists), so an inactive one stays an opaque read, constant
     # with respect to every target.
-    from .recurrence import ExtendedBands, _lag, active, recurrences, transfer_names
+    from .recurrence import (
+        ExtendedBands,
+        _check_uncoupled,
+        _lag,
+        active,
+        recurrences,
+        transfer_names,
+    )
 
     src_obs = obs
     # declared scalars that are not observed: an elementwise observed read at
@@ -290,16 +297,17 @@ def _extended_pass(
     tset = set(targets)
     recs = recurrences(sv, obs, ctx)
     act = active(recs, obs, tset | set(seed)) if recs else []
-    # Structure-only (`co` false, spec §2.1) runs without coefficients.
-    # Through an active recurrence it composes its bands through the observed
-    # graph like any structure-only pass (named steps, below), each active
-    # recurrence a column, and the transfer composition (§4.5, `materialize`)
-    # reads only their structure. Only a pass that must inline (a pair's
-    # first pass, or without named steps) runs in full there, and the caller
-    # drops the coefficients: inlining unfolds every shared observed into
-    # every row that reads it, which on a deep observed graph grows
-    # exponentially.
-    rec_steps = not co and bool(act) and companions and not seed and wrt != "time"
+    # Through an active recurrence a single axis composes its bands through
+    # the observed graph like any other pass (named steps, below), each active
+    # recurrence a column and a row of its own (`rec_rows`); the transfer
+    # composition (§4.5, `materialize`) and the sweeps (§9.7) read those rows,
+    # their coefficients reading the named intermediates. Inlining instead
+    # would unfold every shared observed into every row that reads it, which
+    # on a deep observed graph grows exponentially. A pair's first pass
+    # (`seed`, or without `companions`) still inlines: its coefficients are
+    # differentiated again. Structure-only (spec §2.1) runs without
+    # coefficients except on that inlining path, where the caller drops them.
+    rec_steps = bool(act) and companions and not seed and wrt != "time"
     co = co or (bool(act) and not rec_steps)
     # A single time axis keeps the chain through the observed that move with
     # `t` as named steps (spec §4.2, companions.py): each is a column of the
@@ -382,6 +390,7 @@ def _extended_pass(
             if en.u == en.v:
                 # every self band is a lag back along the axis, or refused
                 _lag(next(r for r in act if r.name == en.u), en.band)
+        _check_uncoupled(act, rec_rows)
         if wrt in ("parameters", "forcing"):
             for en in entries + rec_rows:
                 if en.v in tset:
@@ -428,6 +437,7 @@ def _extended_pass(
         if en.u == en.v:
             # every self band is a lag back along the axis, or refused
             _lag(next(r for r in act if r.name == en.u), en.band)
+    _check_uncoupled(act, rec_rows)
     if wrt in ("parameters", "forcing"):
         for en in entries + rec_rows:
             if en.v in tset:

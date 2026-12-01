@@ -447,7 +447,13 @@ function _intermediates(sv::SysView, entries; forcing = nothing, info = nothing)
             st = get!(passes, (wrt, lv)) do
                 obs2 = Dict{String, ASTExpr}(k => v for (k, v) in obs if !(k in Set(r.name for r in recs)))
                 lv == 0 || merge!(obs2, Dict{String, ASTExpr}(m => d for (m, (_, d, _)) in defs))
-                lv == 0 ? _steps_pass(sv, ctx, obs, recs, wrt, forcing, _targets(sv, wrt, forcing, obs), scalars, true) :
+                # a single axis's pass has its active recurrences as columns
+                # (jacobian.jl `_extended_pass`): the same pass, so the same names
+                lv == 0 ? _steps_pass(
+                        sv, ctx, obs, recs, wrt, forcing, _targets(sv, wrt, forcing, obs), scalars, true;
+                        columns = isempty(recs) ? String[] :
+                        String[r.name for r in _active(recs, obs, Set{String}(_targets(sv, wrt, forcing, obs)))]
+                    ) :
                     _steps_setup(sv, ctx, obs2, _targets(sv, wrt, forcing, obs), scalars, true; letter = _STEP_LETTER[wrt])
             end
             hit = lock(st.lock) do

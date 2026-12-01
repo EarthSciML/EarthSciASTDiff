@@ -244,6 +244,60 @@ pub(crate) fn active(
         .collect()
 }
 
+/// Refuses recurrences that read each other in a cycle (recurrence.jl
+/// `_check_uncoupled`): a coupled system has no transfer per recurrence
+/// (spec §4.5). `rec_rows` are the active recurrences' own rows.
+pub(crate) fn check_uncoupled(act: &[Recurrence], rec_rows: &[JacEntry]) -> R<()> {
+    let mut deps: HashMap<&str, Vec<&str>> =
+        act.iter().map(|r| (r.name.as_str(), Vec::new())).collect();
+    for en in rec_rows {
+        if en.u != en.v && deps.contains_key(en.v.as_str()) {
+            if let Some(d) = deps.get_mut(en.u.as_str()) {
+                if !d.contains(&en.v.as_str()) {
+                    d.push(en.v.as_str());
+                }
+            }
+        }
+    }
+    for d in deps.values_mut() {
+        d.sort();
+    }
+    // 1 on the path, 2 done
+    fn visit<'a>(
+        n: &'a str,
+        deps: &HashMap<&'a str, Vec<&'a str>>,
+        state: &mut HashMap<&'a str, u8>,
+        path: &mut Vec<&'a str>,
+    ) -> R<()> {
+        match state.get(n).copied().unwrap_or(0) {
+            2 => return Ok(()),
+            1 => {
+                let at = path.iter().position(|x| *x == n).unwrap_or(0);
+                let cyc: Vec<String> = path[at..].iter().map(|c| format!("`{c}`")).collect();
+                return Err(BandError(format!(
+                    "recurrences {} read each other: a coupled system has no transfer per \
+                     recurrence (esm-jacobian-spec.md §4.5)",
+                    cyc.join(", ")
+                )));
+            }
+            _ => {}
+        }
+        state.insert(n, 1);
+        path.push(n);
+        for m in &deps[n] {
+            visit(m, deps, state, path)?;
+        }
+        path.pop();
+        state.insert(n, 2);
+        Ok(())
+    }
+    let (mut state, mut path) = (HashMap::new(), Vec::new());
+    for r in act {
+        visit(&r.name, &deps, &mut state, &mut path)?;
+    }
+    Ok(())
+}
+
 // ── the lag of a self band ──────────────────────────────────────────────────
 
 /// `lag = k − (column index along the axis)` of a band of `V`'s definition
@@ -592,6 +646,11 @@ fn self_bands(
     for r in recs {
         map.remove(&r.name);
     }
+    // only the observed that move with the recurrence itself: the rest have
+    // a zero derivative with respect to it and stay reads, so the definition
+    // is never unfolded through the whole observed graph
+    let mv = crate::system::moving_observed(&map, &HashSet::from([rec.name.clone()]));
+    map.retain(|k, _| mv.contains(k));
     let def = crate::jacobian::inline_row(
         &obs[&rec.name],
         &rec.name,

@@ -428,6 +428,40 @@ def transfer_names(sv, recs: list[Recurrence]) -> dict[str, str]:
     return out
 
 
+def _check_uncoupled(act: list, rec_rows: list) -> None:
+    """Refuse recurrences that read each other in a cycle (recurrence.jl
+    ``_check_uncoupled``): a coupled system has no transfer per recurrence
+    (spec §4.5)."""
+    deps: dict = {r.name: set() for r in act}
+    for en in rec_rows:
+        if en.u != en.v and en.v in deps and en.u in deps:
+            deps[en.u].add(en.v)
+    state: dict = {}  # 1 on the path, 2 done
+    path: list = []
+
+    def visit(n):
+        s = state.get(n, 0)
+        if s == 2:
+            return
+        if s == 1:
+            cyc = path[path.index(n) :]
+            raise BandError(
+                "recurrences "
+                + ", ".join(f"`{c}`" for c in cyc)
+                + " read each other: a coupled system has no transfer per recurrence "
+                "(esm-jacobian-spec.md §4.5)"
+            )
+        state[n] = 1
+        path.append(n)
+        for m in sorted(deps[n]):
+            visit(m)
+        path.pop()
+        state[n] = 2
+
+    for r in act:
+        visit(r.name)
+
+
 def _self_bands(
     rec: Recurrence, obs: dict, recs: list[Recurrence], ctx, scalars=frozenset()
 ) -> list[Band]:
@@ -437,8 +471,14 @@ def _self_bands(
     # (`inline_row`), so a cell read in it aligns by index-set name; `scalars`
     # are the view's declared scalars that are not observed.
     from .jacobian import inline_row
+    from .system import _moving_observed
 
     m = {k: v for k, v in obs.items() if k not in {r.name for r in recs}}
+    # only the observed that move with the recurrence itself: the rest have a
+    # zero derivative with respect to it and stay reads, so the definition is
+    # never unfolded through the whole observed graph
+    mv = _moving_observed(m, {rec.name})
+    m = {k: v for k, v in m.items() if k in mv}
     d = inline_row(obs[rec.name], rec.name, m, ctx, rank_obs=obs, scalars=scalars)
     shape = list(ctx.shapes.get(rec.name, []))
     return [normalize_band(b) for b in merge_bands(bands(d, rec.name, ctx, shape_u=shape))]
