@@ -225,7 +225,7 @@ fn array_observed_through_an_alias_definition() {
                 let m = x.as_object_mut().unwrap();
                 m.remove("row");
                 let col = m.remove("col").unwrap();
-                let col = if col == Value::from(u) {
+                let col = if col.as_str() == Some(u) {
                     "self".into()
                 } else {
                     col
