@@ -492,17 +492,110 @@ def _deep_chain(depth):
 
 
 def test_structure_through_a_recurrence_is_linear_in_the_observed_graph():
-    # structure-only (spec §2.1) through the active recurrence composes its
-    # bands through the observed graph (named steps, §4.6) with V a column,
-    # so the pass stays linear in the chain's length; the full mode inlines
-    # and runs on the shallow chain only (the Julia reference's
-    # recurrence_test.jl, the Rust binding's tests/recurrence.rs)
+    # through the active recurrence each mode composes its bands through the
+    # observed graph (named steps, §4.6) with V a column, so the pass stays
+    # linear in the chain's length (structure-only here; the full mode
+    # below) (the Julia reference's recurrence_test.jl, the Rust binding's
+    # tests/recurrence.rs)
     shallow = sysview(ea.load_document(_deep_chain(3)))
     so = jacobian_bands(shallow, coefficients=False)
     assert all(en.band.coef is None for en in so)
     assert _points(so) == _points(jacobian_bands(shallow))
     deep = sysview(ea.load_document(_deep_chain(40)))
     assert _points(jacobian_bands(deep, coefficients=False)) == _points(so)
+
+
+def _deep_chain_c(depth):
+    # the chain above with o_{n+1} = cos(o_n)·o_n, so its values and
+    # derivatives stay of order one
+    doc = _deep_chain(depth)
+    for eq in doc["models"]["R"]["equations"][1:depth]:
+        o = eq["rhs"]["expr"]["args"][1]
+        eq["rhs"]["expr"] = _o("*", _o("cos", o), o)
+    return doc
+
+
+@pytest.mark.parametrize("depth", [3, 30])
+def test_full_mode_through_a_recurrence_is_linear_in_the_observed_graph(depth):
+    # in full mode too the bands through the active recurrence are composed
+    # through the observed graph, each coefficient reading the named
+    # intermediates (§4.6), and the recurrence rows composed through the
+    # transfer (§4.5) and the sweeps (§9.7): the materialized Jacobian and the
+    # tangent sweeps match central differences of the source, which
+    # EarthSciAST evaluates, 30 observed deep (2^30 leaves unfolded); the
+    # adjoint sweeps match the tangent ones
+    doc = _deep_chain_c(depth)
+    file = ea.load_document(doc)
+    sv = sysview(file)
+    cells = state_cells(sv)
+    u = {c: 0.3 + 0.1 * n for n, c in enumerate(cells, start=1)}
+    sweep = doc_jacobian(file, states=u, params={}, t=0.0).J
+    ctx = ctx_of(sv)
+    entries = jacobian_bands(sv)
+    edoc, names = _evaluation_document(sv, entries)
+    out = _Doc(edoc, "JacobianEval", cells).call(u, {}, 0.0, {})
+    mat: dict = {}
+    for en, nm in zip(entries, names, strict=True):
+        shape = ctx.shapes.get(en.v) or []
+        for cell, cc, _, cidx in foreach_point(en.band):
+            if any(not (1 <= c <= n) for c, n in zip(cidx, shape, strict=False)):
+                continue
+            key = (_cellname(en.u, cell), _cellname(en.v, cidx))
+            mat[key] = mat.get(key, 0.0) + out(_cellname(nm, [*cell, *cc]))
+    src = _Doc(json.loads(json.dumps(doc)), "R", cells)
+    h = 1e-6
+    for col in cells:
+        up = src.call({**u, col: u[col] + h}, {}, 0.0, {})
+        dn = src.call({**u, col: u[col] - h}, {}, 0.0, {})
+        for row in cells:
+            fd = (up(row) - dn(row)) / (2 * h)
+            assert sweep.get((row, col), 0.0) == pytest.approx(fd, rel=1e-7, abs=1e-7), (row, col)
+            assert mat.get((row, col), 0.0) == pytest.approx(
+                sweep.get((row, col), 0.0), rel=1e-12, abs=1e-14
+            )
+    lam = {r: math.sin(0.7 * n + 0.3) for n, r in enumerate(cells)}
+    vjp = doc_vjp(file, lam, states=u, params={}, t=0.0)
+    for c in cells:
+        want = sum(lam[r] * sweep.get((r, c), 0.0) for r in cells)
+        assert vjp[c] == pytest.approx(want, rel=1e-12, abs=1e-14), c
+
+
+def test_a_same_axis_pair_never_reuses_the_plain_pass():
+    # a pair (a1, a1) through an active recurrence inlines its first pass
+    # (its coefficients are differentiated again), while the plain a1 pass
+    # composes through named steps: emitted beside the plain block, the pair
+    # block is the one emitted alone (recurrence_test.jl)
+    file = ea.load_document(_deep_chain_c(3))
+    both = jacobian_block(file, wrt=["states", ("states", "states")], cse=False)
+    alone = jacobian_block(file, wrt=[("states", "states")], cse=False)
+    assert both[1]["entries"]
+    assert json.dumps(both[1], sort_keys=True) == json.dumps(alone[0], sort_keys=True)
+
+
+def test_a_lag_through_a_constant_observed():
+    # V[k − L] with L = 1: the self bands inline the observed a column index
+    # reads, so the lag is the literal 1 and the bands are those of the
+    # literal lag (recurrence_test.jl)
+    def body(lag):
+        return _o(
+            "ifelse",
+            _o("<=", "k", 1),
+            _ix("x", 1),
+            _o("+", _ix("x", "k"), _o("*", 0.5, _ix("V", _o("-", "k", lag)))),
+        )
+
+    lit = _recdoc(body(1))
+    obs = _recdoc(body("L"))
+    obs["models"]["R"]["variables"]["L"] = {"type": "unknown"}
+    obs["models"]["R"]["equations"].append({"lhs": "L", "rhs": 1})
+    for co in (True, False):
+        a = jacobian_bands(sysview(ea.load_document(lit)), coefficients=co)
+        b = jacobian_bands(sysview(ea.load_document(obs)), coefficients=co)
+        assert _points(b) == _points(a)
+    # the transfer recurrence (built from the self bands) is the literal lag's
+    blk_obs = jacobian_block(ea.load_document(obs), cse=False)
+    blk_lit = jacobian_block(ea.load_document(lit), cse=False)
+    assert json.dumps(blk_obs, sort_keys=True) == json.dumps(blk_lit, sort_keys=True)
 
 
 def _coupled_doc():

@@ -431,9 +431,15 @@ def intermediates(sv, bands: list, forcing=None) -> list:
                 o2 = dict(base)
                 if lv > 0:
                     o2.update({m: d for m, (_, d, _) in defs.items()})
-                passes[(wrt, lv)] = steps_setup(
-                    sv, ctx, o2, _targets(sv, wrt, forcing, obs), scalars, True, letter
-                )
+                tg = list(_targets(sv, wrt, forcing, obs))
+                if lv == 0 and recs:
+                    # a single axis's pass has its active recurrences as
+                    # columns (jacobian.py `_extended_pass`): the same pass,
+                    # so the same names
+                    from .recurrence import active
+
+                    tg += [r.name for r in active(recs, obs, set(tg))]
+                passes[(wrt, lv)] = steps_setup(sv, ctx, o2, tg, scalars, True, letter)
             st = passes[(wrt, lv)]
             if n not in st.inters:
                 steps_composed(st, o)

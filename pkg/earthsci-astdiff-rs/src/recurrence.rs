@@ -648,6 +648,14 @@ fn self_bands(
     for r in recs {
         map.remove(&r.name);
     }
+    // only the observed that move with the recurrence itself, and those a
+    // column index of the definition reads (`inlinable_observed`'s clause 2,
+    // so a lag through a constant observed is still a literal): the rest
+    // have a zero derivative with respect to it and stay reads, so the
+    // definition is never unfolded through the whole observed graph
+    let mut keep = crate::system::moving_observed(&map, &HashSet::from([rec.name.clone()]));
+    crate::system::subscript_observed(&mut keep, obs, &[], std::slice::from_ref(&rec.name));
+    map.retain(|k, _| keep.contains(k));
     let def = crate::jacobian::inline_row(
         &obs[&rec.name],
         &rec.name,

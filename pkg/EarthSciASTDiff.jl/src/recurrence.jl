@@ -411,6 +411,12 @@ end
 function _self_bands(rec::Recurrence, obs, recs::Vector{Recurrence}, ctx::Ctx, scalars)
     names = Set{String}(r.name for r in recs)
     m = Dict{String, ASTExpr}(k => v for (k, v) in obs if !(k in names))
+    # only the observed that move with the recurrence itself, and those a
+    # column index of the definition reads (`inlinable_observed`'s clause 2,
+    # so a lag through a constant observed is still a literal): the rest have
+    # a zero derivative with respect to it and stay reads, so the definition
+    # is never unfolded through the whole observed graph
+    m = inlinable_observed(m, ((; rhs = obs[rec.name]),), Set{String}([rec.name]))
     d = _inline_row(obs[rec.name], rec.name, m, ctx; rank_obs = obs, scalars = scalars)
     shape = get(ctx.shapes, rec.name, Int[])
     # through `_ref_bands`: the definition may hold operator references

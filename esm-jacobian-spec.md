@@ -1309,9 +1309,17 @@ differentiates, in this order:
 
 1. every state equation (equation order), with respect to the axis's
    targets AND the active recurrences — columns sorted by name, as in §4;
-2. every active recurrence (recognition order): its definition, inlined with
-   the pass's inlining map (no recurrence in it), with respect to the same
-   columns, as an equation whose rows are `V` over its frame.
+2. every active recurrence (recognition order): its definition, with
+   respect to the same columns, as an equation whose rows are `V` over its
+   frame.
+
+A single axis composes both lists through the observed graph (named steps,
+§4.6), each active recurrence a column like a target, so a coefficient reads
+the named intermediates of the observed it passes through. A pair's first
+pass (§4.4) instead inlines the pass's inlining map (no recurrence in it)
+into both, since the second axis differentiates its coefficients again: a
+producer MUST NOT reuse a single axis's pass for the first pass of a pair
+`[a, a]`.
 
 A band of `V`'s definition whose column is `V` is a **self band**. Its column
 index is the row index on every dimension but the axis, where it is `k − ℓ`
@@ -1342,8 +1350,11 @@ identity). Transfer names are assigned over every recurrence of the view, in
 recognition order, active or not, so a recurrence's name is the same in every
 block and in the `auxiliary` field. `j` is `_tj` (`_j` appended until clear of the frame names and of
 every name in the self bands' coefficients and contracted names). Its self
-bands come from `V`'s definition with every OTHER observed inlined (not the
-pass's map), so `T_V` does not depend on the axis. A band's **term** in any
+bands come from `V`'s definition with every OTHER observed that moves with
+`V` inlined, and every observed a column index reads (so a lag through a
+constant observed is a literal), never the pass's map, so `T_V` does not
+depend on the axis. The observed left as reads have a zero derivative with
+respect to `V`; the self bands' coefficients read them by name. A band's **term** in any
 sweep body (here and in §9.7), at frame point `F`:
 
 - every row name of the band is replaced by `F`'s frame expression for its
@@ -1556,9 +1567,10 @@ observed after the source's equations.
 **Scope.** The `"states"`, `"parameters"` and `"forcing"` axes compose as
 above in both modes; structure-only points equal those of the inlined
 right-hand side, and values agree with them. A pass through an active
-recurrence and the first pass of a pair inline the observed that move with
-the axis, as before; a time pair (§4.4) takes the inlined first-order pass
-of its second axis.
+recurrence composes the same way, each active recurrence a column (§4.5);
+the first pass of a pair through an active recurrence inlines the observed
+that move with either axis, as before; a time pair (§4.4) takes the inlined
+first-order pass of its second axis.
 
 **Fixtures.** `diamond_chain.esm` (§5): twelve levels of two observed,
 each reading both of the level below, so the inlined right-hand side has
