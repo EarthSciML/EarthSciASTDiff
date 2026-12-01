@@ -375,9 +375,11 @@ end
     sv = sysview(flat)
     so = jacobian_bands(sv; coefficients = false)
     row(u) = [
-        (en.v == u ? "self" : en.v,
-         stable_json(filter(kv -> !(kv[1] in ("row", "col")), EarthSciASTDiff.serialize_band(en))))
-        for en in so if en.u == u
+        (
+            en.v == u ? "self" : en.v,
+            stable_json(filter(kv -> !(kv[1] in ("row", "col")), EarthSciASTDiff.serialize_band(en))),
+        )
+            for en in so if en.u == u
     ]
     @test row("M.u") == row("M.v")
     @test any(en -> (en.u, en.v) == ("M.u", "M.w"), so)
