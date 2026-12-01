@@ -605,3 +605,42 @@ end
     @test issubset(names(extended_bands(sv; wrt = :parameters)), seeded)
     @test issubset(names(ext), seeded)
 end
+
+# A recurrence V that sweeps the last of a chain of observed, each reading the
+# one before it twice (o1 = x² + y, o_{n+1} = o_n · o_n + o_n): unfolded into a
+# row, the chain is 2^depth leaves. Structure-only (spec §2.1) through the
+# active recurrence composes its bands through the observed graph (named
+# steps, §4.6) with V a column, so the pass stays linear in the chain's
+# length; the full mode inlines (it composes coefficients through the
+# transfer) and is run on the shallow chain only.
+function _deep_recdoc(depth)
+    lev = _O("type" => "unknown", "shape" => Any["lev"], "default" => 0.5)
+    obs = _O("type" => "unknown", "shape" => Any["lev"])
+    vars = _O("x" => lev, "y" => lev, "V" => obs)
+    eqs = Any[_O("lhs" => "o1", "rhs" => _faqk(_o("+", _o("^", _ix("x", "k"), 2), _ix("y", "k"))))]
+    vars["o1"] = obs
+    for n in 1:(depth - 1)
+        o = "o$n"
+        vars["o$(n + 1)"] = obs
+        push!(eqs, _O("lhs" => "o$(n + 1)", "rhs" => _faqk(_o("+", _o("*", _ix(o, "k"), _ix(o, "k")), _ix(o, "k")))))
+    end
+    push!(eqs, _sweep("V", "o$depth", 0.5))
+    push!(eqs, _O("lhs" => _O("op" => "D", "args" => Any["x"], "wrt" => "t"), "rhs" => _faqk(_o("-", _ix("V", "i")); idx = "i")))
+    push!(eqs, _O("lhs" => _O("op" => "D", "args" => Any["y"], "wrt" => "t"), "rhs" => _faqk(_o("*", -0.1, _ix("y", "i")); idx = "i")))
+    return _model(vars, eqs)
+end
+
+@testset "recurrences: structure-only through a recurrence is linear in the observed graph" begin
+    shallow = sysview(EarthSciAST.load_document(_deep_recdoc(3)), "R")
+    so = jacobian_bands(shallow; coefficients = false)
+    @test all(en -> en.band.coef === nothing, so)
+    # the full mode's points (it inlines the three observed), and the lower
+    # triangle of each line through the transfer
+    @test _points(so) == _points(jacobian_bands(shallow))
+    @test ("x", [3], "y", [1]) in _points(so) && !(("x", [1], "y", [3]) in _points(so))
+    # 40 observed deep: the same pattern, at once and in little memory
+    deep = sysview(EarthSciAST.load_document(_deep_recdoc(40)), "R")
+    t = @elapsed sod = jacobian_bands(deep; coefficients = false)
+    @test _points(sod) == _points(so)
+    @test t < 60
+end

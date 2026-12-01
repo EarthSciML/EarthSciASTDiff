@@ -506,7 +506,16 @@ pub(crate) fn extended_pass_in(
         s.extend(seed.iter().cloned());
         active(&recs, obs, &s)
     };
-    let co = co || !act.is_empty();
+    // Structure-only (spec §2.1) through an active recurrence composes its
+    // bands through the observed graph like any structure-only pass (named
+    // steps, below), each active recurrence a column, and the transfer
+    // composition (§4.5, `materialize`) reads only their structure. Only a
+    // pass that must inline (a pair's first pass, or without named steps)
+    // runs in full there, and the caller drops the coefficients: inlining
+    // unfolds every shared observed into every row that reads it, which on a
+    // deep observed graph grows exponentially.
+    let rec_steps = !co && !act.is_empty() && companions && seed.is_empty() && wrt != Wrt::Time;
+    let co = co || (!act.is_empty() && !rec_steps);
     // A single time axis keeps the chain through the observed that move with
     // `t` as named steps (spec §4.2, companions.rs): each is a column of the
     // pass, composed with its companion `_dt_<o>`, rather than inlined into
@@ -556,7 +565,7 @@ pub(crate) fn extended_pass_in(
     // a column, its bands composed once, and (full mode) each of its bands'
     // coefficients a named intermediate. A pair's first pass (`seed`) and a
     // pass through an active recurrence inline, as below.
-    if companions && seed.is_empty() && act.is_empty() && wrt != Wrt::Time {
+    if companions && seed.is_empty() && (act.is_empty() || rec_steps) && wrt != Wrt::Time {
         let mut nr = src_obs.clone();
         for r in &recs {
             nr.remove(&r.name);
@@ -566,7 +575,11 @@ pub(crate) fn extended_pass_in(
             Wrt::Parameters => "p",
             _ => "f",
         };
-        let mut st = crate::steps::steps_setup(sv, ctx, nr, &tset, &scalars, co, letter)?;
+        // each active recurrence is a column of the pass like a target (its
+        // readers' bands end on it), and a row of its own (`rec_rows`)
+        let mut cols = tset.clone();
+        cols.extend(act.iter().map(|r| r.name.clone()));
+        let mut st = crate::steps::steps_setup(sv, ctx, nr, &cols, &scalars, co, letter)?;
         let mut entries = Vec::new();
         let mut row_eq = Vec::new();
         for (q, eq) in sv.equations.iter().enumerate() {
@@ -582,20 +595,45 @@ pub(crate) fn extended_pass_in(
             row_eq.resize(row_eq.len() + es.len(), q);
             entries.extend(es);
         }
+        let mut rec_rows = Vec::new();
+        for r in &act {
+            let shape_r = ctx.shapes.get(&r.name).cloned().unwrap_or_default();
+            let inl = st.inline.clone();
+            rec_rows.extend(crate::steps::steps_row(
+                &mut st,
+                &r.name,
+                &src_obs[&r.name],
+                &inl,
+                &shape_r,
+            )?);
+        }
+        for en in rec_rows.iter().filter(|en| en.u == en.v) {
+            // every self band is a lag back along the axis, or refused
+            if let Some(r) = act.iter().find(|r| r.name == en.u) {
+                lag(r, &en.band)?;
+            }
+        }
         if wrt.has_columns() {
-            for en in &entries {
-                check_closed_columns(en)?;
+            for en in entries.iter().chain(&rec_rows) {
+                if tset.contains(&en.v) {
+                    check_closed_columns(en)?;
+                }
             }
         }
         if co {
             intern_entries(entries.iter_mut().map(|en| &mut en.band));
         }
+        let transfer = if act.is_empty() {
+            HashMap::new()
+        } else {
+            transfer_names(sv, &recs)
+        };
         return Ok(ExtendedBands {
-            recurrences: Vec::new(),
+            recurrences: act,
             rows: entries,
-            rec_rows: Vec::new(),
+            rec_rows,
             row_eq,
-            transfer: HashMap::new(),
+            transfer,
         });
     }
     // Inline only the observed that can move with THIS `wrt`'s targets (and

@@ -342,11 +342,16 @@ function _extended_pass(
     tset = Set{String}(targets)
     recs = info.recs
     act = isempty(recs) ? Recurrence[] : _active(recs, obs, union(tset, seed))
-    # Structure-only (spec §2.1) runs on a placeholder coefficient, except
-    # through an active recurrence: its composition through the transfer
-    # (§4.5) reads the coefficients, so that pass runs in full and only the
-    # caller drops them.
-    co = coefficients || !isempty(act)
+    # Structure-only (spec §2.1) runs without coefficients. Through an active
+    # recurrence it composes its bands through the observed graph like any
+    # structure-only pass (named steps, below), each active recurrence a
+    # column, and the transfer composition (§4.5, `materialize`) reads only
+    # their structure. Only a pass that must inline (a pair's first pass, or
+    # without named steps) runs in full there, and the caller drops the
+    # coefficients: inlining unfolds every shared observed into every row that
+    # reads it, which on a deep observed graph grows exponentially.
+    rec_steps = !coefficients && !isempty(act) && steps && isempty(seed) && wrt != :time
+    co = coefficients || (!isempty(act) && !rec_steps)
     # A single time axis keeps the chain through the observed that move with
     # `t` as named steps (spec §4.2, companions.jl): each is a column of the
     # pass, composed with its companion `_dt_<o>`, rather than inlined into
@@ -394,8 +399,13 @@ function _extended_pass(
     # column, its bands composed once, and (full mode) each of its bands'
     # coefficients a named intermediate. A pair's first pass (`seed`) and a
     # pass through an active recurrence inline, as below.
-    if steps && isempty(seed) && isempty(act) && wrt != :time
-        st = _steps_pass(sv, ctx, src_obs, recs, wrt, forcing, targets, scalars, co)
+    if steps && isempty(seed) && (isempty(act) || rec_steps) && wrt != :time
+        # each active recurrence is a column of the pass like a target (its
+        # readers' bands end on it), and a row of its own (`rec_rows`)
+        st = _steps_pass(
+            sv, ctx, src_obs, recs, wrt, forcing, targets, scalars, co;
+            columns = String[r.name for r in act]
+        )
         entries = JacEntry[]
         row_eq = Int[]
         for (q, eq) in enumerate(sv.equations)
@@ -414,10 +424,24 @@ function _extended_pass(
             append!(row_eq, fill(q, length(es)))
         end
         if _closed_axis(wrt)
-            foreach(_check_closed_columns, entries)
+            foreach(en -> en.v in tset && _check_closed_columns(en), entries)
         end
         co && (entries = _intern_entries(entries, _Interner()))
-        return ExtendedBands(Recurrence[], entries, JacEntry[], row_eq, Dict{String, String}())
+        isempty(act) &&
+            return ExtendedBands(Recurrence[], entries, JacEntry[], row_eq, Dict{String, String}())
+        rec_rows = JacEntry[]
+        for r in act
+            append!(rec_rows, _steps_row(st, r.name, src_obs[r.name], st.inline, get(ctx.shapes, r.name, Int[])))
+        end
+        for en in rec_rows
+            # every self band is a lag back along the axis, or refused
+            en.u == en.v && _lag(act[findfirst(r -> r.name == en.u, act)], en.band)
+        end
+        _check_uncoupled(act, rec_rows)
+        if _closed_axis(wrt)
+            foreach(en -> en.v in tset && _check_closed_columns(en), rec_rows)
+        end
+        return ExtendedBands(act, entries, rec_rows, row_eq, info.transfer)
     end
     obs = inlinable_observed(obs, sv.equations, Set{String}(vcat(targets, seed)))
     if !isempty(recs)

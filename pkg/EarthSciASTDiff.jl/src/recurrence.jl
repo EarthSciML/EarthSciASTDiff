@@ -575,7 +575,7 @@ function _compose(outer::Band, inner::Band, shape_v::Vector{Int})
     end
     (any(((lo, hi),) -> hi < lo, rows) || any(((_, lo, hi),) -> hi < lo, ctr)) && return nothing
     bound = Set{String}()
-    _binder_names!(inner.coef, bound)
+    inner.coef === nothing || _binder_names!(inner.coef, bound)
     foreach(c -> _binder_names!(c, bound), inner.cidx)
     inner.guard === nothing || _binder_names!(inner.guard, bound)
     read = Set{String}()
@@ -597,7 +597,9 @@ function _compose(outer::Band, inner::Band, shape_v::Vector{Int})
     )
     b = Band(
         rows, copy(outer.ridx), ASTExpr[_subst_free(c, sigma) for c in inner.cidx],
-        _simp(mul(outer.coef, _subst_free(inner.coef, sigma))), vcat(ctr, extra), guard
+        # structure-only (spec §2.1): a band without a coefficient composes to one
+        outer.coef === nothing || inner.coef === nothing ? nothing :
+            _simp(mul(outer.coef, _subst_free(inner.coef, sigma))), vcat(ctr, extra), guard
     )
     return _tidy(b)
 end
