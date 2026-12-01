@@ -1071,6 +1071,18 @@ pub(crate) fn materialize(ctx: &Ctx, ext: &ExtendedBands) -> R<Vec<JacEntry>> {
 
 /// [`materialize`], with the row equation of each entry.
 pub(crate) fn materialize_eq(ctx: &Ctx, ext: &ExtendedBands) -> R<(Vec<JacEntry>, Vec<usize>)> {
+    materialize_eq_in(ctx, ext, false)
+}
+
+/// [`materialize_eq`]; with `structure` (the structure-only pass, spec
+/// §2.1) each `dV/dx` has its pieces that differ only in their `where`
+/// coalesced before it is composed with the rows (coalesce.rs), so the
+/// composites are not multiplied by them.
+pub(crate) fn materialize_eq_in(
+    ctx: &Ctx,
+    ext: &ExtendedBands,
+    structure: bool,
+) -> R<(Vec<JacEntry>, Vec<usize>)> {
     let names = &ext.transfer;
     let mut memo: HashMap<String, Vec<JacEntry>> = HashMap::new();
     let mut out: Vec<JacEntry> = Vec::new();
@@ -1093,7 +1105,7 @@ pub(crate) fn materialize_eq(ctx: &Ctx, ext: &ExtendedBands) -> R<(Vec<JacEntry>
             None => group.push((false, en.clone())),
             Some(rec) => {
                 let shape = ctx.shapes.get(&rec.name).cloned().unwrap_or_default();
-                for d in total(rec, ext, ctx, names, &mut memo)? {
+                for d in total(rec, ext, ctx, names, &mut memo, structure)? {
                     if let Some(b) = compose(&en.band, &d.band, &shape)? {
                         group.push((
                             true,
@@ -1124,6 +1136,7 @@ fn total(
     ctx: &Ctx,
     names: &HashMap<String, String>,
     memo: &mut HashMap<String, Vec<JacEntry>>,
+    structure: bool,
 ) -> R<Vec<JacEntry>> {
     if let Some(t) = memo.get(&rec.name) {
         return Ok(t.clone());
@@ -1140,7 +1153,7 @@ fn total(
             Some(w) => {
                 let sw = ctx.shapes.get(&w.name).cloned().unwrap_or_default();
                 let mut v = Vec::new();
-                for d in total(w, ext, ctx, names, memo)? {
+                for d in total(w, ext, ctx, names, memo, structure)? {
                     if let Some(b) = compose(&en.band, &d.band, &sw)? {
                         v.push(JacEntry {
                             u: en.u.clone(),
@@ -1161,6 +1174,9 @@ fn total(
                 });
             }
         }
+    }
+    if structure {
+        out = crate::coalesce::coalesce_entries(out, ctx.refs.as_deref())?;
     }
     memo.insert(rec.name.clone(), out.clone());
     Ok(out)

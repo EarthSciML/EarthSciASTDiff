@@ -504,7 +504,10 @@ end
             @test all(c -> issubset(EarthSciAST.free_variables(c), bound), en.band.cidx)
         end
         ep = jacobian_bands(sv; wrt = :parameters, coefficients = co)
-        @test !isempty(ep) && all(en -> en.v == "p", ep)
+        # structure-only keeps the zero entry on `jj` that the full mode drops
+        # (spec §2.1, item 1) where it composes through named steps
+        @test !isempty(ep) && all(en -> en.v == "p" || (!co && en.v == "jj"), ep)
+        @test any(en -> en.v == "p", ep)
         for en in ep
             bound = Set{String}(r for r in en.band.ridx if r isa String)
             union!(bound, first.(en.band.contracted))
