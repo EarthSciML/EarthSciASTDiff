@@ -361,6 +361,43 @@ end
     @test g ≈ gx rtol = 1.0e-12
 end
 
+# An array observed defined directly by a reference to an alias definition
+# whose body is itself a reference (`column_cell_center(ze) =
+# nonuniform_cell_center(xe = ze)`, as EqWeFiC's geometry library writes it):
+# the alias reads the referenced definition's extents and bands at its
+# bindings, so its row has the structure of the row that reads the direct
+# reference, the Jacobian matches the expanded document's, and the bands and
+# structure are the goldens every binding matches.
+@testset "operator references: an array observed through an alias definition" begin
+    file = fixture("ref_alias_array.esm")
+    flat = EarthSciAST.flatten(file)
+    expanded = EarthSciAST.expand_flattened_refs(flat)
+    sv = sysview(flat)
+    so = jacobian_bands(sv; coefficients = false)
+    row(u) = [
+        (
+            en.v == u ? "self" : en.v,
+            stable_json(filter(kv -> !(kv[1] in ("row", "col")), EarthSciASTDiff.serialize_band(en))),
+        )
+            for en in so if en.u == u
+    ]
+    @test row("M.u") == row("M.v")
+    @test any(en -> (en.u, en.v) == ("M.u", "M.w"), so)
+    goldens = joinpath(@__DIR__, "..", "..", "..", "tests", "goldens")
+    @test stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in so]) ==
+        read(joinpath(goldens, "ref_alias_array.structure.bands.json"), String)
+    entries = jacobian_bands(sv)
+    @test stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in entries]) ==
+        read(joinpath(goldens, "ref_alias_array.bands.json"), String)
+    f!, u0, p, _, _ = tw_build(flat)
+    u = u0 .* (0.5 .+ rand(length(u0)))
+    J = doc_jacobian(flat; u = u, p = p)
+    Je = doc_jacobian(expanded; u = u, p = p)
+    @test J.pattern == Je.pattern
+    @test Matrix(J.J) ≈ Matrix(Je.J) rtol = 1.0e-12
+    @test Matrix(J.J) ≈ Matrix(ad_jacobian(f!, u, p, 0.0)) rtol = 1.0e-10 atol = 1.0e-14
+end
+
 @testset "operator references: a scalar body's value parameters stay in its own pass" begin
     E = EarthSciASTDiff
     ip() = get(task_local_storage(), :esad_index_params, nothing)
