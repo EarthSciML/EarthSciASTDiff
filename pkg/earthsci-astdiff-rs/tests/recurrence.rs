@@ -702,7 +702,7 @@ fn point_set(
 /// bands through the observed graph (named steps, §4.6) with the recurrence
 /// a column, so it stays linear in the chain's length: 40 observed deep, the
 /// entries are the 3-deep chain's, byte for byte, and their points are the
-/// full mode's (the full mode inlines; it runs on the shallow chain only).
+/// full mode's (the full mode composes the same way; see below).
 #[test]
 fn structure_through_a_recurrence_is_linear_in_the_observed_graph() {
     let so = |depth: usize| {
@@ -730,6 +730,167 @@ fn structure_through_a_recurrence_is_linear_in_the_observed_graph() {
     // a loaded machine one is flaky, and an exponential pass never returns,
     // which the job's timeout catches
     assert_eq!(so(40).0, shallow);
+}
+
+/// [`deep_chain`] with `o_{n+1} = cos(o_n)·o_n`, so its values and
+/// derivatives stay of order one.
+fn deep_chain_c(depth: usize) -> Value {
+    let mut doc = deep_chain(depth);
+    let eqs = doc["models"]["R"]["equations"].as_array_mut().unwrap();
+    for eq in eqs.iter_mut().take(depth).skip(1) {
+        let on = eq["rhs"]["expr"]["args"][1].clone();
+        eq["rhs"]["expr"] = o("*", vec![o("cos", vec![on.clone()]), on]);
+    }
+    doc
+}
+
+/// In full mode too the bands through an active recurrence are composed
+/// through the observed graph, each coefficient reading the named
+/// intermediates (spec §4.6), and the recurrence rows composed through the
+/// transfer (§4.5) and the sweeps (§9.7): 30 observed deep (2^30 leaves
+/// unfolded), the materialized Jacobian and the tangent sweeps match
+/// central differences of the source, which EarthSciAST evaluates, and the
+/// adjoint sweeps the tangent ones (recurrence_test.jl checks the same
+/// against AD).
+#[test]
+fn full_mode_through_a_recurrence_is_linear_in_the_observed_graph() {
+    for depth in [3, 30] {
+        let src = deep_chain_c(depth);
+        let file = earthsci_ast::load_document(&src).unwrap();
+        let sv = sysview(&file, None).unwrap();
+        let cells = column_cells(&sv, Wrt::States, None).unwrap();
+        let u: Vec<f64> = (0..4).map(|k| 0.3 + 0.1 * (k + 1) as f64).collect();
+        let w: Vec<f64> = (0..4).map(|k| 0.3 + 0.1 * (k + 5) as f64).collect();
+        let env = Env {
+            states: HashMap::from([("x".to_string(), json!(u)), ("y".to_string(), json!(w))]),
+            params: HashMap::new(),
+            t: 0.0,
+        };
+        let sweep = doc_jacobian(&file, None, Wrt::States, None, &env).unwrap();
+        let mat = materialized_of(&file, Wrt::States, &env);
+        assert_eq!(sweep.len(), mat.len(), "depth {depth}: key sets");
+        let ev = DocEval::new(&src, "R", &env);
+        for col in &cells {
+            let h = 1e-6;
+            let x0 = state_value(&env, col);
+            let up = ev.call(&HashMap::from([(col.clone(), x0 + h)]));
+            let dn = ev.call(&HashMap::from([(col.clone(), x0 - h)]));
+            for row in &cells {
+                let fd = (up.at(row) - dn.at(row)) / (2.0 * h);
+                let key = (row.clone(), col.clone());
+                let j = sweep.get(&key).copied().unwrap_or(0.0);
+                let m = mat.get(&key).copied().unwrap_or(0.0);
+                assert!(
+                    (j - fd).abs() <= 1e-7 * (1.0 + fd.abs()),
+                    "depth {depth} J[{row}, {col}] = {j}, central difference {fd}"
+                );
+                assert!(
+                    (m - j).abs() <= 1e-12 * (1.0 + j.abs()),
+                    "{key:?}: {m} vs {j}"
+                );
+            }
+        }
+        let lam: HashMap<String, f64> = cells
+            .iter()
+            .enumerate()
+            .map(|(n, c)| (c.clone(), (0.7 * n as f64 + 0.3).sin()))
+            .collect();
+        let vjp = doc_vjp(&file, None, Wrt::States, None, &env, &lam).unwrap();
+        for c in &cells {
+            let want: f64 = cells
+                .iter()
+                .map(|r| lam[r] * sweep.get(&(r.clone(), c.clone())).copied().unwrap_or(0.0))
+                .sum();
+            assert!(
+                (vjp[c] - want).abs() <= 1e-12 * (1.0 + want.abs()),
+                "{c}: {} vs {want}",
+                vjp[c]
+            );
+        }
+    }
+}
+
+/// A pair `(a1, a1)` through an active recurrence inlines its first pass (its
+/// coefficients are differentiated again), while the plain `a1` pass
+/// composes through named steps: emitted beside the plain block, the pair
+/// block is the one emitted alone (recurrence_test.jl).
+#[test]
+fn a_same_axis_pair_never_reuses_the_plain_pass() {
+    use earthsci_astdiff::{jacobian_blocks, BlockWrt};
+    let file = earthsci_ast::load_document(&deep_chain_c(3)).unwrap();
+    let pair = BlockWrt::Pair(Wrt::States, Wrt::States);
+    let both = jacobian_blocks(
+        &file,
+        None,
+        &[BlockWrt::Axis(Wrt::States), pair],
+        None,
+        false,
+        12,
+    )
+    .unwrap();
+    let alone = jacobian_blocks(&file, None, &[pair], None, false, 12).unwrap();
+    assert!(!both[1]["entries"].as_array().unwrap().is_empty());
+    assert_eq!(stable_json(&both[1]), stable_json(&alone[0]));
+}
+
+/// `V[k − L]` with `L = 1`: the self bands inline the observed a column
+/// index reads, so the lag is the literal 1 and the bands are those of the
+/// literal lag (recurrence_test.jl).
+#[test]
+fn a_lag_through_a_constant_observed() {
+    let k = || json!("k");
+    let body = |lag: Value| {
+        o(
+            "ifelse",
+            vec![
+                o("<=", vec![k(), json!(1)]),
+                ix("x", vec![json!(1)]),
+                o(
+                    "+",
+                    vec![
+                        ix("x", vec![k()]),
+                        o("*", vec![json!(0.5), ix("V", vec![o("-", vec![k(), lag])])]),
+                    ],
+                ),
+            ],
+        )
+    };
+    let lit = recdoc(body(json!(1)));
+    let mut obs = recdoc(body(json!("L")));
+    obs["models"]["R"]["variables"]["L"] = json!({"type": "unknown"});
+    obs["models"]["R"]["equations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"lhs": "L", "rhs": 1}));
+    let structure = |doc: &Value| {
+        let file = earthsci_ast::load_document(doc).unwrap();
+        let es = earthsci_astdiff::jacobian_structure(&file, None, Wrt::States).unwrap();
+        stable_json(&Value::Array(
+            es.iter()
+                .map(earthsci_astdiff::serialize_structure_band)
+                .collect(),
+        ))
+    };
+    assert_eq!(structure(&obs), structure(&lit));
+    let points = |doc: &Value| {
+        let file = earthsci_ast::load_document(doc).unwrap();
+        let mut out = std::collections::BTreeSet::new();
+        for en in jacobian_bands(&file, None, Wrt::States).unwrap() {
+            foreach_point(&en.band, &mut |cell, _, _, cidx| {
+                out.insert((en.u.clone(), cell.to_vec(), en.v.clone(), cidx.to_vec()));
+                Ok(())
+            })
+            .unwrap();
+        }
+        out
+    };
+    assert_eq!(points(&obs), points(&lit));
+    // the transfer recurrence (built from the self bands) is the literal lag's
+    let block = |doc: &Value| {
+        let file = earthsci_ast::load_document(doc).unwrap();
+        stable_json(&earthsci_astdiff::jacobian_block(&file, None, Wrt::States, false, 12).unwrap())
+    };
+    assert_eq!(block(&obs), block(&lit));
 }
 
 /// `V` and `W` each read themselves and each other one level back: one

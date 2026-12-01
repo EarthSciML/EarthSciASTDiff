@@ -193,13 +193,15 @@ _recurrence(ext::ExtendedBands, v::String) =
 _is_recurrence(ext::ExtendedBands, v::String) = any(r -> r.name == v, ext.recurrences)
 
 # The first-order passes of one emission (`jacobian_document`), and the
-# structure class of each. A pass depends only on its axis and the inlining
-# seed a second axis adds (`_bands2`); that seed changes nothing when the
-# second axis is the first, so such a pair shares the plain pass's key: a
-# document asking for `:states` and `(:states, :states)` differentiates the
-# system once. Every other pair keeps its own pass, the time axis's included:
-# time is pruned from `{t} ∪ seed` like the other axes, so the second axis's
-# seed can follow an observed the plain time pass leaves an opaque read.
+# structure class of each. A pass is keyed by its axis and the pair it is the
+# first pass of (`nothing` for a plain block). A pair reaches this memo only
+# through an active recurrence (`_bands2`, `_pair_extended`), where its first
+# pass inlines and the plain pass composes through named steps (§4.6): a pair
+# `(a1, a1)` never shares the plain `a1` pass, whose coefficients read named
+# intermediates `_bands2` cannot see through. Every pair keeps its own pass,
+# the time axis's included: time is pruned from `{t} ∪ seed` like the other
+# axes, so the second axis's seed can follow an observed the plain time pass
+# leaves an opaque read.
 struct _FirstOrder
     ext::Dict{Tuple{Symbol, Union{Nothing, Symbol}}, ExtendedBands}
     bands::Dict{Tuple{Symbol, Union{Nothing, Symbol}}, Vector{JacEntry}}
@@ -218,17 +220,15 @@ function _rec_info!(memo::_FirstOrder, sv::SysView)
     return memo.info[]
 end
 
-function _memo_key(memo::_FirstOrder, sv::SysView, a1::Symbol, a2)
-    a2 === a1 && return (a1, nothing)
-    return (a1, a2)
-end
+_memo_key(memo::_FirstOrder, sv::SysView, a1::Symbol, a2) = (a1, a2)
 
 # The extended `a1` pass seeded with `seed`.
 function _first_order_ext!(memo::_FirstOrder, sv::SysView, a1::Symbol, a2, forcing, seed = String[])
     return get!(memo.ext, _memo_key(memo, sv, a1, a2)) do
         info = _rec_info!(memo, sv)
         _extended_pass(
-            sv, info.ctx, info.obs, a1, forcing, seed; info = info, companions = a2 === nothing
+            sv, info.ctx, info.obs, a1, forcing, seed; info = info, companions = a2 === nothing,
+            rec_steps = a2 === nothing
         )
     end
 end
@@ -337,7 +337,12 @@ function extended_bands(
     obs = _observed_defs(sv)
     seed = second === nothing || second == wrt ? String[] :
         _targets(sv, Symbol(second), forcing, obs)
-    return _extended_pass(sv, _ctx(sv), obs, wrt, forcing, seed; companions = isempty(seed))
+    # a pair's first pass as the pair's driver runs it (`_first_order_ext!`),
+    # even when `second == wrt`: through an active recurrence it inlines
+    return _extended_pass(
+        sv, _ctx(sv), obs, wrt, forcing, seed;
+        companions = second === nothing, rec_steps = second === nothing
+    )
 end
 
 # The extended first-order system of one pass (§4.5): the bands of every
@@ -351,7 +356,7 @@ end
 function _extended_pass(
         sv::SysView, ctx::Ctx, obs, wrt::Symbol, forcing, seed;
         coefficients::Bool = true, info::_RecInfo = _rec_info(sv, obs, ctx),
-        companions::Bool = false, steps::Bool = true
+        companions::Bool = false, steps::Bool = true, rec_steps::Bool = true
     )
     src_obs = obs
     # declared scalars that are not observed: an elementwise observed read at
@@ -361,15 +366,18 @@ function _extended_pass(
     tset = Set{String}(targets)
     recs = info.recs
     act = isempty(recs) ? Recurrence[] : _active(recs, obs, union(tset, seed))
-    # Structure-only (spec §2.1) runs without coefficients. Through an active
-    # recurrence it composes its bands through the observed graph like any
-    # structure-only pass (named steps, below), each active recurrence a
-    # column, and the transfer composition (§4.5, `materialize`) reads only
-    # their structure. Only a pass that must inline (a pair's first pass, or
-    # without named steps) runs in full there, and the caller drops the
-    # coefficients: inlining unfolds every shared observed into every row that
-    # reads it, which on a deep observed graph grows exponentially.
-    rec_steps = !coefficients && !isempty(act) && steps && isempty(seed) && wrt != :time
+    # Through an active recurrence a single axis composes its bands through
+    # the observed graph like any other pass (named steps, below), each active
+    # recurrence a column and a row of its own (`rec_rows`); the transfer
+    # composition (§4.5, `materialize`) and the sweeps (§9.7) read those rows,
+    # their coefficients reading the named intermediates. Inlining instead
+    # would unfold every shared observed into every row that reads it, which
+    # on a deep observed graph grows exponentially. A pair's first pass
+    # (`seed`, or `rec_steps = false` from a pair's driver) still inlines: its
+    # coefficients are differentiated again. Structure-only (spec §2.1) runs
+    # without coefficients except on that inlining path, where the caller
+    # drops them.
+    rec_steps = rec_steps && !isempty(act) && steps && isempty(seed) && wrt != :time
     co = coefficients || (!isempty(act) && !rec_steps)
     # A single time axis keeps the chain through the observed that move with
     # `t` as named steps (spec §4.2, companions.jl): each is a column of the
@@ -447,9 +455,10 @@ function _extended_pass(
         if _closed_axis(wrt)
             foreach(en -> en.v in tset && _check_closed_columns(en), entries)
         end
-        co && (entries = _intern_entries(entries, _Interner()))
-        isempty(act) &&
+        if isempty(act)
+            co && (entries = _intern_entries(entries, _Interner()))
             return ExtendedBands(Recurrence[], entries, JacEntry[], row_eq, Dict{String, String}())
+        end
         rec_rows = JacEntry[]
         for r in act
             append!(rec_rows, _steps_row(st, r.name, src_obs[r.name], st.inline, get(ctx.shapes, r.name, Int[])))
@@ -461,6 +470,12 @@ function _extended_pass(
         _check_uncoupled(act, rec_rows)
         if _closed_axis(wrt)
             foreach(en -> en.v in tset && _check_closed_columns(en), rec_rows)
+        end
+        if co
+            # one object per distinct subtree across both lists, as below
+            t = _Interner()
+            entries = _intern_entries(entries, t)
+            rec_rows = _intern_entries(rec_rows, t)
         end
         return ExtendedBands(act, entries, rec_rows, row_eq, info.transfer)
     end
