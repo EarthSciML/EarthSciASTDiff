@@ -28,6 +28,14 @@ end
     @test maximum(abs.(Matrix(res.J) .- Jp_ad)) ≤ 1.0e-12
 end
 
+@testset "oracle: elementwise product and quotient" begin
+    file = fixture("elementwise_quotient.esm")
+    f!, u, p, _, _ = tw_build(file)
+    res = doc_jacobian(file; u = u, p = p)
+    @test res.J ≈ ad_jacobian(f!, u, p, 0.0)
+    @test res.pattern == Diagonal(trues(length(u)))
+end
+
 @testset "oracle: several points" begin
     file = fixture("bd_chem.esm")
     f!, u0, p, _, _ = tw_build(file)

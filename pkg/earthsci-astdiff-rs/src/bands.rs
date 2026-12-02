@@ -766,6 +766,9 @@ fn bands_array(
         }
         "*" => {
             let arr: Vec<&Expr> = n.args.iter().filter(|x| is_array_expr(x, ctx)).collect();
+            if arr.len() > 1 {
+                return bands_array(out, &cells(e, ctx, shape_u)?, v, ctx, shape_u, scale, co);
+            }
             let sc: Vec<&Expr> = n.args.iter().filter(|x| !is_array_expr(x, ctx)).collect();
             if arr.len() != 1 {
                 return Err(BandError(format!(
@@ -783,10 +786,7 @@ fn bands_array(
             sc2.extend(sc.into_iter().cloned());
             bands_array(out, arr[0], v, ctx, shape_u, &sc2, co)?;
         }
-        "/" => {
-            if is_array_expr(&n.args[1], ctx) {
-                return Err(BandError("array-valued divisor at array level".into()));
-            }
+        "/" if !is_array_expr(&n.args[1], ctx) => {
             let mut sc = scale.to_vec();
             sc.push(op("/", vec![Expr::Integer(1), n.args[1].clone()]));
             bands_array(out, &n.args[0], v, ctx, shape_u, &sc, co)?;
@@ -854,8 +854,8 @@ fn cells(e: &Expr, ctx: &Ctx, shape_u: &[i64]) -> R<Expr> {
 /// read per cell (bands.jl `_bands_ifelse!`, spec §3.5: a branch holds a
 /// `makearray` or `faq`). It selects a whole array, so each branch bands as
 /// itself: at array level, or per cell ([`cells`]) where the array-level
-/// calculus refuses an elementwise branch (`u * w`, `u / w`), or broadcast
-/// where the branch is a scalar. Each of its bands is gated by the
+/// calculus refuses an elementwise branch, or broadcast where the branch
+/// is a scalar. Each of its bands is gated by the
 /// condition as the scalar rule `ifelse(c, d[a], d[b])` gates it:
 /// `ifelse(c, coef, 0)` for `a`'s, `ifelse(c, 0, coef)` for `b`'s. The
 /// condition carries no derivative; its reads are structural, the sites of

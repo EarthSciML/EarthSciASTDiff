@@ -363,6 +363,13 @@ given by an integer extent, or a synthetic lift index set, §4.2): those
 align by position, which needs equal rank. A `faq`, `makearray`, `index` or
 operator reference indexes its operands itself and is read as written.
 
+**An elementwise product of arrays or a quotient with an array divisor
+is read per cell.** Each array operand is indexed at the row's cell,
+aligned as above, and the scalar product or quotient rule (§3.2) applies.
+For example, `-(ray*u)/h` over one index set reads
+`-(ray[i]*u[i])/h[i]` in row `i`. A nested array constructor
+(`faq` or `makearray`) that cannot take a per-cell index is refused.
+
 **An array-level `ifelse` with a scalar condition selects a whole array.**
 An `ifelse` in an array-level position is read in one of three ways. A
 scalar-valued one (`D(c) = -k·c + ifelse(t > t0, e·r, 0)`, every operand
@@ -377,8 +384,8 @@ is a scalar and one of whose branches holds a `makearray` or `faq`, into
 which no per-cell index can be pushed (`D(T) = ifelse(mask == 1, <a
 makearray/faq column operator>, 0)`), is differentiated branch by branch:
 each branch as itself — at array level, or per cell where it is elementwise
-and the array-level calculus refuses it (`u·w`, `u/w`, `T[1]·s` with
-respect to `T`), or as a broadcast where it is a scalar — and each band of
+and the array-level calculus refuses it (`T[1]·s` with respect to `T`), or
+as a broadcast where it is a scalar — and each band of
 `a` takes the coefficient `ifelse(c, coef, 0)`, each band of `b` the
 coefficient `ifelse(c, 0, coef)`: the scalar rule `ifelse(c, d[a], d[b])`
 band by band. The pattern is the union of both branches' bands (§2); a

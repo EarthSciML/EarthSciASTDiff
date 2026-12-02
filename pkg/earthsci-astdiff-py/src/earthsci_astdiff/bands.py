@@ -427,6 +427,9 @@ def _bands_array(out, e: Expr, v: str, ctx: Ctx, shape_u, scale, co: bool) -> No
         _bands_array(out, e.args[0], v, ctx, shape_u, [*scale, -1], co)
     elif o == "*":
         arr = [x for x in e.args if is_array_expr(x, ctx)]
+        if len(arr) > 1:
+            _bands_array(out, _cells(e, ctx, shape_u), v, ctx, shape_u, scale, co)
+            return
         sc = [x for x in e.args if not is_array_expr(x, ctx)]
         if len(arr) != 1:
             raise BandError(
@@ -436,9 +439,7 @@ def _bands_array(out, e: Expr, v: str, ctx: Ctx, shape_u, scale, co: bool) -> No
         if any(occurs_var(x, v) for x in sc):
             raise BandError(f"scalar factor depends on `{v}` in an array-level product")
         _bands_array(out, arr[0], v, ctx, shape_u, scale + sc, co)
-    elif o == "/":
-        if is_array_expr(e.args[1], ctx):
-            raise BandError("array-valued divisor at array level")
+    elif o == "/" and not is_array_expr(e.args[1], ctx):
         _bands_array(out, e.args[0], v, ctx, shape_u, [*scale, op("/", 1, e.args[1])], co)
     elif o == "makearray":
         _bands_makearray(out, e, v, ctx, scale, co)
@@ -483,10 +484,10 @@ def _bands_ifelse(out, e: ExprNode, v: str, ctx: Ctx, shape_u, scale, co: bool) 
     cannot be read per cell (bands.jl ``_bands_ifelse!``, spec §3.5: a
     branch holds a ``makearray`` or ``faq``). It selects a whole array, so
     each branch bands as itself: at array level, or per cell (``_cells``)
-    where the array-level calculus refuses an elementwise branch (``u * w``,
-    ``u / w``), or broadcast where the branch is a scalar. Each of its bands
-    is gated by the condition as the scalar rule ``ifelse(c, d[a], d[b])``
-    gates it: ``ifelse(c, coef, 0)`` for ``a``'s, ``ifelse(c, 0, coef)``
+    where the array-level calculus refuses an elementwise branch, or broadcast
+    where the branch is a scalar. Each of its bands is gated by the condition
+    as the scalar rule ``ifelse(c, d[a], d[b])`` gates it:
+    ``ifelse(c, coef, 0)`` for ``a``'s, ``ifelse(c, 0, coef)``
     for ``b``'s. The condition carries no derivative; its reads are
     structural, the sites of ``ifelse(c, 0, 0)`` broadcast over the rows (a
     band in the structure-only mode, a zero dropped in the full one)."""

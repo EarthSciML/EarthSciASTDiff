@@ -504,6 +504,9 @@ function _bands_array!(
         _bands_array!(out, e.args[1], v, ctx, shape_u, vcat(scale, [lit(-1)]), co)
     elseif o == "*"
         arr = [x for x in e.args if is_array_expr(x, ctx)]
+        if length(arr) > 1
+            return _bands_array!(out, _cells(e, ctx, shape_u), v, ctx, shape_u, scale, co)
+        end
         sc = [x for x in e.args if !is_array_expr(x, ctx)]
         length(arr) == 1 || throw(
             BandError(
@@ -517,9 +520,7 @@ function _bands_array!(
             )
         )
         _bands_array!(out, arr[1], v, ctx, shape_u, vcat(scale, sc), co)
-    elseif o == "/"
-        is_array_expr(e.args[2], ctx) &&
-            throw(BandError("array-valued divisor at array level"))
+    elseif o == "/" && !is_array_expr(e.args[2], ctx)
         _bands_array!(
             out, e.args[1], v, ctx, shape_u,
             vcat(scale, [op("/", lit(1), e.args[2])]), co
@@ -565,8 +566,8 @@ end
 # cannot be read per cell (a branch holds a `makearray` or `faq`, which no
 # index can be pushed into). It selects a whole array, so each branch bands
 # as itself: at array level, or per cell (`_cells`) where the array-level
-# calculus refuses an elementwise branch (`u * w`, `u / w`), or broadcast
-# where the branch is a scalar. Each of its bands is gated by
+# calculus refuses an elementwise branch, or broadcast where the branch
+# is a scalar. Each of its bands is gated by
 # the condition, as the scalar rule `ifelse(c, d[a], d[b])` (§3.2) gates it:
 # `ifelse(c, coef, 0)` for `a`'s, `ifelse(c, 0, coef)` for `b`'s. The pattern
 # is the union of the branches (§2). The condition carries no derivative; its

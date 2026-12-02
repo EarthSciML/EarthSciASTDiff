@@ -12,6 +12,7 @@ using EarthSciASTDiff: _evaluation_document, lhs_state
             "contracting_observed", "tgrad_photolysis", "forcing_bracket",
             "filtered_scan", "semiring_reduce", "faq_operand_list",
             "pre_operator", "array_ifelse", "array_ifelse_cells",
+            "elementwise_quotient",
         )
         file = fixture("$name.esm")
         sv = sysview(file, first(keys(file.models)))

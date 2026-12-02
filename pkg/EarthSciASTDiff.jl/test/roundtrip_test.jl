@@ -51,6 +51,7 @@ end
             "contracting_observed", "tgrad_photolysis", "forcing_bracket",
             "filtered_scan", "semiring_reduce", "faq_operand_list",
             "pre_operator", "array_ifelse", "array_ifelse_cells",
+            "elementwise_quotient",
         )
         file = fixture("$name.esm")
         entries = jacobian_bands(file, first(keys(file.models)))
