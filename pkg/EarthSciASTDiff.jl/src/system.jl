@@ -216,8 +216,9 @@ end
 # bare elementwise equation spans the UNION of its named operands' index
 # sets, in order of first appearance (`k = a + b` with `a: [lon]`, `b:
 # [lat]` spans `[lon, lat]`). When every array operand on its value path
-# names its index sets, the observed takes them as its axes and extents;
-# otherwise (an anonymous operand: a `faq` over inline intervals, a
+# names its index sets (a `faq` over `{"from": X}` ranges names them too),
+# the observed takes them as its axes and extents; otherwise (an anonymous
+# operand: a `faq` over inline intervals, a
 # `makearray`, a literal array, a shape op) it keeps none and is read as
 # before.
 const _NOT_ELEMENTWISE = Set(["faq", "makearray", "const", "reshape", "transpose", "concat", "broadcast"])
@@ -253,6 +254,36 @@ function _undeclared_axes!(shapes, axes, sv::SysView, isets)
                 bx === nothing && return nothing
                 return length(e.args) - 1 == length(bx) ? String[] : nothing
             end
+            # A `faq` whose every output index ranges `{"from": X}` names those
+            # index sets, in `output_idx` order, and one with no output indices
+            # is a scalar (esm-spec §4.3.4 rule 2, esm-libraries-spec §4.7.5
+            # shape inference): the per-cell `faq` flatten writes for an
+            # elementwise application (esm-spec §9.6.11), such as a 0-D
+            # component's coefficient lifted over a column. A ragged range
+            # (`{"from": X, "of": [...]}`) is not the dense axis X, and a set
+            # named twice (`[x, x]`) would collapse in the union below, so
+            # either keeps the `faq` anonymous.
+            if e.op == "faq"
+                oi = e.output_idx === nothing ? Any[] : e.output_idx
+                out = String[]
+                for i in oi
+                    r = e.ranges === nothing ? nothing : get(e.ranges, string(i), nothing)
+                    if r isa IndexSetRef && isempty(r.of)
+                        x = String(r.from)
+                    elseif r isa AbstractDict && haskey(r, "from") &&
+                            isempty(something(get(r, "of", nothing), ()))
+                        x = String(r["from"])
+                    else
+                        return nothing
+                    end
+                    x in out && return nothing
+                    push!(out, x)
+                end
+                return out
+            end
+            # A `const` whose value is a number (not a boolean) is a scalar.
+            e.op == "const" &&
+                return e.value isa Number && !(e.value isa Bool) ? String[] : nothing
             (e.op in _NOT_ELEMENTWISE || _is_ref(e)) && return nothing
             out = String[]
             for a in e.args

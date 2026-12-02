@@ -233,8 +233,9 @@ def _undeclared_axes(shapes: dict, axes: dict, sv, isets: dict) -> None:
     """esm-spec §4.3.4: an observed declared without a shape and defined by a
     bare elementwise equation spans the UNION of its named operands' index
     sets, in order of first appearance. When every array operand on its
-    value path names its index sets, the observed takes them as its axes and
-    extents; otherwise it keeps none (system.jl ``_undeclared_axes!``)."""
+    value path names its index sets (a ``faq`` over ``{"from": X}`` ranges
+    names them too), the observed takes them as its axes and extents;
+    otherwise it keeps none (system.jl ``_undeclared_axes!``)."""
     defs: dict = {}
     for eq in sv.equations:
         n = lhs_definition(eq)
@@ -273,6 +274,28 @@ def _undeclared_axes(shapes: dict, axes: dict, sv, isets: dict) -> None:
                 if bx is None:
                     return None
                 return [] if len(e.args) - 1 == len(bx) else None
+            # A `faq` whose every output index ranges `{"from": X}` names those
+            # index sets, in `output_idx` order, and one with no output indices
+            # is a scalar (esm-spec §4.3.4 rule 2, esm-libraries-spec §4.7.5):
+            # the per-cell `faq` flatten writes for an elementwise application.
+            # A ragged range (`{"from": X, "of": [...]}`) is not the dense axis
+            # X, and a set named twice (`[x, x]`) would collapse in the union
+            # below, so either keeps the `faq` anonymous.
+            if e.op == "faq":
+                out = []
+                for i in getattr(e, "output_idx", None) or []:
+                    r = (getattr(e, "ranges", None) or {}).get(str(i))
+                    if not (isinstance(r, dict) and "from" in r) or r.get("of"):
+                        return None
+                    x = str(r["from"])
+                    if x in out:
+                        return None
+                    out.append(x)
+                return out
+            # A `const` whose value is a number (not a boolean) is a scalar.
+            if e.op == "const":
+                v = getattr(e, "value", None)
+                return [] if isinstance(v, (int, float)) and not isinstance(v, bool) else None
             if e.op in _NOT_ELEMENTWISE or e.op in _REF_OPS:
                 return None
             out: list = []

@@ -147,3 +147,95 @@ def test_align_whole_refuses_a_foreign_index_set():
     )
     with pytest.raises(BandError, match="whose index set `z` `s` is not shaped over"):
         align_whole(ExprNode(op="+", args=["s", "p"]), "s", ctx)
+
+
+def _faq_k(d):
+    """`k` as flatten writes a 0-D component's coefficient lifted over the
+    column: an observed declared without a shape whose definition is the
+    per-cell ``faq`` over ``{"from": x}`` (esm-spec §9.6.11)."""
+    m = d["models"]["Box"]
+    m["variables"]["k"] = {"type": "unknown"}
+    m["variables"]["k0"] = {"type": "parameter", "shape": ["x"], "default": 0.3}
+    m["equations"].append(
+        {
+            "lhs": "k",
+            "rhs": {
+                "op": "faq",
+                "output_idx": ["i"],
+                "args": [],
+                "ranges": {"i": {"from": "x"}},
+                "expr": {"op": "index", "args": ["k0", "i"]},
+            },
+        }
+    )
+
+
+def test_elementwise_aligned_undeclared_faq_operand(valid_dir):
+    # the faq names `x`, so `w` reads `k` at a cell aligned by name; with `w`
+    # undeclared too and a numeric `const` among its operands, `w` still spans
+    # [x, y] (esm-spec §4.3.4 rule 2): both give the declared golden
+    golden = (valid_dir.parent / "goldens" / "elementwise_aligned.bands.json").read_text()
+
+    def bands(edit):
+        return stable_json(
+            [serialize_band(e) for e in jacobian_bands(_variant(valid_dir, edit), "Box")]
+        )
+
+    assert bands(_faq_k) == golden
+
+    def both(d):
+        _faq_k(d)
+        m = d["models"]["Box"]
+        del m["variables"]["w"]["shape"]
+        m["equations"][0]["rhs"]["args"].append({"op": "const", "args": [], "value": 2.0})
+
+    assert bands(both) == golden
+
+
+def test_undeclared_axes_leave_repeated_ragged_and_boolean_anonymous(valid_dir):
+    # a `faq` naming one index set twice (`kk` over [x, x], which the union
+    # would collapse to [x] and read on its diagonal), a `faq` over a ragged
+    # range (`ke`, whose `e` is the `of`-dependent inner set, not the dense
+    # axis y) and a boolean `const` stay anonymous, and so do the undeclared
+    # observeds over them (system.jl `_undeclared_axes!`)
+    def edit(d):
+        m = d["models"]["Box"]
+        for n in ("kk", "wkk", "ke", "wke", "wb"):
+            m["variables"][n] = {"type": "unknown"}
+
+        def ix(*a):
+            return {"op": "index", "args": list(a)}
+
+        m["equations"] += [
+            {
+                "lhs": "kk",
+                "rhs": {
+                    "op": "faq",
+                    "output_idx": ["i", "j"],
+                    "args": [],
+                    "ranges": {"i": {"from": "x"}, "j": {"from": "x"}},
+                    "expr": {"op": "*", "args": [ix("k", "i"), ix("k", "j")]},
+                },
+            },
+            {"lhs": "wkk", "rhs": {"op": "+", "args": ["kk", "k"]}},
+            {
+                "lhs": "ke",
+                "rhs": {
+                    "op": "faq",
+                    "output_idx": ["i", "e"],
+                    "args": [],
+                    "ranges": {"i": {"from": "x"}, "e": {"from": "y", "of": ["i"]}},
+                    "expr": ix("k", "i"),
+                },
+            },
+            {"lhs": "wke", "rhs": {"op": "+", "args": ["ke", "k"]}},
+            {
+                "lhs": "wb",
+                "rhs": {"op": "+", "args": ["k", {"op": "const", "args": [], "value": True}]},
+            },
+        ]
+
+    ax = ctx_of(sysview(_variant(valid_dir, edit), "Box")).axes
+    for n in ("kk", "wkk", "ke", "wke", "wb"):
+        assert n not in ax
+    assert ax["k"] == ["x"]

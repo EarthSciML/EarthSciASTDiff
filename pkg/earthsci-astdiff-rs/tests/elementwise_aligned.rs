@@ -182,3 +182,82 @@ fn elementwise_aligned_synthetic_lift_set_aligns_by_position() {
         .collect();
     assert_eq!(eg, vec![json!(["i"])]);
 }
+
+/// `k` as flatten writes a 0-D component's coefficient lifted over the
+/// column: an observed declared without a shape whose definition is the
+/// per-cell `faq` over `{"from": x}` (esm-spec §9.6.11).
+fn faq_k(d: &mut Value) {
+    let m = &mut d["models"]["Box"];
+    m["variables"]["k"] = json!({"type": "unknown"});
+    m["variables"]["k0"] = json!({"type": "parameter", "shape": ["x"], "default": 0.3});
+    m["equations"].as_array_mut().unwrap().push(json!({
+        "lhs": "k",
+        "rhs": {"op": "faq", "output_idx": ["i"], "args": [],
+                "ranges": {"i": {"from": "x"}},
+                "expr": {"op": "index", "args": ["k0", "i"]}}
+    }));
+}
+
+#[test]
+fn elementwise_aligned_undeclared_faq_operand() {
+    // the faq names `x`, so `w` reads `k` at a cell aligned by name; with `w`
+    // undeclared too and a numeric `const` among its operands, `w` still
+    // spans [x, y] (esm-spec §4.3.4 rule 2): both give the declared golden
+    let want =
+        fs::read_to_string(root().join("tests/goldens/elementwise_aligned.bands.json")).unwrap();
+    let bands = |f: &earthsci_ast::EsmFile| {
+        let entries = jacobian_bands(f, Some("Box"), Wrt::States).unwrap();
+        stable_json(&Value::Array(entries.iter().map(serialize_band).collect()))
+    };
+    assert_eq!(bands(&variant(faq_k)), want);
+    let both = variant(|d| {
+        faq_k(d);
+        let m = &mut d["models"]["Box"];
+        m["variables"]["w"].as_object_mut().unwrap().remove("shape");
+        m["equations"][0]["rhs"]["args"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"op": "const", "args": [], "value": 2.0}));
+    });
+    assert_eq!(bands(&both), want);
+}
+
+#[test]
+fn undeclared_axes_leave_repeated_ragged_and_boolean_anonymous() {
+    // a `faq` naming one index set twice (`kk` over [x, x], which the union
+    // would collapse to [x] and read on its diagonal), a `faq` over a ragged
+    // range (`ke`, whose `e` is the `of`-dependent inner set, not the dense
+    // axis y) and a boolean `const` stay anonymous, and so do the undeclared
+    // observeds over them (system.jl `_undeclared_axes!`)
+    let f = variant(|d| {
+        let m = &mut d["models"]["Box"];
+        for n in ["kk", "wkk", "ke", "wke", "wb"] {
+            m["variables"][n] = json!({"type": "unknown"});
+        }
+        let eqs = m["equations"].as_array_mut().unwrap();
+        eqs.push(
+            json!({"lhs": "kk", "rhs": {"op": "faq", "output_idx": ["i", "j"], "args": [],
+            "ranges": {"i": {"from": "x"}, "j": {"from": "x"}},
+            "expr": {"op": "*", "args": [{"op": "index", "args": ["k", "i"]},
+                                         {"op": "index", "args": ["k", "j"]}]}}}),
+        );
+        eqs.push(json!({"lhs": "wkk", "rhs": {"op": "+", "args": ["kk", "k"]}}));
+        eqs.push(
+            json!({"lhs": "ke", "rhs": {"op": "faq", "output_idx": ["i", "e"], "args": [],
+            "ranges": {"i": {"from": "x"}, "e": {"from": "y", "of": ["i"]}},
+            "expr": {"op": "index", "args": ["k", "i"]}}}),
+        );
+        eqs.push(json!({"lhs": "wke", "rhs": {"op": "+", "args": ["ke", "k"]}}));
+        eqs.push(json!({"lhs": "wb", "rhs": {"op": "+", "args": ["k",
+            {"op": "const", "args": [], "value": true}]}}));
+    });
+    let ctx = ctx_of(&sysview(&f, Some("Box")).unwrap()).unwrap();
+    for n in ["kk", "wkk", "ke", "wke", "wb"] {
+        assert!(
+            !ctx.axes.contains_key(n),
+            "{n} got axes {:?}",
+            ctx.axes.get(n)
+        );
+    }
+    assert_eq!(ctx.axes["k"], vec!["x".to_string()]);
+}

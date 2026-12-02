@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use earthsci_ast::extension::types::IndexSet;
+use earthsci_ast::extension::types::{IndexSet, RangeSpec};
 use earthsci_ast::{
     free_variables, DataSource, Domain, Equation, EsmFile, Expr, ExpressionNode, FlattenedSystem,
     Model, ModelVariable, ParameterUpdate, UnitConversion, VariableType,
@@ -389,8 +389,9 @@ pub fn ctx_of(sv: &SysView) -> Result<Ctx, BandError> {
 /// esm-spec §4.3.4: an observed declared without a shape and defined by a
 /// bare elementwise equation spans the UNION of its named operands' index
 /// sets, in order of first appearance. When every array operand on its
-/// value path names its index sets, the observed takes them as its axes and
-/// extents; otherwise it keeps none (system.jl `_undeclared_axes!`).
+/// value path names its index sets (a `faq` over `{"from": X}` ranges names
+/// them too), the observed takes them as its axes and extents; otherwise it
+/// keeps none (system.jl `_undeclared_axes!`).
 fn undeclared_axes(ctx: &mut Ctx, sv: &SysView) {
     let mut defs: HashMap<String, &Expr> = HashMap::new();
     for eq in sv.equations.iter() {
@@ -448,6 +449,37 @@ fn undeclared_axes(ctx: &mut Ctx, sv: &SysView) {
                     };
                     let bx = ax(b, ctx, defs, memo, seen)?;
                     return (o.args.len() - 1 == bx.len()).then(Vec::new);
+                }
+                // A `faq` whose every output index ranges `{"from": X}` names
+                // those index sets, in `output_idx` order, and one with no
+                // output indices is a scalar (esm-spec §4.3.4 rule 2,
+                // esm-libraries-spec §4.7.5 shape inference): the per-cell
+                // `faq` flatten writes for an elementwise application
+                // (esm-spec §9.6.11), such as a 0-D component's coefficient
+                // lifted over a column. A ragged range (`{"from": X, "of":
+                // [...]}`) is not the dense axis X, and a set named twice
+                // (`[x, x]`) would collapse in the union below, so either
+                // keeps the `faq` anonymous.
+                if o.op == "faq" {
+                    let oi = o.output_idx.as_deref().unwrap_or(&[]);
+                    let mut out: Vec<String> = Vec::with_capacity(oi.len());
+                    for i in oi {
+                        match o.ranges.as_ref().and_then(|r| r.get(i)) {
+                            Some(RangeSpec::IndexSetRef { from, of })
+                                if of.as_ref().is_none_or(|v| v.is_empty())
+                                    && !out.contains(from) =>
+                            {
+                                out.push(from.clone())
+                            }
+                            _ => return None,
+                        }
+                    }
+                    return Some(out);
+                }
+                // A `const` whose value is a number (not a boolean) is a scalar.
+                if o.op == "const" {
+                    let v = serde_json::to_value(o.value.as_ref()).ok()?;
+                    return v.is_number().then(Vec::new);
                 }
                 if NOT_EW.contains(&o.op.as_str())
                     || crate::operator_refs::REF_OPS.contains(&o.op.as_str())
