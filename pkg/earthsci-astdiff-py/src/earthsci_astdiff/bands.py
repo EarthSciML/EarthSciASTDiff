@@ -427,19 +427,17 @@ def _bands_array(out, e: Expr, v: str, ctx: Ctx, shape_u, scale, co: bool) -> No
         _bands_array(out, e.args[0], v, ctx, shape_u, [*scale, -1], co)
     elif o == "*":
         arr = [x for x in e.args if is_array_expr(x, ctx)]
-        if len(arr) > 1:
-            _bands_array(out, _cells(e, ctx, shape_u), v, ctx, shape_u, scale, co)
-            return
-        sc = [x for x in e.args if not is_array_expr(x, ctx)]
-        if len(arr) != 1:
+        if not arr:
             raise BandError(
-                f"elementwise product of {len(arr)} array-valued factors at "
-                "array level; wrap in a faq node"
+                "elementwise product of 0 array-valued factors at array level; wrap in a faq node"
             )
-        if any(occurs_var(x, v) for x in sc):
-            raise BandError(f"scalar factor depends on `{v}` in an array-level product")
-        _bands_array(out, arr[0], v, ctx, shape_u, scale + sc, co)
-    elif o == "/" and not is_array_expr(e.args[1], ctx):
+        if len(arr) == 1:
+            sc = [x for x in e.args if not is_array_expr(x, ctx)]
+            if not any(occurs_var(x, v) for x in sc):
+                _bands_array(out, arr[0], v, ctx, shape_u, scale + sc, co)
+                return
+        _bands_array(out, _cells(e, ctx, shape_u, scale), v, ctx, shape_u, scale, co)
+    elif o == "/" and not is_array_expr(e.args[1], ctx) and not occurs_var(e.args[1], v):
         _bands_array(out, e.args[0], v, ctx, shape_u, [*scale, op("/", 1, e.args[1])], co)
     elif o == "makearray":
         _bands_makearray(out, e, v, ctx, scale, co)
@@ -459,22 +457,40 @@ def _bands_array(out, e: Expr, v: str, ctx: Ctx, shape_u, scale, co: bool) -> No
     else:
         if is_array_expr(e, ctx):
             # generic elementwise op over whole arrays: read per cell
-            _bands_array(out, _cells(e, ctx, shape_u), v, ctx, shape_u, scale, co)
+            _bands_array(out, _cells(e, ctx, shape_u, scale), v, ctx, shape_u, scale, co)
         else:
             names = [f"_r{k + 1}" for k in range(len(shape_u))]
             _scalar_bands(out, e, v, ctx, [(1, n) for n in shape_u], names, scale, co)
 
 
-def _cells(e: Expr, ctx: Ctx, shape_u) -> ExprNode:
+def _cells(e: Expr, ctx: Ctx, shape_u, scale) -> ExprNode:
     """The elementwise array expression ``e`` read per cell (bands.jl
     ``_cells``): the ``faq`` over the row variable's cells (``_r1…``) of
     ``e`` with the index pushed inward."""
-    names = [f"_r{k + 1}" for k in range(len(shape_u))]
+    names = _cell_names(e, shape_u, scale)
+    return _cell_faq(_push_index(e, names, ctx), names, shape_u)
+
+
+def _cell_names(e, shape_u, scale=()):
+    # These indices bind both the cell expression and its eventual coefficient.
+    taken = all_names(e)
+    for x in scale:
+        all_names(x, taken)
+    names = []
+    for k in range(len(shape_u)):
+        name = f"_r{k + 1}"
+        while name in taken:
+            name += "_"
+        names.append(name)
+    return names
+
+
+def _cell_faq(body, names, shape_u) -> ExprNode:
     return ExprNode(
         op="faq",
         args=[],
         output_idx=list(names),
-        expr=_push_index(e, list(names), ctx),
+        expr=body,
         ranges={n: [1, shape_u[k]] for k, n in enumerate(names)},
     )
 
@@ -503,7 +519,7 @@ def _bands_ifelse(out, e: ExprNode, v: str, ctx: Ctx, shape_u, scale, co: bool) 
                 _bands_array(sub, x, v, ctx, shape_u, scale, co)
             except BandError:
                 sub = []
-                _bands_array(sub, _cells(x, ctx, shape_u), v, ctx, shape_u, scale, co)
+                _bands_array(sub, _cells(x, ctx, shape_u, [*scale, c]), v, ctx, shape_u, scale, co)
         else:
             _bands_array(sub, x, v, ctx, shape_u, scale, co)
         for b in sub:
@@ -767,7 +783,7 @@ def align_whole(rhs: Expr, u: str, ctx: Ctx) -> Expr:
     if not shape_u:
         return rhs
     axu = ctx.axes.get(u)
-    names = [f"_r{k + 1}" for k in range(len(shape_u))]
+    names = _cell_names(rhs, shape_u)
 
     def at(n: str):
         oax = ctx.axes.get(n)
@@ -793,29 +809,35 @@ def align_whole(rhs: Expr, u: str, ctx: Ctx) -> Expr:
             return is_array(ctx, e) and at(e) is not None
         return isinstance(e, ExprNode) and not leafop(e) and any(needs(a) for a in e.args)
 
-    def cells(body: Expr) -> Expr:
-        return ExprNode(
-            op="faq",
-            args=[],
-            output_idx=list(names),
-            expr=body,
-            ranges={n: [1, shape_u[k]] for k, n in enumerate(names)},
-        )
+    if not needs(rhs):
+        return rhs
 
     def walk(e: Expr) -> Expr:
         if isinstance(e, str):
             if not is_array(ctx, e):
                 return e
             ix = at(e)
-            return e if ix is None else cells(op("index", e, *ix))
+            return e if ix is None else _cell_faq(op("index", e, *ix), names, shape_u)
         if isinstance(e, ExprNode):
             if leafop(e):
                 return e
-            if e.op in ("+", "-", "neg", "*", "/"):
+            if e.op in ("+", "-", "neg"):
                 return map_children(e, walk)
             if not needs(e):
                 return e
-            return cells(_push_index(e, names, ctx, at))
+            # Keep independent constant multipliers on the array fast path.
+            # Otherwise align pushable products and quotients as a single cell.
+            if (
+                e.op == "*"
+                and sum(is_array_expr(a, ctx) for a in e.args) == 1
+                and all(is_array_expr(a, ctx) or not free_variables(a) for a in e.args)
+            ):
+                return map_children(e, walk)
+            if e.op == "/" and not is_array_expr(e.args[1], ctx) and not free_variables(e.args[1]):
+                return map_children(e, walk)
+            if e.op in ("*", "/") and not _pushable(e, ctx):
+                return map_children(e, walk)
+            return _cell_faq(_push_index(e, names, ctx, at), names, shape_u)
         return e
 
     return walk(rhs)

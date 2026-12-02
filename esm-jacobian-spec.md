@@ -363,12 +363,16 @@ given by an integer extent, or a synthetic lift index set, §4.2): those
 align by position, which needs equal rank. A `faq`, `makearray`, `index` or
 operator reference indexes its operands itself and is read as written.
 
-**An elementwise product of arrays or a quotient with an array divisor
-is read per cell.** Each array operand is indexed at the row's cell,
-aligned as above, and the scalar product or quotient rule (§3.2) applies.
-For example, `-(ray*u)/h` over one index set reads
-`-(ray[i]*u[i])/h[i]` in row `i`. A nested array constructor
-(`faq` or `makearray`) that cannot take a per-cell index is refused.
+**Elementwise products and quotients can be read per cell.** Each array
+operand is indexed at the row's cell, aligned as above, and the scalar product
+or quotient rule (§3.2) applies. For example, `-(ray*u)/h` over one index set
+reads `-(ray[i]*u[i])/h[i]` in row `i`. A scalar factor or divisor can be
+carried as a coefficient multiplier when it is independent of the
+differentiation target. Otherwise it is differentiated with the rest of the
+expression, including when a multiplication is nested. Generated row indices
+are fresh with respect to the operands and coefficient multipliers. A nested
+array constructor (`faq` or `makearray`) that cannot take a per-cell index is
+refused.
 
 **An array-level `ifelse` with a scalar condition selects a whole array.**
 An `ifelse` in an array-level position is read in one of three ways. A
@@ -383,9 +387,8 @@ read per cell like any elementwise op (`ifelse(m == 1, u·w, 0)` reads
 is a scalar and one of whose branches holds a `makearray` or `faq`, into
 which no per-cell index can be pushed (`D(T) = ifelse(mask == 1, <a
 makearray/faq column operator>, 0)`), is differentiated branch by branch:
-each branch as itself — at array level, or per cell where it is elementwise
-and the array-level calculus refuses it (`T[1]·s` with respect to `T`), or
-as a broadcast where it is a scalar — and each band of
+each branch as itself — at array level, per cell where it is elementwise,
+or as a broadcast where it is a scalar — and each band of
 `a` takes the coefficient `ifelse(c, coef, 0)`, each band of `b` the
 coefficient `ifelse(c, 0, coef)`: the scalar rule `ifelse(c, d[a], d[b])`
 band by band. The pattern is the union of both branches' bands (§2); a

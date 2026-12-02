@@ -33,7 +33,15 @@ end
     f!, u, p, _, _ = tw_build(file)
     res = doc_jacobian(file; u = u, p = p)
     @test res.J ≈ ad_jacobian(f!, u, p, 0.0)
-    @test res.pattern == Diagonal(trues(length(u)))
+    expected_pattern = Matrix(Diagonal(trues(length(u))))
+    for name in ("norm", "group")
+        col = findfirst(==("$name[1]"), res.colnames)
+        for i in 2:4
+            row = findfirst(==("$name[$i]"), res.rownames)
+            expected_pattern[row, col] = true
+        end
+    end
+    @test res.pattern == expected_pattern
 end
 
 @testset "oracle: several points" begin

@@ -504,23 +504,17 @@ function _bands_array!(
         _bands_array!(out, e.args[1], v, ctx, shape_u, vcat(scale, [lit(-1)]), co)
     elseif o == "*"
         arr = [x for x in e.args if is_array_expr(x, ctx)]
-        if length(arr) > 1
-            return _bands_array!(out, _cells(e, ctx, shape_u), v, ctx, shape_u, scale, co)
+        isempty(arr) && throw(
+            BandError("elementwise product of 0 array-valued factors at array level; wrap in a faq node")
+        )
+        if length(arr) == 1
+            sc = [x for x in e.args if !is_array_expr(x, ctx)]
+            if !any(x -> occurs_var(x, v), sc)
+                return _bands_array!(out, arr[1], v, ctx, shape_u, vcat(scale, sc), co)
+            end
         end
-        sc = [x for x in e.args if !is_array_expr(x, ctx)]
-        length(arr) == 1 || throw(
-            BandError(
-                "elementwise product of $(length(arr)) array-valued factors at array " *
-                    "level; wrap in a faq node"
-            )
-        )
-        any(x -> occurs_var(x, v), sc) && throw(
-            BandError(
-                "scalar factor depends on `$v` in an array-level product"
-            )
-        )
-        _bands_array!(out, arr[1], v, ctx, shape_u, vcat(scale, sc), co)
-    elseif o == "/" && !is_array_expr(e.args[2], ctx)
+        return _bands_array!(out, _cells(e, ctx, shape_u, scale), v, ctx, shape_u, scale, co)
+    elseif o == "/" && !is_array_expr(e.args[2], ctx) && !occurs_var(e.args[2], v)
         _bands_array!(
             out, e.args[1], v, ctx, shape_u,
             vcat(scale, [op("/", lit(1), e.args[2])]), co
@@ -540,7 +534,7 @@ function _bands_array!(
         if is_array_expr(e, ctx)
             # Generic elementwise op over whole arrays (exp(c), c^2, ifelse):
             # push the index inward, then recurse as a faq node.
-            _bands_array!(out, _cells(e, ctx, shape_u), v, ctx, shape_u, scale, co)
+            _bands_array!(out, _cells(e, ctx, shape_u, scale), v, ctx, shape_u, scale, co)
         else
             # Scalar expression broadcast over u's shape.
             names = ["_r$k" for k in 1:length(shape_u)]
@@ -552,15 +546,34 @@ end
 
 # The elementwise array expression `e` read per cell: the `faq` over the row
 # variable's cells (`_r1…`) of `e` with the index pushed inward.
-function _cells(e::ASTExpr, ctx::Ctx, shape_u)
-    names = ["_r$k" for k in 1:length(shape_u)]
+function _cells(e::ASTExpr, ctx::Ctx, shape_u, scale)
+    names = _cell_names(e, shape_u, scale)
     idx = ASTExpr[VarExpr(n) for n in names]
-    return OpExpr(
-        "faq", ASTExpr[];
-        output_idx = Any[names...], expr_body = _push_index(e, idx, ctx),
-        ranges = Dict{String, Any}(n => Any[1, shape_u[k]] for (k, n) in enumerate(names))
-    )
+    return _cell_faq(_push_index(e, idx, ctx), names, shape_u)
 end
+
+# These indices bind both the cell expression and its eventual coefficient.
+function _cell_names(e, shape_u, scale = ())
+    taken = _all_names!(Set{String}(), e)
+    for x in scale
+        _all_names!(taken, x)
+    end
+    names = String[]
+    for k in eachindex(shape_u)
+        n = "_r$k"
+        while n in taken
+            n *= "_"
+        end
+        push!(names, n)
+    end
+    return names
+end
+
+_cell_faq(body, names, shape_u) = OpExpr(
+    "faq", ASTExpr[];
+    output_idx = Any[names...], expr_body = body,
+    ranges = Dict{String, Any}(n => Any[1, shape_u[k]] for (k, n) in enumerate(names))
+)
 
 # An array-level `ifelse(c, a, b)` with a scalar condition (spec §3.5) that
 # cannot be read per cell (a branch holds a `makearray` or `faq`, which no
@@ -588,7 +601,7 @@ function _bands_ifelse!(out, e::OpExpr, v::String, ctx::Ctx, shape_u, scale, co:
             catch err
                 err isa BandError || rethrow()
                 empty!(sub)
-                _bands_array!(sub, _cells(x, ctx, shape_u), v, ctx, shape_u, scale, co)
+                _bands_array!(sub, _cells(x, ctx, shape_u, (scale..., c)), v, ctx, shape_u, scale, co)
             end
         else
             _bands_array!(sub, x, v, ctx, shape_u, scale, co)
@@ -900,7 +913,7 @@ function align_whole(rhs::ASTExpr, u::String, ctx::Ctx)::ASTExpr
     shape_u = get(ctx.shapes, u, nothing)
     (shape_u === nothing || isempty(shape_u)) && return rhs
     axu = get(ctx.axes, u, nothing)
-    names = ["_r$k" for k in 1:length(shape_u)]
+    names = _cell_names(rhs, shape_u)
     rvars = ASTExpr[VarExpr(n) for n in names]
     # the row indices at which array `n` is read, `nothing` for `rvars`
     function at(n::String)
@@ -923,22 +936,28 @@ function align_whole(rhs::ASTExpr, u::String, ctx::Ctx)::ASTExpr
     leafop(e) = e.op in ("faq", "makearray", "index") || _is_ref(e)
     needs(e) = e isa VarExpr ? (is_array(ctx, e.name) && at(e.name) !== nothing) :
         e isa OpExpr && !leafop(e) && any(needs, e.args)
-    cells(body) = OpExpr(
-        "faq", ASTExpr[];
-        output_idx = Any[names...], expr_body = body,
-        ranges = Dict{String, Any}(n => Any[1, shape_u[k]] for (k, n) in enumerate(names))
-    )
+    needs(rhs) || return rhs
     function walk(e)
         if e isa VarExpr
             is_array(ctx, e.name) || return e
             ix = at(e.name)
             ix === nothing && return e
-            return cells(op("index", e, ix...))
+            return _cell_faq(op("index", e, ix...), names, shape_u)
         elseif e isa OpExpr
             leafop(e) && return e
-            e.op in ("+", "-", "neg", "*", "/") && return map_children(walk, e)
+            e.op in ("+", "-", "neg") && return map_children(walk, e)
             needs(e) || return e
-            return cells(_push_index(e, rvars, ctx, at))
+            # Keep independent constant multipliers on the array fast path.
+            # Otherwise align pushable products and quotients as a single cell.
+            if e.op == "*" && count(x -> is_array_expr(x, ctx), e.args) == 1 &&
+                    all(x -> is_array_expr(x, ctx) || isempty(free_variables(x)), e.args)
+                return map_children(walk, e)
+            end
+            if e.op == "/" && !is_array_expr(e.args[2], ctx) && isempty(free_variables(e.args[2]))
+                return map_children(walk, e)
+            end
+            e.op in ("*", "/") && !_pushable(e, ctx) && return map_children(walk, e)
+            return _cell_faq(_push_index(e, rvars, ctx, at), names, shape_u)
         end
         return e
     end

@@ -766,27 +766,31 @@ fn bands_array(
         }
         "*" => {
             let arr: Vec<&Expr> = n.args.iter().filter(|x| is_array_expr(x, ctx)).collect();
-            if arr.len() > 1 {
-                return bands_array(out, &cells(e, ctx, shape_u)?, v, ctx, shape_u, scale, co);
+            if arr.is_empty() {
+                return Err(BandError(
+                    "elementwise product of 0 array-valued factors at array level; wrap in a faq node"
+                        .into(),
+                ));
             }
-            let sc: Vec<&Expr> = n.args.iter().filter(|x| !is_array_expr(x, ctx)).collect();
-            if arr.len() != 1 {
-                return Err(BandError(format!(
-                    "elementwise product of {} array-valued factors at array \
-                     level; wrap in a faq node",
-                    arr.len()
-                )));
+            if let [array] = arr.as_slice() {
+                let sc = n.args.iter().filter(|x| !is_array_expr(x, ctx));
+                if !sc.clone().any(|x| crate::helpers::occurs_var(x, v)) {
+                    let mut sc2 = scale.to_vec();
+                    sc2.extend(sc.cloned());
+                    return bands_array(out, array, v, ctx, shape_u, &sc2, co);
+                }
             }
-            if sc.iter().any(|x| crate::helpers::occurs_var(x, v)) {
-                return Err(BandError(format!(
-                    "scalar factor depends on `{v}` in an array-level product"
-                )));
-            }
-            let mut sc2 = scale.to_vec();
-            sc2.extend(sc.into_iter().cloned());
-            bands_array(out, arr[0], v, ctx, shape_u, &sc2, co)?;
+            bands_array(
+                out,
+                &cells(e, ctx, shape_u, scale)?,
+                v,
+                ctx,
+                shape_u,
+                scale,
+                co,
+            )?;
         }
-        "/" if !is_array_expr(&n.args[1], ctx) => {
+        "/" if !is_array_expr(&n.args[1], ctx) && !crate::helpers::occurs_var(&n.args[1], v) => {
             let mut sc = scale.to_vec();
             sc.push(op("/", vec![Expr::Integer(1), n.args[1].clone()]));
             bands_array(out, &n.args[0], v, ctx, shape_u, &sc, co)?;
@@ -809,7 +813,15 @@ fn bands_array(
         _ => {
             if is_array_expr(e, ctx) {
                 // generic elementwise op over whole arrays: read per cell
-                bands_array(out, &cells(e, ctx, shape_u)?, v, ctx, shape_u, scale, co)?;
+                bands_array(
+                    out,
+                    &cells(e, ctx, shape_u, scale)?,
+                    v,
+                    ctx,
+                    shape_u,
+                    scale,
+                    co,
+                )?;
             } else {
                 let names = row_names(shape_u);
                 let rows: Vec<(i64, i64)> = shape_u.iter().map(|x| (1, *x)).collect();
@@ -823,31 +835,44 @@ fn bands_array(
 /// The elementwise array expression `e` read per cell (bands.jl `_cells`):
 /// the `faq` over the row variable's cells (`_r1…`) of `e` with the index
 /// pushed inward.
-fn cells(e: &Expr, ctx: &Ctx, shape_u: &[i64]) -> R<Expr> {
-    let names = row_names(shape_u);
-    let idx: Vec<Expr> = names
-        .iter()
-        .map(|r| match r {
-            RIdx::Name(nm) => Expr::Variable(nm.clone()),
-            RIdx::Fixed(i) => Expr::Integer(*i),
-        })
-        .collect();
+fn cells(e: &Expr, ctx: &Ctx, shape_u: &[i64], scale: &[Expr]) -> R<Expr> {
+    let names = cell_names(e, shape_u, scale);
+    let idx: Vec<Expr> = names.iter().cloned().map(Expr::Variable).collect();
     let body = push_index(e, &idx, ctx, &|_| Ok(None))?;
-    let mut ranges = HashMap::new();
-    let mut oidx = Vec::new();
-    for (k, r) in names.iter().enumerate() {
-        if let RIdx::Name(nm) = r {
-            oidx.push(nm.clone());
-            ranges.insert(nm.clone(), RangeSpec::Interval([1, shape_u[k]]));
-        }
+    Ok(cell_faq(body, &names, shape_u))
+}
+
+// These indices bind both the cell expression and its eventual coefficient.
+fn cell_names(e: &Expr, shape_u: &[i64], scale: &[Expr]) -> Vec<String> {
+    let mut taken = HashSet::new();
+    all_names(e, &mut taken);
+    for x in scale {
+        all_names(x, &mut taken);
     }
-    Ok(Expr::operator(ExpressionNode {
+    (1..=shape_u.len())
+        .map(|k| {
+            let mut name = format!("_r{k}");
+            while taken.contains(&name) {
+                name.push('_');
+            }
+            name
+        })
+        .collect()
+}
+
+fn cell_faq(body: Expr, names: &[String], shape_u: &[i64]) -> Expr {
+    let ranges = names
+        .iter()
+        .zip(shape_u)
+        .map(|(name, extent)| (name.clone(), RangeSpec::Interval([1, *extent])))
+        .collect();
+    Expr::operator(ExpressionNode {
         op: "faq".into(),
-        output_idx: Some(oidx),
+        output_idx: Some(names.to_vec()),
         expr: Some(Box::new(body)),
         ranges: Some(ranges),
         ..Default::default()
-    }))
+    })
 }
 
 /// An array-level `ifelse(c, a, b)` with a scalar condition that cannot be
@@ -880,9 +905,11 @@ fn bands_ifelse(
         } else if pushable(x, ctx) {
             if bands_array(&mut sub, x, v, ctx, shape_u, scale, co).is_err() {
                 sub.clear();
+                let mut avoid = scale.to_vec();
+                avoid.push(c.clone());
                 bands_array(
                     &mut sub,
-                    &cells(x, ctx, shape_u)?,
+                    &cells(x, ctx, shape_u, &avoid)?,
                     v,
                     ctx,
                     shape_u,
@@ -1425,7 +1452,7 @@ pub fn align_whole(rhs: &Expr, u: &str, ctx: &Ctx) -> R<Expr> {
         return Ok(rhs.clone());
     };
     let axu = ctx.axes.get(u);
-    let names: Vec<String> = (1..=shape_u.len()).map(|k| format!("_r{k}")).collect();
+    let names = cell_names(rhs, shape_u, &[]);
     let rvars: Vec<Expr> = names.iter().map(|n| Expr::Variable(n.clone())).collect();
     let at = |n: &str| -> R<Option<Vec<Expr>>> {
         let oax = ctx.axes.get(n);
@@ -1467,20 +1494,10 @@ pub fn align_whole(rhs: &Expr, u: &str, ctx: &Ctx) -> R<Expr> {
             _ => Ok(false),
         }
     }
-    let cells = |body: Expr| -> Expr {
-        let ranges: HashMap<String, RangeSpec> = names
-            .iter()
-            .enumerate()
-            .map(|(k, n)| (n.clone(), RangeSpec::Interval([1, shape_u[k]])))
-            .collect();
-        Expr::operator(ExpressionNode {
-            op: "faq".into(),
-            output_idx: Some(names.clone()),
-            expr: Some(Box::new(body)),
-            ranges: Some(ranges),
-            ..Default::default()
-        })
-    };
+    if !needs(rhs, ctx, &at, &leafop)? {
+        return Ok(rhs.clone());
+    }
+    let cells = |body| cell_faq(body, &names, shape_u);
     fn walk(
         e: &Expr,
         ctx: &Ctx,
@@ -1499,11 +1516,30 @@ pub fn align_whole(rhs: &Expr, u: &str, ctx: &Ctx) -> R<Expr> {
                 }
             },
             Expr::Operator(n) if !leafop(e) => {
-                if matches!(n.op.as_str(), "+" | "-" | "neg" | "*" | "/") {
+                if matches!(n.op.as_str(), "+" | "-" | "neg") {
                     return try_map_children(e, &mut |x| walk(x, ctx, at, leafop, cells, rvars));
                 }
                 if !needs(e, ctx, at, leafop)? {
                     return Ok(e.clone());
+                }
+                // Keep independent constant multipliers on the array fast path.
+                // Otherwise align pushable products and quotients as a single cell.
+                if n.op == "*"
+                    && n.args.iter().filter(|a| is_array_expr(a, ctx)).count() == 1
+                    && n.args.iter().all(|a| {
+                        is_array_expr(a, ctx) || earthsci_ast::free_variables(a).is_empty()
+                    })
+                {
+                    return try_map_children(e, &mut |x| walk(x, ctx, at, leafop, cells, rvars));
+                }
+                if n.op == "/"
+                    && !is_array_expr(&n.args[1], ctx)
+                    && earthsci_ast::free_variables(&n.args[1]).is_empty()
+                {
+                    return try_map_children(e, &mut |x| walk(x, ctx, at, leafop, cells, rvars));
+                }
+                if matches!(n.op.as_str(), "*" | "/") && !pushable(e, ctx) {
+                    return try_map_children(e, &mut |x| walk(x, ctx, at, leafop, cells, rvars));
                 }
                 Ok(cells(push_index(e, rvars, ctx, at)?))
             }
