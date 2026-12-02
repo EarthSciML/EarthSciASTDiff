@@ -25,6 +25,7 @@ const STATE_NAMES = (
     "filtered_scan", "semiring_reduce", "faq_operand_list",
     "pre_operator", "recurrence_sweep", "pbl_rank1", "array_ifelse",
     "array_ifelse_cells",
+    "elementwise_quotient",
 )
 # The native compiler declines a derived model whose coefficients carry a sum,
 # a filter or a non-`+` reduction (`compiler_refused_rule`); the interpreter

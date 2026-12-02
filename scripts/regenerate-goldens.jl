@@ -9,6 +9,7 @@ for name in (
         "filtered_scan", "semiring_reduce", "faq_operand_list",
         "pre_operator", "recurrence_sweep", "pbl_rank1", "array_ifelse",
         "array_ifelse_cells",
+        "elementwise_quotient",
     )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     mname = first(keys(file.models))

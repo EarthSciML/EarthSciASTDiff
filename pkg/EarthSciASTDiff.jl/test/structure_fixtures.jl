@@ -11,4 +11,5 @@ const STRUCTURE_FIXTURES = (
     "filtered_scan", "semiring_reduce", "faq_operand_list", "pre_operator",
     "coupled_chem_advection", "onehot_clipped", "array_ifelse",
     "array_ifelse_cells",
+    "elementwise_quotient",
 )

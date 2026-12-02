@@ -1,0 +1,47 @@
+{
+  "esm": "2.0.0",
+  "metadata": {"name": "ElementwiseQuotient"},
+  "index_sets": {"lev": {"kind": "interval", "size": 4}, "col": {"kind": "interval", "size": 2}},
+  "models": {
+    "M": {
+      "variables": {
+        "u": {"type": "unknown", "shape": ["lev"], "default": 1.0},
+        "v": {"type": "unknown", "shape": ["lev"], "default": 2.0},
+        "ray": {"type": "parameter", "shape": ["lev"], "default": [1.0, 2.0, 3.0, 4.0]},
+        "h_u": {"type": "parameter", "shape": ["lev"], "default": [10.0, 12.0, 15.0, 20.0]},
+        "norm": {"type": "unknown", "shape": ["lev"], "default": [2.0, 3.0, 5.0, 7.0]},
+        "group": {"type": "unknown", "shape": ["lev"], "default": [2.0, 3.0, 5.0, 7.0]},
+        "capture": {"type": "unknown", "shape": ["lev"], "default": 1.0},
+        "_r1": {"type": "parameter", "default": 7.0},
+        "mixed": {"type": "unknown", "shape": ["lev", "col"], "default": 1.0},
+        "subset": {"type": "parameter", "shape": ["col"], "default": [3.0, 5.0]},
+        "reordered": {"type": "parameter", "shape": ["col", "lev"], "default": [[2.0, 4.0, 6.0, 8.0], [3.0, 5.0, 7.0, 9.0]]}
+      },
+      "equations": [
+        {"lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+         "rhs": {"op": "-", "args": [
+           {"op": "/", "args": [{"op": "*", "args": ["ray", "u"]}, "h_u"]}
+         ]}},
+        {"lhs": {"op": "D", "args": ["v"], "wrt": "t"},
+         "rhs": {"op": "+", "args": [
+           {"op": "/", "args": [{"op": "*", "args": ["ray", "v"]}, 2]},
+           {"op": "/", "args": [1, "v"]}
+         ]}},
+        {"lhs": {"op": "D", "args": ["norm"], "wrt": "t"},
+         "rhs": {"op": "/", "args": [{"op": "*", "args": ["ray", "norm"]}, {"op": "index", "args": ["norm", 1]}]}},
+        {"lhs": {"op": "D", "args": ["group"], "wrt": "t"},
+         "rhs": {"op": "*", "args": [{"op": "index", "args": ["group", 1]}, {"op": "*", "args": ["group", "ray"]}]}},
+        {"lhs": {"op": "D", "args": ["capture"], "wrt": "t"},
+         "rhs": {"op": "+", "args": [
+           {"op": "*", "args": ["_r1", "capture", "ray"]},
+           {"op": "*", "args": ["_r1", {"op": "*", "args": ["capture", "ray"]}]}
+         ]}},
+        {"lhs": {"op": "D", "args": ["mixed"], "wrt": "t"},
+         "rhs": {"op": "+", "args": [
+           {"op": "*", "args": ["mixed", "subset"]},
+           {"op": "/", "args": ["mixed", "reordered"]}
+         ]}}
+      ]
+    }
+  }
+}

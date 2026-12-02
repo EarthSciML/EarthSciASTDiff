@@ -26,6 +26,7 @@ GOLDEN_NAMES = (
     "pbl_rank1",
     "array_ifelse",
     "array_ifelse_cells",
+    "elementwise_quotient",
 )
 
 
