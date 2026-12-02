@@ -10,6 +10,7 @@ pub(crate) mod coalesce;
 pub(crate) mod companions;
 pub mod emit;
 pub mod eval_cse;
+pub(crate) mod fold;
 pub(crate) mod hashcons;
 pub mod helpers;
 pub mod inline;

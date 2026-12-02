@@ -88,4 +88,5 @@ end
     include("array_ifelse_test.jl")
     include("gated_column_test.jl")
     include("special_functions_test.jl")
+    include("index_sum_walk_test.jl")
 end

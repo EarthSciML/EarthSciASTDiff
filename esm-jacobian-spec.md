@@ -676,9 +676,29 @@ row)/∂(col)`:
   ordinary entry whose `coef` is a scalar `reduce: "+"` faq node over the
   contraction — keeping the entry count independent of the contraction
   extent.
+  The same holds for each contracted index alone: a first-order entry's
+  `contracted` MUST list only names its `col_idx` (or its `join`, §3.5)
+  reads. A contracted index the column
+  does not read (one a composition carried along: a transfer's `κ` through a
+  recurrence, §4.5, or a contraction of a named step's composed band,
+  §4.6) is summed into the coefficient instead — `coef` becomes the
+  `reduce: "+"` faq node over those indices (their ranges as in
+  `contracted`), whose `filter` is the conjunction of the `where` conjuncts
+  that read any of them. Those conjuncts leave `where`, which keeps the
+  rest and one more conjunct, `faq{output_idx: [], ranges: <the same>,
+  reduce: "+", filter: <the same>, expr: 1} >= 1`: the point holds where
+  some folded index tuple meets them, so the entry's points are exactly
+  those of the entry before folding. Where no conjunct reads them and the
+  coefficient does not either, the sum is the coefficient times the number
+  of index tuples. A structure-only entry (§2.1) drops the same indices and
+  takes the same `where`. Its band field is then sized by its rows and the
+  remaining contracted names alone. Operator references in `coef` are kept
+  (§3.6): the sum is written around the coefficient.
 - `where` (optional) — an exact point predicate: a boolean Expression over
   the entry's `row_idx` and `contracted` names, literals, folded
-  metaparameters and `const` gathers, never a state, parameter or forcing
+  metaparameters, `const` gathers and `faq` reductions of these over index
+  names of their own (the count of folded contracted indices, under
+  `contracted`), never a state, parameter or forcing
   value. A point contributes iff it holds. Produced by a filtered faq
   node's window that no box can express (§3.5: the triangular `gk < gke` of
   a level scan, or a `const` mask `mask[j] == 1`), and by the composition

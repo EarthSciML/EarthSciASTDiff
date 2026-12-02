@@ -196,8 +196,13 @@ def jacobian_bands(
     """
     if wrt not in _AXES:
         raise ValueError(f"wrt must be states, parameters, forcing or time, got {wrt}")
+    from .fold import fold_entries
+
     sv = sysview(obj, model_name, parameters=parameters)
     entries = _jacobian_bands(sv, ctx_of(sv), observed_defs(sv), wrt, forcing, co=coefficients)
+    # the contracted indices a band's column does not read, summed into its
+    # coefficient (fold.py)
+    entries = fold_entries(entries, coefficients, ctx_of(sv).shapes)
     if coefficients:
         return entries
     return [JacEntry(en.u, en.v, replace(en.band, coef=None)) for en in entries]
@@ -601,8 +606,14 @@ class _FirstOrder:
 
         key = self._key(sv, a1, a2)
         if key not in self._bands:
+            from .fold import fold_entries
+
             ext = self.ext(sv, a1, a2, forcing, seed)
-            self._bands[key] = ext.rows if not ext.recurrences else materialize(sv, ctx_of(sv), ext)
+            es = ext.rows if not ext.recurrences else materialize(sv, ctx_of(sv), ext)
+            # a single axis's entries, as `jacobian_bands` gives them (fold.py)
+            self._bands[key] = (
+                fold_entries(es, True, ctx_of(sv).shapes) if a2 is None and not seed else es
+            )
         return self._bands[key]
 
     def structure(self, e1: list[JacEntry], sv: SysView) -> str:
