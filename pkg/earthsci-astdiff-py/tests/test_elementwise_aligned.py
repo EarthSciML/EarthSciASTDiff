@@ -190,3 +190,52 @@ def test_elementwise_aligned_undeclared_faq_operand(valid_dir):
         m["equations"][0]["rhs"]["args"].append({"op": "const", "args": [], "value": 2.0})
 
     assert bands(both) == golden
+
+
+def test_undeclared_axes_leave_repeated_ragged_and_boolean_anonymous(valid_dir):
+    # a `faq` naming one index set twice (`kk` over [x, x], which the union
+    # would collapse to [x] and read on its diagonal), a `faq` over a ragged
+    # range (`ke`, whose `e` is the `of`-dependent inner set, not the dense
+    # axis y) and a boolean `const` stay anonymous, and so do the undeclared
+    # observeds over them (system.jl `_undeclared_axes!`)
+    def edit(d):
+        m = d["models"]["Box"]
+        for n in ("kk", "wkk", "ke", "wke", "wb"):
+            m["variables"][n] = {"type": "unknown"}
+
+        def ix(*a):
+            return {"op": "index", "args": list(a)}
+
+        m["equations"] += [
+            {
+                "lhs": "kk",
+                "rhs": {
+                    "op": "faq",
+                    "output_idx": ["i", "j"],
+                    "args": [],
+                    "ranges": {"i": {"from": "x"}, "j": {"from": "x"}},
+                    "expr": {"op": "*", "args": [ix("k", "i"), ix("k", "j")]},
+                },
+            },
+            {"lhs": "wkk", "rhs": {"op": "+", "args": ["kk", "k"]}},
+            {
+                "lhs": "ke",
+                "rhs": {
+                    "op": "faq",
+                    "output_idx": ["i", "e"],
+                    "args": [],
+                    "ranges": {"i": {"from": "x"}, "e": {"from": "y", "of": ["i"]}},
+                    "expr": ix("k", "i"),
+                },
+            },
+            {"lhs": "wke", "rhs": {"op": "+", "args": ["ke", "k"]}},
+            {
+                "lhs": "wb",
+                "rhs": {"op": "+", "args": ["k", {"op": "const", "args": [], "value": True}]},
+            },
+        ]
+
+    ax = ctx_of(sysview(_variant(valid_dir, edit), "Box")).axes
+    for n in ("kk", "wkk", "ke", "wke", "wb"):
+        assert n not in ax
+    assert ax["k"] == ["x"]

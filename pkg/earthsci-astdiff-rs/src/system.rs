@@ -456,18 +456,27 @@ fn undeclared_axes(ctx: &mut Ctx, sv: &SysView) {
                 // esm-libraries-spec §4.7.5 shape inference): the per-cell
                 // `faq` flatten writes for an elementwise application
                 // (esm-spec §9.6.11), such as a 0-D component's coefficient
-                // lifted over a column.
+                // lifted over a column. A ragged range (`{"from": X, "of":
+                // [...]}`) is not the dense axis X, and a set named twice
+                // (`[x, x]`) would collapse in the union below, so either
+                // keeps the `faq` anonymous.
                 if o.op == "faq" {
                     let oi = o.output_idx.as_deref().unwrap_or(&[]);
-                    return oi
-                        .iter()
-                        .map(|i| match o.ranges.as_ref().and_then(|r| r.get(i)) {
-                            Some(RangeSpec::IndexSetRef { from, .. }) => Some(from.clone()),
-                            _ => None,
-                        })
-                        .collect();
+                    let mut out: Vec<String> = Vec::with_capacity(oi.len());
+                    for i in oi {
+                        match o.ranges.as_ref().and_then(|r| r.get(i)) {
+                            Some(RangeSpec::IndexSetRef { from, of })
+                                if of.as_ref().is_none_or(|v| v.is_empty())
+                                    && !out.contains(from) =>
+                            {
+                                out.push(from.clone())
+                            }
+                            _ => return None,
+                        }
+                    }
+                    return Some(out);
                 }
-                // A `const` whose value is a number is a scalar.
+                // A `const` whose value is a number (not a boolean) is a scalar.
                 if o.op == "const" {
                     let v = serde_json::to_value(o.value.as_ref()).ok()?;
                     return v.is_number().then(Vec::new);

@@ -278,19 +278,21 @@ def _undeclared_axes(shapes: dict, axes: dict, sv, isets: dict) -> None:
             # index sets, in `output_idx` order, and one with no output indices
             # is a scalar (esm-spec §4.3.4 rule 2, esm-libraries-spec §4.7.5):
             # the per-cell `faq` flatten writes for an elementwise application.
+            # A ragged range (`{"from": X, "of": [...]}`) is not the dense axis
+            # X, and a set named twice (`[x, x]`) would collapse in the union
+            # below, so either keeps the `faq` anonymous.
             if e.op == "faq":
                 out = []
                 for i in getattr(e, "output_idx", None) or []:
                     r = (getattr(e, "ranges", None) or {}).get(str(i))
-                    if isinstance(r, dict) and "from" in r:
-                        out.append(str(r["from"]))
-                        continue
-                    frm = getattr(r, "from_", None) or getattr(r, "from_set", None)
-                    if frm is None:
+                    if not (isinstance(r, dict) and "from" in r) or r.get("of"):
                         return None
-                    out.append(str(frm))
+                    x = str(r["from"])
+                    if x in out:
+                        return None
+                    out.append(x)
                 return out
-            # A `const` whose value is a number is a scalar.
+            # A `const` whose value is a number (not a boolean) is a scalar.
             if e.op == "const":
                 v = getattr(e, "value", None)
                 return [] if isinstance(v, (int, float)) and not isinstance(v, bool) else None

@@ -221,3 +221,43 @@ fn elementwise_aligned_undeclared_faq_operand() {
     });
     assert_eq!(bands(&both), want);
 }
+
+#[test]
+fn undeclared_axes_leave_repeated_ragged_and_boolean_anonymous() {
+    // a `faq` naming one index set twice (`kk` over [x, x], which the union
+    // would collapse to [x] and read on its diagonal), a `faq` over a ragged
+    // range (`ke`, whose `e` is the `of`-dependent inner set, not the dense
+    // axis y) and a boolean `const` stay anonymous, and so do the undeclared
+    // observeds over them (system.jl `_undeclared_axes!`)
+    let f = variant(|d| {
+        let m = &mut d["models"]["Box"];
+        for n in ["kk", "wkk", "ke", "wke", "wb"] {
+            m["variables"][n] = json!({"type": "unknown"});
+        }
+        let eqs = m["equations"].as_array_mut().unwrap();
+        eqs.push(
+            json!({"lhs": "kk", "rhs": {"op": "faq", "output_idx": ["i", "j"], "args": [],
+            "ranges": {"i": {"from": "x"}, "j": {"from": "x"}},
+            "expr": {"op": "*", "args": [{"op": "index", "args": ["k", "i"]},
+                                         {"op": "index", "args": ["k", "j"]}]}}}),
+        );
+        eqs.push(json!({"lhs": "wkk", "rhs": {"op": "+", "args": ["kk", "k"]}}));
+        eqs.push(
+            json!({"lhs": "ke", "rhs": {"op": "faq", "output_idx": ["i", "e"], "args": [],
+            "ranges": {"i": {"from": "x"}, "e": {"from": "y", "of": ["i"]}},
+            "expr": {"op": "index", "args": ["k", "i"]}}}),
+        );
+        eqs.push(json!({"lhs": "wke", "rhs": {"op": "+", "args": ["ke", "k"]}}));
+        eqs.push(json!({"lhs": "wb", "rhs": {"op": "+", "args": ["k",
+            {"op": "const", "args": [], "value": true}]}}));
+    });
+    let ctx = ctx_of(&sysview(&f, Some("Box")).unwrap()).unwrap();
+    for n in ["kk", "wkk", "ke", "wke", "wb"] {
+        assert!(
+            !ctx.axes.contains_key(n),
+            "{n} got axes {:?}",
+            ctx.axes.get(n)
+        );
+    }
+    assert_eq!(ctx.axes["k"], vec!["x".to_string()]);
+}

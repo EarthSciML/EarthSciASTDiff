@@ -164,3 +164,53 @@ end
     end
     @test bands(both) == golden
 end
+
+# What the inference must leave anonymous: a `faq` that names one index set
+# twice (`kk` over [x, x], which the union would collapse to [x] and then
+# read on its diagonal), a `faq` over a ragged range (`ke`, whose `e` is the
+# `of`-dependent inner set, not the dense axis y), and a boolean `const` (not
+# a number, as in Python and Rust). Neither they nor the undeclared
+# observeds over them get axes.
+@testset "undeclared axes: a repeated set, a ragged range and a boolean const stay anonymous" begin
+    f = _aligned_variant() do d
+        m = d["models"]["Box"]
+        un = Dict{String, Any}("type" => "unknown")
+        ref(x) = Dict{String, Any}("from" => x)
+        ix(a...) = Dict{String, Any}("op" => "index", "args" => Any[a...])
+        for n in ("kk", "wkk", "ke", "wke", "wb")
+            m["variables"][n] = copy(un)
+        end
+        push!(
+            m["equations"],
+            Dict{String, Any}(
+                "lhs" => "kk", "rhs" => Dict{String, Any}(
+                    "op" => "faq", "output_idx" => Any["i", "j"], "args" => Any[],
+                    "ranges" => Dict{String, Any}("i" => ref("x"), "j" => ref("x")),
+                    "expr" => Dict{String, Any}("op" => "*", "args" => Any[ix("k", "i"), ix("k", "j")])
+                )
+            ),
+            Dict{String, Any}("lhs" => "wkk", "rhs" => Dict{String, Any}("op" => "+", "args" => Any["kk", "k"])),
+            Dict{String, Any}(
+                "lhs" => "ke", "rhs" => Dict{String, Any}(
+                    "op" => "faq", "output_idx" => Any["i", "e"], "args" => Any[],
+                    "ranges" => Dict{String, Any}(
+                        "i" => ref("x"),
+                        "e" => Dict{String, Any}("from" => "y", "of" => Any["i"])
+                    ),
+                    "expr" => ix("k", "i")
+                )
+            ),
+            Dict{String, Any}("lhs" => "wke", "rhs" => Dict{String, Any}("op" => "+", "args" => Any["ke", "k"])),
+            Dict{String, Any}(
+                "lhs" => "wb", "rhs" => Dict{String, Any}(
+                    "op" => "+", "args" => Any["k", Dict{String, Any}("op" => "const", "args" => Any[], "value" => true)]
+                )
+            ),
+        )
+    end
+    ax = EarthSciASTDiff._ctx(sysview(f, "Box")).axes
+    for n in ("kk", "wkk", "ke", "wke", "wb")
+        @test !haskey(ax, n)
+    end
+    @test ax["k"] == ["x"]
+end
