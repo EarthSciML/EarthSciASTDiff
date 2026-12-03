@@ -127,8 +127,9 @@ function _expr_extents(e::ASTExpr, o::String, sv::SysView, obs, ctx::Ctx, memo, 
     )
     if e.op == "faq"
         out = Int[]
-        for x in something(e.output_idx, Any[])
-            x isa AbstractString || refuse()
+        oidx = something(e.output_idx, Any[])
+        for (x, single) in zip(oidx, _singleton_dims(oidx))
+            single && (push!(out, 1); continue)   # a singleton `1`: extent one
             r = get(something(e.ranges, Dict{String, Any}()), String(x), nothing)
             r === nothing && refuse()
             lo, hi = _range_of(r, ctx)

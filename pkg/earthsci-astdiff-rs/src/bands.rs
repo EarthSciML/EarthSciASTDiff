@@ -965,12 +965,76 @@ fn bands_faq(
     scale: &[Expr],
     co: bool,
 ) -> R<()> {
-    let oidx: Vec<String> = n.output_idx.clone().unwrap_or_default();
-    if oidx.iter().any(|x| x.parse::<i64>().is_ok()) {
-        return Err(BandError(
-            "singleton `1` output_idx entries not supported yet".into(),
-        ));
+    let eoidx: Vec<String> = n.output_idx.clone().unwrap_or_default();
+    let single = singleton_dims(&eoidx)?;
+    if !single.iter().any(|&s| s) {
+        return bands_faq_named(out, n, eoidx, v, ctx, shape_u, scale, co);
     }
+    // A singleton `1` entry (esm-spec §4.3.1) is a dimension of extent one
+    // that no index names: the body is the same at its one position. The
+    // bands are those of the named dimensions, each pinned to row 1 on
+    // every singleton dimension.
+    let named: Vec<String> = eoidx
+        .iter()
+        .zip(&single)
+        .filter(|(_, &s)| !s)
+        .map(|(x, _)| x.clone())
+        .collect();
+    let shape_n: Vec<i64> = shape_u
+        .iter()
+        .zip(&single)
+        .filter(|(_, &s)| !s)
+        .map(|(x, _)| *x)
+        .collect();
+    let mut sub = Vec::new();
+    bands_faq_named(&mut sub, n, named, v, ctx, &shape_n, scale, co)?;
+    for mut b in sub {
+        let (mut rows, mut ridx) = (Vec::new(), Vec::new());
+        let (mut r, mut ri) = (b.rows.into_iter(), b.ridx.into_iter());
+        for &s in &single {
+            if s {
+                rows.push((1, 1));
+                ridx.push(RIdx::Fixed(1));
+            } else {
+                rows.push(r.next().expect("a row range per named dimension"));
+                ridx.push(ri.next().expect("a row index per named dimension"));
+            }
+        }
+        b.rows = rows;
+        b.ridx = ridx;
+        out.push(b);
+    }
+    Ok(())
+}
+
+/// Which `output_idx` entries are the singleton literal `1` (esm-spec
+/// §4.3.1: an entry is an index name or that literal; earthsci-ast keeps the
+/// literal as the string `"1"`). Any other literal is not a dimension.
+pub(crate) fn singleton_dims(oidx: &[String]) -> R<Vec<bool>> {
+    oidx.iter()
+        .map(|x| match x.parse::<i64>() {
+            Ok(1) => Ok(true),
+            Ok(k) => Err(BandError(format!(
+                "faq output_idx literal `{k}`: the only literal entry is the singleton `1` (esm-spec §4.3.1)"
+            ))),
+            Err(_) => Ok(false),
+        })
+        .collect()
+}
+
+/// [`bands_faq`] over the node's named output indices `oidx` (every entry
+/// of its `output_idx` but the singletons), `shape_u` their extents.
+#[allow(clippy::too_many_arguments)]
+fn bands_faq_named(
+    out: &mut Vec<Band>,
+    n: &ExpressionNode,
+    oidx: Vec<String>,
+    v: &str,
+    ctx: &Ctx,
+    shape_u: &[i64],
+    scale: &[Expr],
+    co: bool,
+) -> R<()> {
     let red = reduce_op(n).map_err(BandError)?;
     let jn = node_join(n);
     let empty = HashMap::new();

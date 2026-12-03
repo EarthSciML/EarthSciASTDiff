@@ -546,9 +546,57 @@ def _bands_faq(out, e: ExprNode, v: str, ctx: Ctx, shape_u, scale, co: bool) -> 
     conjuncts; its row-only conjuncts guard the band); a gathered column
     yields a band with contracted dimensions and the whole residual guard."""
     eoidx = e.output_idx or []
-    oidx = [str(x) for x in eoidx if isinstance(x, str)]
-    if len(oidx) != len(eoidx):
-        raise BandError("singleton `1` output_idx entries not supported yet")
+    single = singleton_dims(eoidx)
+    if not any(single):
+        _bands_faq_named(out, e, [str(x) for x in eoidx], v, ctx, shape_u, scale, co)
+        return
+    # A singleton `1` entry (esm-spec §4.3.1) is a dimension of extent one
+    # that no index names: the body is the same at its one position. The
+    # bands are those of the named dimensions, each pinned to row 1 on every
+    # singleton dimension.
+    named = [str(x) for x, s in zip(eoidx, single, strict=True) if not s]
+    sub: list[Band] = []
+    _bands_faq_named(
+        sub, e, named, v, ctx, [n for n, s in zip(shape_u, single, strict=True) if not s], scale, co
+    )
+    for b in sub:
+        rows: list[tuple[int, int]] = []
+        ridx: list = []
+        k = 0
+        for s in single:
+            if s:
+                rows.append((1, 1))
+                ridx.append(1)
+            else:
+                rows.append(b.rows[k])
+                ridx.append(b.ridx[k])
+                k += 1
+        out.append(replace(b, rows=rows, ridx=ridx))
+
+
+def singleton_dims(oidx) -> list[bool]:
+    """Which ``output_idx`` entries are the singleton literal ``1`` (esm-spec
+    §4.3.1: an entry is an index name or that literal). Any other literal is
+    not a dimension."""
+    out = []
+    for x in oidx:
+        if isinstance(x, str):
+            out.append(False)
+        elif isinstance(x, int) and not isinstance(x, bool) and x == 1:
+            out.append(True)
+        else:
+            raise BandError(
+                f"faq output_idx literal `{x}`: the only literal entry is the singleton `1` (esm-spec §4.3.1)"
+            )
+    return out
+
+
+def _bands_faq_named(
+    out, e: ExprNode, oidx: list[str], v: str, ctx: Ctx, shape_u, scale, co: bool
+) -> None:
+    """:func:`_bands_faq` over the node's named output indices ``oidx`` (every
+    entry of its ``output_idx`` but the singletons), ``shape_u`` their
+    extents."""
     red = reduce_op(e, BandError)
     jn = node_join(e)
     ranges = e.ranges or {}

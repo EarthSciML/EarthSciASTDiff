@@ -1102,7 +1102,14 @@ fn body_extents(n: &ExpressionNode, ctx: &Ctx) -> R<(Vec<i64>, Vec<i64>)> {
             let ranges = n.ranges.as_ref().unwrap_or(&empty);
             let mut ext = vec![];
             let mut org = vec![];
-            for x in n.output_idx.iter().flatten() {
+            let oidx = n.output_idx.clone().unwrap_or_default();
+            for (x, single) in oidx.iter().zip(crate::bands::singleton_dims(&oidx)?) {
+                if single {
+                    // a singleton `1` entry: extent one, origin 1
+                    ext.push(1);
+                    org.push(1);
+                    continue;
+                }
                 let r = ranges.get(x).ok_or_else(|| {
                     BandError(format!(
                         "an array definition's output index `{x}` has no range"

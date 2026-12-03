@@ -539,9 +539,19 @@ variable, its index expression moves into the coefficient as
 cell of the axis. A level search's own derivative needs no rule: its body is
 an index name, and its filter's Dirac term is dropped.
 
+**Singleton output indices.** An `output_idx` entry that is the literal `1`
+(esm-spec §4.3.1) is a dimension of extent one that no index names, so the
+body does not vary along it. The node's bands are those of the node over its
+named output indices alone, each with the integer `1` inserted in `row_idx`
+(and `[1, 1]` in `rows`) at every singleton position; a `makearray` region
+holding the node shifts that row to the region's like any other full-rank
+value. An array definition whose body is such a node has extent 1 and
+origin 1 on each singleton dimension. Any other literal entry is not a
+dimension, and producers MUST fail on it. Fixture: `singleton_output_idx.esm`.
+
 Reserved (producers MUST fail rather than guess): value-invention
 `faq` nodes, a join under a reduction other than `+`, the `bool_and_or` semiring, `argmin`/`argmax`, a `max` or `min`
-over more than one contracted index, singleton `1` output indices,
+over more than one contracted index,
 `reshape`/`transpose`/`concat` operands. A causal self-reference recurrence
 (esm-spec §4.3.1.1) is never inlined (it has no fixpoint); it is
 differentiated as an intermediate, §4.5.

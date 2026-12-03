@@ -223,7 +223,8 @@ end
 # point it gates); the band calculus then refuses it, as it refuses a filter
 # written inline.
 function _beta_faq(def::OpExpr, sub::Vector{ASTExpr}, fresh::_Fresh, scope)::ASTExpr
-    oidx = [String(x) for x in something(def.output_idx, Any[])]
+    # a singleton `1` entry is kept as "1", which names no index
+    oidx = [string(x) for x in something(def.output_idx, Any[])]
     length(sub) == length(oidx) || throw(
         InlineError(
             "index arity $(length(sub)) ≠ rank $(length(oidx)) of a faq read"
@@ -306,7 +307,7 @@ _ones_rank(n::Int) = (n, ones(Int, n))
 function _value_rank(val, fresh::_Fresh, scope)
     if val isa OpExpr && val.op == "faq"
         vr = val.ranges === nothing ? Dict{String, Any}() : val.ranges
-        oidx = [String(x) for x in something(val.output_idx, Any[])]
+        oidx = [string(x) for x in something(val.output_idx, Any[])]
         return (
             length(oidx),
             Int[haskey(vr, n) ? _range_origin(vr[n]) : 1 for n in oidx],

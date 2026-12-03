@@ -218,7 +218,12 @@ fn expr_extents(
     };
     if n.op == "faq" {
         let mut out = Vec::new();
-        for x in n.output_idx.iter().flatten() {
+        let oidx = n.output_idx.clone().unwrap_or_default();
+        for (x, single) in oidx.iter().zip(crate::bands::singleton_dims(&oidx)?) {
+            if single {
+                out.push(1); // a singleton `1` entry: extent one
+                continue;
+            }
             let r = n
                 .ranges
                 .as_ref()
@@ -349,7 +354,8 @@ pub(crate) fn row_names_of(def: &Expr, k: usize) -> Vec<String> {
         if n.op == "faq" {
             let oi = n.output_idx.clone().unwrap_or_default();
             let unique = oi.iter().collect::<HashSet<_>>().len() == oi.len();
-            if oi.len() == k && unique {
+            let named = crate::bands::singleton_dims(&oi).is_ok_and(|s| !s.contains(&true));
+            if oi.len() == k && unique && named {
                 return oi;
             }
         }

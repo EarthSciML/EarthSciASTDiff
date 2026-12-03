@@ -326,14 +326,14 @@ function _reads_bare(e, v::String)
     return hit
 end
 
-# The output rank of an expression: a `faq`'s string output indices, a
-# `makearray`'s region rank, an array reference's definition's rank; an
-# elementwise node takes its operands' largest. A bare name reads as a
+# The output rank of an expression: a `faq`'s output indices (a singleton
+# `1` included), a `makearray`'s region rank, an array reference's
+# definition's rank; an elementwise node takes its operands' largest. A bare name reads as a
 # scalar here (a body's array parameters are read through `index`).
 function _body_rank(L::RefLayer, e)::Int
     e isa OpExpr || return 0
     if e.op == "faq"
-        return count(x -> x isa AbstractString, something(e.output_idx, Any[]))
+        return length(something(e.output_idx, Any[]))
     elseif e.op == "makearray"
         return (e.regions === nothing || isempty(e.regions)) ? 0 : length(e.regions[1])
     elseif _is_ref(e)
@@ -626,8 +626,10 @@ function _body_extents(e::OpExpr, ctx::Ctx)
     if e.op == "faq"
         ranges = something(e.ranges, Dict{String, Any}())
         ext = Int[]; org = Int[]
-        for x in something(e.output_idx, Any[])
-            x isa AbstractString || continue
+        oidx = something(e.output_idx, Any[])
+        for (x, single) in zip(oidx, _singleton_dims(oidx))
+            # a singleton `1` entry: extent one, origin 1
+            single && (push!(ext, 1); push!(org, 1); continue)
             haskey(ranges, String(x)) || throw(
                 BandError("an array definition's output index `$x` has no range")
             )

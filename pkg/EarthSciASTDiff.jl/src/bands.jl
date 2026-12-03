@@ -633,12 +633,52 @@ end
 # guard.
 function _bands_faq!(out, e::OpExpr, v::String, ctx::Ctx, shape_u, scale, co::Bool)
     eoidx = something(e.output_idx, Any[])
-    oidx = [String(x) for x in eoidx if x isa AbstractString]
-    length(oidx) == length(eoidx) || throw(
+    single = _singleton_dims(eoidx)
+    any(single) || return _bands_faq_named!(
+        out, e, String[String(x) for x in eoidx], v, ctx, shape_u, scale, co
+    )
+    # A singleton `1` entry (esm-spec §4.3.1) is a dimension of extent one
+    # that no index names: the body is the same at its one position. The
+    # bands are those of the named dimensions, each pinned to row 1 on every
+    # singleton dimension.
+    named = String[String(x) for (x, s) in zip(eoidx, single) if !s]
+    sub = Band[]
+    _bands_faq_named!(sub, e, named, v, ctx, [n for (n, s) in zip(shape_u, single) if !s], scale, co)
+    for b in sub
+        rows = Tuple{Int, Int}[]; ridx = Union{String, Int}[]; k = 0
+        for s in single
+            if s
+                push!(rows, (1, 1)); push!(ridx, 1)
+            else
+                k += 1
+                push!(rows, b.rows[k]); push!(ridx, b.ridx[k])
+            end
+        end
+        push!(out, Band(rows, ridx, b.cidx, b.coef, b.contracted, b.guard, b.join))
+    end
+    return
+end
+
+# Which `output_idx` entries are the singleton literal `1` (esm-spec §4.3.1:
+# an entry is an index name or that literal). Any other literal is not a
+# dimension.
+function _singleton_dims(oidx)::Vector{Bool}
+    return Bool[_is_singleton(x) for x in oidx]
+end
+
+function _is_singleton(x)::Bool
+    x isa AbstractString && return false
+    x isa Integer && x == 1 && return true
+    throw(
         BandError(
-            "singleton `1` output_idx entries not supported yet"
+            "faq output_idx literal `$x`: the only literal entry is the singleton `1` (esm-spec §4.3.1)"
         )
     )
+end
+
+# `_bands_faq!` over the node's named output indices `oidx` (every entry of
+# its `output_idx` but the singletons), `shape_u` their extents.
+function _bands_faq_named!(out, e::OpExpr, oidx::Vector{String}, v::String, ctx::Ctx, shape_u, scale, co::Bool)
     red = _reduce_op(e, BandError)
     ranges = e.ranges === nothing ? Dict{String, Any}() : e.ranges
     cnames = sort!([String(n) for n in keys(ranges) if !(String(n) in oidx)])
@@ -805,7 +845,7 @@ function _bands_makearray!(out, e::OpExpr, v::String, ctx::Ctx, scale, co::Bool)
             origins = if val isa OpExpr && val.op == "faq"
                 vr = val.ranges === nothing ? Dict{String, Any}() : val.ranges
                 Int[
-                    haskey(vr, String(n)) ? _range_of(vr[String(n)], ctx)[1] : 1
+                    haskey(vr, string(n)) ? _range_of(vr[string(n)], ctx)[1] : 1
                         for n in something(val.output_idx, Any[])
                 ]
             elseif val isa VarExpr && haskey(ctx.origins, val.name)
