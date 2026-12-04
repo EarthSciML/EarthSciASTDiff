@@ -218,10 +218,7 @@ fn all_names_node(n: &ExpressionNode, acc: &mut HashSet<String>) {
     if n.op == "faq" {
         acc.extend(binders(n));
     }
-    n.map_children(&mut |c: &Expr| {
-        all_names(c, acc);
-        c.clone()
-    });
+    n.for_each_child(&mut |c: &Expr| all_names(c, acc));
 }
 
 /// `map_expr_children` with a fallible mapper (the first error wins).

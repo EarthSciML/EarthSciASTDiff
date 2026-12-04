@@ -426,10 +426,10 @@ pub(crate) fn subst_free(e: &Expr, m: &HashMap<String, Expr>) -> Expr {
                     if m2.is_empty() {
                         return e.clone();
                     }
-                    return map_expr_children(e, &mut |x| subst_free(x, &m2));
+                    return crate::hashcons::map_children_shared(e, &mut |x| subst_free(x, &m2));
                 }
             }
-            map_expr_children(e, &mut |x| subst_free(x, m))
+            crate::hashcons::map_children_shared(e, &mut |x| subst_free(x, m))
         }
         _ => e.clone(),
     }

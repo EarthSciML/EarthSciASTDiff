@@ -161,6 +161,13 @@ pub(crate) struct SimpMemo {
 }
 
 impl SimpMemo {
+    pub(crate) fn exact() -> Self {
+        Self {
+            ix: StructIndex::exact(),
+            out: HashMap::new(),
+        }
+    }
+
     pub(crate) fn simp(&mut self, e: &Expr) -> Expr {
         if !matches!(e, Expr::Operator(_)) {
             return simp(e);
