@@ -1294,4 +1294,28 @@ mod tests {
         assert_eq!(second.rows, vec![(3, 4)]);
         assert!(crate::hashcons::same_expr(&first.coef, &second.coef));
     }
+
+    #[test]
+    fn pinning_a_recurrence_band_preserves_shared_subexpressions() {
+        let read = index("a", vec![var("i")]);
+        let band = Band {
+            rows: vec![(2, 2)],
+            ridx: vec![RIdx::Name("i".into())],
+            cidx: vec![var("i")],
+            coef: op("+", vec![read.clone(), read]),
+            contracted: vec![],
+            guard: None,
+            join: None,
+        };
+        let pinned = normalize_band(&band);
+        let Expr::Operator(sum) = &pinned.coef else {
+            panic!("expected a sum of two reads");
+        };
+        assert_eq!(pinned.ridx, vec![RIdx::Fixed(2)]);
+        assert_eq!(
+            crate::helpers::skey(&sum.args[0]),
+            crate::helpers::skey(&index("a", vec![int(2)]))
+        );
+        assert!(crate::hashcons::same_expr(&sum.args[0], &sum.args[1]));
+    }
 }

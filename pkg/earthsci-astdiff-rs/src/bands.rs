@@ -412,10 +412,33 @@ fn nested_walk(
 
 /// Substitution that does not descend into a faq for the names it binds.
 pub(crate) fn subst_free(e: &Expr, m: &HashMap<String, Expr>) -> Expr {
+    subst_band_expr(e, m, true)
+}
+
+/// Every operator in an interned expression is visited once per substitution
+/// scope. A shadowing faq starts a separate memo for its reduced map.
+fn subst_band_expr(e: &Expr, m: &HashMap<String, Expr>, scoped: bool) -> Expr {
+    if m.is_empty() {
+        return e.clone();
+    }
+    subst_band_expr_in(e, m, scoped, &mut HashMap::new())
+}
+
+fn subst_band_expr_in(
+    e: &Expr,
+    m: &HashMap<String, Expr>,
+    scoped: bool,
+    memo: &mut HashMap<*const ExpressionNode, Expr>,
+) -> Expr {
     match e {
         Expr::Variable(nm) => m.get(nm).cloned().unwrap_or_else(|| e.clone()),
         Expr::Operator(n) => {
-            if n.op == "faq" {
+            // The input expression stays alive for the lifetime of this memo.
+            let key = std::sync::Arc::as_ptr(n);
+            if let Some(out) = memo.get(&key) {
+                return out.clone();
+            }
+            if scoped && n.op == "faq" {
                 let bound = binders(n);
                 if m.keys().any(|k| bound.contains(k)) {
                     let m2: HashMap<String, Expr> = m
@@ -423,13 +446,16 @@ pub(crate) fn subst_free(e: &Expr, m: &HashMap<String, Expr>) -> Expr {
                         .filter(|(k, _)| !bound.contains(k))
                         .map(|(k, v)| (k.clone(), v.clone()))
                         .collect();
-                    if m2.is_empty() {
-                        return e.clone();
-                    }
-                    return crate::hashcons::map_children_shared(e, &mut |x| subst_free(x, &m2));
+                    let out = subst_band_expr(e, &m2, scoped);
+                    memo.insert(key, out.clone());
+                    return out;
                 }
             }
-            crate::hashcons::map_children_shared(e, &mut |x| subst_free(x, m))
+            let out = crate::hashcons::map_children_shared(e, &mut |x| {
+                subst_band_expr_in(x, m, scoped, memo)
+            });
+            memo.insert(key, out.clone());
+            out
         }
         _ => e.clone(),
     }
@@ -1756,7 +1782,9 @@ pub fn normalize_band(b: &Band) -> Band {
             .iter()
             .map(|c| canon_lits(&simplify_jl(&substitute(c, &subst))))
             .collect(),
-        coef: simp(&substitute(&b.coef, &subst)),
+        // Pinning uses the same unscoped substitution as the column and
+        // guard, but preserves the coefficient's shared subexpressions.
+        coef: simp(&subst_band_expr(&b.coef, &subst, false)),
         contracted,
         guard: b
             .guard
