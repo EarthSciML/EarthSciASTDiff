@@ -1,6 +1,6 @@
 name = "EarthSciASTDiff"
 uuid = "8f0c9a34-6c1e-4f7b-9d2a-3e5b7c1d9f42"
-version = "0.8.0"
+version = "0.9.0"
 authors = ["EarthSciML Authors and Contributors"]
 
 [deps]
@@ -17,7 +17,7 @@ SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 # 0.16 builds the derived documents whose setup variables read nothing that
 # moves with a state (EarthSciAST#819); on 0.15 the tests that build them
 # skip (test/runtests.jl `ESAST_SETUP_GEOMETRY`).
-EarthSciAST = "0.15, 0.16, 0.17"
+EarthSciAST = "0.15, 0.16, 0.17, 0.18"
 JSON3 = "1"
 OrderedCollections = "1, 2.0"
 SparseArrays = "1.10"
