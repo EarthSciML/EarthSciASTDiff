@@ -117,3 +117,43 @@ def test_other_literals_are_refused():
     assert singleton_dims(["i", 1]) == [False, True]
     with pytest.raises(BandError):
         singleton_dims([2, "j"])
+
+
+def test_singleton_region_overwrites_a_varying_background_and_keeps_its_scale():
+    value = _single(3)
+    value["expr"] = _u(3, "j")
+    rhs = {
+        "op": "makearray",
+        "args": [],
+        "regions": [[[1, 3], [1, 2]], [[2, 2], [1, 2]]],
+        "values": ["u", {"op": "*", "args": [2, value]}],
+    }
+    for co in (True, False):
+        entries = jacobian_bands(_one_state(3, rhs), "S", coefficients=co)
+        got = {e.band.rows[0][0]: serialize_band(e) for e in entries}
+        assert len(entries) == 3 and set(got) == {1, 2, 3}
+        for row, col, coef in ((1, 1, 1), (2, 3, 2), (3, 3, 1)):
+            b = got[row]
+            assert b["rows"] == [[row, row], [1, 2]]
+            assert b["row_idx"][0] == row
+            assert b["col_idx"] == [col, b["row_idx"][1]]
+            if co:
+                assert b["coef"] == coef
+
+
+def test_joined_observed_with_a_singleton_output_axis(valid_dir):
+    path = valid_dir / "join_regrid.esm"
+    file = ea.load_path(str(path))
+    doc = json.loads(path.read_text())
+    doc["index_sets"]["one"] = {"kind": "interval", "size": 1}
+    model = doc["models"]["Regrid"]
+    model["variables"]["B"]["shape"].insert(0, "one")
+    model["equations"][0]["rhs"]["output_idx"].insert(0, 1)
+    model["equations"][1]["rhs"]["expr"]["args"][0]["args"].insert(1, 1)
+    singleton = ea.load_string(json.dumps(doc))
+    for co in (True, False):
+        want = jacobian_bands(file, "Regrid", coefficients=co)
+        got = jacobian_bands(singleton, "Regrid", coefficients=co)
+        assert stable_json([serialize_band(e) for e in got]) == stable_json(
+            [serialize_band(e) for e in want]
+        )

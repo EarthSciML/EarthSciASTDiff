@@ -209,3 +209,68 @@ fn singleton_faq_as_a_right_hand_side() {
     ]);
     assert_eq!(jac, want);
 }
+
+#[test]
+fn singleton_region_overwrites_a_varying_background_and_keeps_its_scale() {
+    let mut value = single(3);
+    value["expr"] = u2(json!(3), json!("j"));
+    let rhs = json!({"op": "makearray", "args": [],
+        "regions": [[[1, 3], [1, 2]], [[2, 2], [1, 2]]],
+        "values": ["u", {"op": "*", "args": [2, value]}]});
+    let file = one_state(3, rhs);
+    let sv = earthsci_astdiff::sysview(&file, Some("S")).unwrap();
+    let full = jacobian_bands_view(&sv, Wrt::States, None).unwrap();
+    let structure = jacobian_structure_view(&sv, Wrt::States, None).unwrap();
+    for (entries, co) in [
+        (full.iter().map(serialize_band).collect::<Vec<_>>(), true),
+        (
+            structure.iter().map(serialize_structure_band).collect(),
+            false,
+        ),
+    ] {
+        assert_eq!(entries.len(), 3);
+        for (row, col, coef) in [(1, 1, 1), (2, 3, 2), (3, 3, 1)] {
+            let b = entries.iter().find(|b| b["row_idx"][0] == row).unwrap();
+            assert_eq!(b["rows"], json!([[row, row], [1, 2]]));
+            assert_eq!(b["col_idx"], json!([col, b["row_idx"][1]]));
+            if co {
+                assert_eq!(b["coef"], coef);
+            }
+        }
+    }
+}
+
+#[test]
+fn joined_observed_with_a_singleton_output_axis() {
+    let file = load("join_regrid");
+    let path = root().join("tests/valid/join_regrid.esm");
+    let mut doc: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    doc["index_sets"]["one"] = json!({"kind": "interval", "size": 1});
+    let model = &mut doc["models"]["Regrid"];
+    model["variables"]["B"]["shape"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!("one"));
+    model["equations"][0]["rhs"]["output_idx"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!(1));
+    model["equations"][1]["rhs"]["expr"]["args"][0]["args"]
+        .as_array_mut()
+        .unwrap()
+        .insert(1, json!(1));
+    let singleton = earthsci_ast::load_document(&doc).unwrap();
+    let bands = |f: &EsmFile| {
+        let sv = earthsci_astdiff::sysview(f, Some("Regrid")).unwrap();
+        let full = jacobian_bands_view(&sv, Wrt::States, None).unwrap();
+        let structure = jacobian_structure_view(&sv, Wrt::States, None).unwrap();
+        (
+            full.iter().map(serialize_band).collect::<Vec<_>>(),
+            structure
+                .iter()
+                .map(serialize_structure_band)
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(bands(&singleton), bands(&file));
+}

@@ -807,10 +807,46 @@ function _faq_region!(
     return
 end
 
+# Keep the original box along a joined row name: the join resolves its
+# axis against the entire index set. Restrict that axis with a row guard.
+function _push_visible!(out, b::Band, visible, region)
+    if length(visible) == 1 && only(visible) == region
+        push!(out, b)
+        return
+    end
+    joined = _join_names(b)
+    for box in visible
+        rows = _box_intersection(b.rows, box)
+        rows === nothing && continue
+        conds = ASTExpr[]
+        for (d, r) in enumerate(b.ridx)
+            r isa String && r in joined || continue
+            lo, hi = rows[d]
+            a, z = b.rows[d]
+            a < lo && push!(conds, op(">=", VarExpr(r), lit(lo)))
+            hi < z && push!(conds, op("<=", VarExpr(r), lit(hi)))
+            rows[d] = (a, z)
+        end
+        push!(out, _rebuild(b; rows = rows, guard = _conj(b.guard, _conj(conds))))
+    end
+    return
+end
+
+# Scalar scales preserve their sole array operand's layout, including the
+# origin of each faq axis.
+function _makearray_value_frame(val, ctx)
+    while true
+        k = _scaled_array_arg(val, x -> is_array_expr(x, ctx))
+        k === nothing && return val
+        val = val.args[k]
+    end
+    return
+end
+
 function _bands_makearray!(out, e::OpExpr, v::String, ctx::Ctx, scale, co::Bool)
-    for (region, val) in zip(e.regions, e.values)
-        rows = [(_region_bound(r[1]), _region_bound(r[2])) for r in region]
-        any(((lo, hi),) -> hi < lo, rows) && continue        # folded-empty region
+    boxes = [Tuple{Int, Int}[(_region_bound(r[1]), _region_bound(r[2])) for r in region] for region in e.regions]
+    for (rows, val, visible) in zip(boxes, e.values, _visible_regions(boxes))
+        isempty(visible) && continue
         nonsing = [k for (k, (lo, hi)) in enumerate(rows) if hi > lo]
         if is_array_expr(val, ctx)
             sub = Band[]
@@ -819,15 +855,16 @@ function _bands_makearray!(out, e::OpExpr, v::String, ctx::Ctx, scale, co::Bool)
             # rank is a faq node's output arity, a makearray's region arity,
             # or an array variable's declared rank (the inliner's
             # `_value_rank` reads it the same way).
-            val_rank = if val isa OpExpr && val.op == "faq"
-                length(something(val.output_idx, Any[]))
-            elseif val isa OpExpr && val.op == "makearray" &&
-                    val.regions !== nothing && !isempty(val.regions)
-                length(val.regions[1])
-            elseif val isa VarExpr && haskey(ctx.shapes, val.name)
-                length(ctx.shapes[val.name])
-            elseif _is_ref(val)
-                _def!(_layer(), val.name).rank
+            frame = _makearray_value_frame(val, ctx)
+            val_rank = if frame isa OpExpr && frame.op == "faq"
+                length(something(frame.output_idx, Any[]))
+            elseif frame isa OpExpr && frame.op == "makearray" &&
+                    frame.regions !== nothing && !isempty(frame.regions)
+                length(frame.regions[1])
+            elseif frame isa VarExpr && haskey(ctx.shapes, frame.name)
+                length(ctx.shapes[frame.name])
+            elseif _is_ref(frame)
+                _def!(_layer(), frame.name).rank
             else
                 nothing
             end
@@ -842,14 +879,14 @@ function _bands_makearray!(out, e::OpExpr, v::String, ctx::Ctx, scale, co::Bool)
             # ORIGIN is the value range's start — NOT the band's own row
             # start, which for a region-clipped sub-band (clip.jl) sits past
             # the origin. Singletons are pinned.
-            origins = if val isa OpExpr && val.op == "faq"
-                vr = val.ranges === nothing ? Dict{String, Any}() : val.ranges
+            origins = if frame isa OpExpr && frame.op == "faq"
+                vr = frame.ranges === nothing ? Dict{String, Any}() : frame.ranges
                 Int[
-                    haskey(vr, string(n)) ? _range_of(vr[string(n)], ctx)[1] : 1
-                        for n in something(val.output_idx, Any[])
+                    n isa AbstractString && haskey(vr, n) ? _range_of(vr[n], ctx)[1] : 1
+                        for n in something(frame.output_idx, Any[])
                 ]
-            elseif val isa VarExpr && haskey(ctx.origins, val.name)
-                ctx.origins[val.name]          # a reference's placeholder
+            elseif frame isa VarExpr && haskey(ctx.origins, frame.name)
+                ctx.origins[frame.name]        # a reference's placeholder
             else
                 ones(Int, length(sub_shape))   # identity/broadcast bands are 1-based
             end
@@ -857,6 +894,10 @@ function _bands_makearray!(out, e::OpExpr, v::String, ctx::Ctx, scale, co::Bool)
                 ridx = Union{String, Int}[]; subst = Dict{String, ASTExpr}()
                 rows2 = Tuple{Int, Int}[]
                 fullrank = length(b.ridx) == length(rows)
+                length(b.ridx) == length(origins) &&
+                    (fullrank || length(b.ridx) == length(nonsing)) || throw(
+                    BandError("a makearray region value's bands do not match its rank")
+                )
                 kk = 0
                 for (k, (lo, hi)) in enumerate(rows)
                     if fullrank || hi > lo
@@ -882,14 +923,17 @@ function _bands_makearray!(out, e::OpExpr, v::String, ctx::Ctx, scale, co::Bool)
                 b.join === nothing || isdisjoint(keys(subst), _join_names(b)) || throw(
                     BandError("a joined faq value shifted inside a makearray region is not supported")
                 )
-                push!(out, Band(rows2, ridx, cidx, coef, b.contracted, guard, b.join))
+                _push_visible!(out, Band(rows2, ridx, cidx, coef, b.contracted, guard, b.join), visible, rows)
             end
         else
             # Scalar value broadcast over the region.
-            _scalar_bands!(
-                out, val, v, ctx, rows,
-                Union{String, Int}[lo for (lo, _) in rows], scale, co
-            )
+            sub = Band[]
+            names = _cell_names(val, rows, scale)
+            ridx = Union{String, Int}[lo == hi ? lo : names[d] for (d, (lo, hi)) in enumerate(rows)]
+            _scalar_bands!(sub, val, v, ctx, rows, ridx, scale, co)
+            for b in sub
+                _push_visible!(out, b, visible, rows)
+            end
         end
     end
     return

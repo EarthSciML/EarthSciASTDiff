@@ -11,9 +11,9 @@ from earthsci_ast.expr_walk import map_children
 from earthsci_ast.expression import free_variables
 from earthsci_ast.substitute import substitute
 
-from .clip import _SummandPlan, clip_summands
+from .clip import _SummandPlan, box_intersection, clip_summands, visible_regions
 from .expr_helpers import Site, add, is_zero, mul, op, region_bound, ser_expr, skey, stable_json
-from .inline import all_names
+from .inline import all_names, scaled_array_arg
 from .inline import subst_free as _subst_free
 from .reductions import check_window as _check_window
 from .reductions import conj, conj_list, conjuncts, index_only, one_hot, reduce_op, split_guard
@@ -701,11 +701,42 @@ def _bands_faq_named(
                     )
 
 
+def _push_visible(out, b: Band, visible, region) -> None:
+    if len(visible) == 1 and visible[0] == region:
+        out.append(b)
+        return
+    # Preserve the full join range and guard any narrowed joined dimension.
+    joined = set(join_names(b))
+    for box in visible:
+        rows = box_intersection(b.rows, box)
+        if rows is None:
+            continue
+        conds = []
+        for d, r in enumerate(b.ridx):
+            if r not in joined:
+                continue
+            lo, hi = rows[d]
+            a, z = b.rows[d]
+            if a < lo:
+                conds.append(op(">=", r, lo))
+            if hi < z:
+                conds.append(op("<=", r, hi))
+            rows[d] = (a, z)
+        out.append(replace(b, rows=rows, guard=conj(b.guard, conj_list(conds))))
+
+
+def _makearray_value_frame(val, ctx):
+    # Scalar scales preserve their sole array operand's layout.
+    while (k := scaled_array_arg(val, lambda x: is_array_expr(x, ctx))) is not None:
+        val = val.args[k]
+    return val
+
+
 def _bands_makearray(out, e: ExprNode, v: str, ctx: Ctx, scale, co: bool) -> None:
-    for region, val in zip(e.regions, e.values, strict=True):
-        rows = [(region_bound(r[0]), region_bound(r[1])) for r in region]
-        if any(hi < lo for lo, hi in rows):
-            continue  # folded-empty region
+    boxes = [[(region_bound(r[0]), region_bound(r[1])) for r in region] for region in e.regions]
+    for rows, val, visible in zip(boxes, e.values, visible_regions(boxes), strict=True):
+        if not visible:
+            continue
         nonsing = [k for k, (lo, hi) in enumerate(rows) if hi > lo]
         if is_array_expr(val, ctx):
             sub: list[Band] = []
@@ -714,24 +745,25 @@ def _bands_makearray(out, e: ExprNode, v: str, ctx: Ctx, scale, co: bool) -> Non
             # rank is a faq node's output arity, a makearray's region arity,
             # or an array variable's declared rank (the inliner's
             # `_value_rank` reads it the same way).
+            frame = _makearray_value_frame(val, ctx)
             val_rank = None
-            if isinstance(val, ExprNode) and val.op == "faq":
-                val_rank = len(val.output_idx or [])
-            elif isinstance(val, ExprNode) and val.op == "makearray" and val.regions:
-                val_rank = len(val.regions[0])
-            elif isinstance(val, str) and val in ctx.shapes:
-                val_rank = len(ctx.shapes[val])
+            if isinstance(frame, ExprNode) and frame.op == "faq":
+                val_rank = len(frame.output_idx or [])
+            elif isinstance(frame, ExprNode) and frame.op == "makearray" and frame.regions:
+                val_rank = len(frame.regions[0])
+            elif isinstance(frame, str) and frame in ctx.shapes:
+                val_rank = len(ctx.shapes[frame])
             val_fullrank = val_rank == len(rows)
             if val_fullrank:
                 sub_shape = [hi - lo + 1 for lo, hi in rows]
             else:
                 sub_shape = [rows[k][1] - rows[k][0] + 1 for k in nonsing]
             _bands_array(sub, val, v, ctx, sub_shape, scale, co)
-            if isinstance(val, ExprNode) and val.op == "faq":
-                vr = val.ranges or {}
+            if isinstance(frame, ExprNode) and frame.op == "faq":
+                vr = frame.ranges or {}
                 origins = [
-                    _range_of(vr[str(n)], ctx)[0] if str(n) in vr else 1
-                    for n in val.output_idx or []
+                    _range_of(vr[n], ctx)[0] if isinstance(n, str) and n in vr else 1
+                    for n in frame.output_idx or []
                 ]
             else:
                 origins = [1] * len(sub_shape)
@@ -740,6 +772,8 @@ def _bands_makearray(out, e: ExprNode, v: str, ctx: Ctx, scale, co: bool) -> Non
                 subst: dict[str, Expr] = {}
                 rows2: list[tuple[int, int]] = []
                 fullrank = len(b.ridx) == len(rows)
+                if len(b.ridx) != len(origins) or (not fullrank and len(b.ridx) != len(nonsing)):
+                    raise BandError("a makearray region value's bands do not match its rank")
                 kk = -1
                 for _k, (lo, hi) in enumerate(rows):
                     if fullrank or hi > lo:
@@ -765,9 +799,16 @@ def _bands_makearray(out, e: ExprNode, v: str, ctx: Ctx, scale, co: bool) -> Non
                     raise BandError(
                         "a joined faq value shifted inside a makearray region is not supported"
                     )
-                out.append(Band(rows2, ridx, cidx, coef, b.contracted, guard, b.join))
+                _push_visible(
+                    out, Band(rows2, ridx, cidx, coef, b.contracted, guard, b.join), visible, rows
+                )
         else:
-            _scalar_bands(out, val, v, ctx, rows, [lo for lo, _ in rows], scale, co)
+            sub = []
+            names = _cell_names(val, rows, scale)
+            ridx = [lo if lo == hi else names[d] for d, (lo, hi) in enumerate(rows)]
+            _scalar_bands(sub, val, v, ctx, rows, ridx, scale, co)
+            for b in sub:
+                _push_visible(out, b, visible, rows)
 
 
 def _push_index(e: Expr, idx: list, ctx: Ctx, at=lambda _n: None) -> Expr:

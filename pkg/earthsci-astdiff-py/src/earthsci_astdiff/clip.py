@@ -5,7 +5,8 @@ and the result degrades to branch-union behavior."""
 
 from __future__ import annotations
 
-from itertools import product
+from bisect import bisect_left, bisect_right
+from itertools import accumulate, product
 
 from earthsci_ast.esm_types import Expr, ExprNode
 from earthsci_ast.expr_walk import map_children
@@ -13,6 +14,62 @@ from earthsci_ast.expr_walk import map_children
 from .expr_helpers import op
 
 _CMP_OPS = ("<", "<=", ">", ">=")
+
+
+def box_intersection(a, b):
+    box = [(max(lo, low), min(hi, high)) for (lo, hi), (low, high) in zip(a, b, strict=True)]
+    return None if any(lo > hi for lo, hi in box) else box
+
+
+def _subtract_box(out, box, cut):
+    overlap = box_intersection(box, cut)
+    if overlap is None:
+        out.append(box)
+        return
+    rest = list(box)
+    for k, (lo, hi) in enumerate(overlap):
+        a, b = rest[k]
+        if a < lo:
+            rest[k] = (a, lo - 1)
+            out.append(list(rest))
+        if hi < b:
+            rest[k] = (hi + 1, b)
+            out.append(list(rest))
+        rest[k] = (lo, hi)
+
+
+def visible_regions(boxes):
+    """The portions of each makearray region that survive later assignments."""
+    live = [k for k, box in enumerate(boxes) if all(lo <= hi for lo, hi in box)]
+    visible = [[] for _ in boxes]
+    if not live:
+        return visible
+    # Bound the candidates by the projected starts and prefix maxima of the ends.
+    axis = max(
+        range(len(boxes[live[0]])), key=lambda d: len({boxes[k][d][0] for k in live}), default=None
+    )
+
+    def interval(k):
+        return (1, 1) if axis is None else boxes[k][axis]
+
+    live.sort(key=lambda k: (interval(k)[0], k))
+    starts = [interval(k)[0] for k in live]
+    ends = list(accumulate((interval(k)[1] for k in live), max))
+    for k in live:
+        lo, hi = interval(k)
+        pieces = [boxes[k]]
+        for i in range(bisect_right(starts, hi) - 1, bisect_left(ends, lo) - 1, -1):
+            j = live[i]
+            if j <= k:
+                continue
+            remainder = []
+            for box in pieces:
+                _subtract_box(remainder, box, boxes[j])
+            pieces = remainder
+            if not pieces:
+                break
+        visible[k] = pieces
+    return visible
 
 
 def _affine(e: Expr, name: str):
