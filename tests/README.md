@@ -223,6 +223,15 @@ Cross-language test surface for EarthSciASTDiff (mirrors EarthSciAST's
     that point and at one away from it (both checked against central
     differences when written); every binding checks them, and that every
     entry is finite
+  - `singleton_output_idx.esm` — a `faq` whose `output_idx` holds the
+    singleton literal `1` (esm-spec §4.3.1) as a makearray region value, as
+    EarthSciDiscretizations' tracer flux-boundary rule writes the two
+    boundary layers of vertical mixing over `[lev, tracer]`: an operator
+    definition `frame` applied to a `[lev, spc]` observed packed from two
+    `[lev]` states, its lower boundary flux reading the state, each state's
+    tendency reading its own column. Bands and structure-only goldens; every
+    binding checks values against central differences of EarthSciAST's own
+    right-hand side
   - `gated_column.esm` — a column tendency gated on the ice thickness, as
     CISM's ice-temperature column is (EarthSciASTDiff#90): observed layer
     thicknesses `dz = thck (1 + thck) dsig` (CISM's `thck·dsig`, made

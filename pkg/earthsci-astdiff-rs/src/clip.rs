@@ -12,6 +12,88 @@ use crate::helpers::op;
 
 const CMP_OPS: &[&str] = &["<", "<=", ">", ">="];
 
+type RowBox = Vec<(i64, i64)>;
+
+/// The intersection of two inclusive row boxes.
+pub(crate) fn box_intersection(a: &[(i64, i64)], b: &[(i64, i64)]) -> Option<RowBox> {
+    let mut box_ = Vec::with_capacity(a.len());
+    for (&(lo, hi), &(low, high)) in a.iter().zip(b) {
+        let (lo, hi) = (lo.max(low), hi.min(high));
+        if lo > hi {
+            return None;
+        }
+        box_.push((lo, hi));
+    }
+    Some(box_)
+}
+
+fn subtract_box(out: &mut Vec<RowBox>, box_: RowBox, cut: &[(i64, i64)]) {
+    let Some(overlap) = box_intersection(&box_, cut) else {
+        out.push(box_);
+        return;
+    };
+    let mut rest = box_;
+    for (k, (lo, hi)) in overlap.into_iter().enumerate() {
+        let (a, b) = rest[k];
+        if a < lo {
+            rest[k] = (a, lo - 1);
+            out.push(rest.clone());
+        }
+        if hi < b {
+            rest[k] = (hi + 1, b);
+            out.push(rest.clone());
+        }
+        rest[k] = (lo, hi);
+    }
+}
+
+/// The portions of each makearray region that survive later assignments.
+pub(crate) fn visible_regions(boxes: &[RowBox]) -> Vec<Vec<RowBox>> {
+    let mut live: Vec<usize> = (0..boxes.len())
+        .filter(|&k| boxes[k].iter().all(|(lo, hi)| lo <= hi))
+        .collect();
+    let mut visible = vec![Vec::new(); boxes.len()];
+    let Some(&first) = live.first() else {
+        return visible;
+    };
+    // Bound the candidates by the projected starts and prefix maxima of the ends.
+    let axis = (0..boxes[first].len()).max_by_key(|&d| {
+        let starts: HashSet<_> = live.iter().map(|&k| boxes[k][d].0).collect();
+        (starts.len(), std::cmp::Reverse(d))
+    });
+    let interval = |k: usize| axis.map_or((1, 1), |d| boxes[k][d]);
+    live.sort_unstable_by_key(|&k| (interval(k).0, k));
+    let starts: Vec<_> = live.iter().map(|&k| interval(k).0).collect();
+    let ends: Vec<_> = live
+        .iter()
+        .scan(i64::MIN, |hi, &k| {
+            *hi = (*hi).max(interval(k).1);
+            Some(*hi)
+        })
+        .collect();
+    for &k in &live {
+        let (lo, hi) = interval(k);
+        let first_hit = ends.partition_point(|&end| end < lo);
+        let last_hit = starts.partition_point(|&start| start <= hi);
+        let mut pieces = vec![boxes[k].clone()];
+        for &j in live[first_hit..last_hit].iter().rev() {
+            if j <= k {
+                continue;
+            }
+            let mut remainder = Vec::new();
+            for box_ in pieces {
+                subtract_box(&mut remainder, box_, &boxes[j]);
+            }
+            pieces = remainder;
+            if pieces.is_empty() {
+                break;
+            }
+        }
+        visible[k] = pieces;
+    }
+    visible
+}
+
 /// `e` as (α, β) over α·name + β, integer arithmetic only.
 fn affine(e: &Expr, name: &str) -> Option<(i64, i64)> {
     match e {

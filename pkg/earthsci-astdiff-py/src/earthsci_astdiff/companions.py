@@ -24,7 +24,16 @@ from dataclasses import replace
 from earthsci_ast.esm_types import ExprNode
 from earthsci_ast.expression import free_variables
 
-from .bands import Band, BandError, Ctx, _range_of, bands_in, merge_bands, normalize_band
+from .bands import (
+    Band,
+    BandError,
+    Ctx,
+    _range_of,
+    bands_in,
+    merge_bands,
+    normalize_band,
+    singleton_dims,
+)
 from .clip import _index_bounds, _index_box
 from .expr_helpers import mul, op, region_bound, ser_expr, skey
 from .inline import all_names, inline_observed, subst_free
@@ -161,9 +170,11 @@ def _expr_extents(e, o: str, sv, obs: dict, ctx: Ctx, memo: dict, seen: set) -> 
         return []
     if e.op == "faq":
         out = []
-        for x in e.output_idx or []:
-            if not isinstance(x, str):
-                raise _refuse(o)
+        oidx = e.output_idx or []
+        for x, single in zip(oidx, singleton_dims(oidx), strict=True):
+            if single:
+                out.append(1)  # a singleton `1` entry: extent one
+                continue
             r = (e.ranges or {}).get(x)
             if r is None:
                 raise _refuse(o)

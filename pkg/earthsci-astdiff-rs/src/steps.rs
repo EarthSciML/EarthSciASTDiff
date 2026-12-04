@@ -194,28 +194,31 @@ pub(crate) fn steps_composed(st: &mut Steps, o: &str) -> R<Vec<JacEntry>> {
     st.busy.insert(o.to_string());
     let shape = st.ctx.shapes.get(o).cloned().unwrap_or_default();
     let def = st.obs[o].clone();
-    let rhs = if shape.is_empty() {
-        Expr::Variable(o.to_string())
-    } else {
-        let names = row_names_of(&def, shape.len());
-        faq_over(
-            &names,
-            &shape,
-            index_of(o, names.iter().map(|n| Expr::Variable(n.clone())).collect()),
-        )
-    };
     let mut inl = st.inline.clone();
-    let same_names = |a: &Expr, b: &Expr| match (a, b) {
-        (Expr::Operator(x), Expr::Operator(y)) => x.output_idx == y.output_idx,
-        _ => false,
-    };
     let rhs = match &def {
-        Expr::Operator(dn) if dn.op == "faq" && dn.join.is_some() && same_names(&rhs, &def) => {
-            // a joined definition over its own row names is its row (a joined
-            // node is never read through beta-reduction, §3.5)
-            def.clone()
+        Expr::Operator(dn)
+            if dn.op == "faq"
+                && dn.join.is_some()
+                && !shape.is_empty()
+                && dn
+                    .output_idx
+                    .as_ref()
+                    .is_some_and(|oi| oi.len() == shape.len()) =>
+        {
+            // Keep the joined definition's binders and literal singleton axes.
+            def
         }
         _ => {
+            let rhs = if shape.is_empty() {
+                Expr::Variable(o.to_string())
+            } else {
+                let names = row_names_of(&def, shape.len());
+                faq_over(
+                    &names,
+                    &shape,
+                    index_of(o, names.iter().map(|n| Expr::Variable(n.clone())).collect()),
+                )
+            };
             inl.insert(o.to_string(), def);
             rhs
         }

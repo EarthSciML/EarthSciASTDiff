@@ -218,24 +218,23 @@ def steps_composed(st: Steps, o: str) -> list:
     st.busy.add(o)
     shape = st.ctx.shapes.get(o, [])
     d = st.obs[o]
-    if not shape:
-        rhs = o
-    else:
-        names = _row_names_of(d, len(shape))
-        rhs = _faq_over(names, shape, op("index", o, *names))
     inl = dict(st.inline)
     if (
         isinstance(d, ExprNode)
         and d.op == "faq"
         and d.join is not None
-        and isinstance(rhs, ExprNode)
-        and list(rhs.output_idx or []) == list(d.output_idx or [])
+        and shape
+        and len(d.output_idx or []) == len(shape)
     ):
-        # a joined definition over its own row names is its row (a joined
-        # node is never read through beta-reduction, §3.5)
+        # Keep the joined definition's binders and literal singleton axes.
         rhs = d
     else:
         inl[o] = d
+        if not shape:
+            rhs = o
+        else:
+            names = _row_names_of(d, len(shape))
+            rhs = _faq_over(names, shape, op("index", o, *names))
     try:
         out = steps_row(st, o, rhs, inl, shape)
     finally:

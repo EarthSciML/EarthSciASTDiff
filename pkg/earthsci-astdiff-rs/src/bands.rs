@@ -8,12 +8,14 @@ use earthsci_ast::substitute;
 use earthsci_ast::{Expr, ExpressionNode, RegionBound};
 
 use crate::branches::{canon_lits, simp, SimpMemo};
-use crate::clip::{clip_summands, clip_summands_plan, RIdx, SummandPlan};
+use crate::clip::{
+    box_intersection, clip_summands, clip_summands_plan, visible_regions, RIdx, SummandPlan,
+};
 use crate::hashcons::StructIndex;
 use crate::helpers::{
     add, free_vars, is_zero, map_expr_children, mul, op, site_var, skey, OccIndex, Site, SiteScan,
 };
-use crate::inline::{all_names, binders};
+use crate::inline::{all_names, binders, scaled_array_arg};
 use crate::reductions::{
     check_window, conj, conj_list, conjuncts, index_only, one_hot, reduce_op, split_guard,
     window_weight,
@@ -965,12 +967,76 @@ fn bands_faq(
     scale: &[Expr],
     co: bool,
 ) -> R<()> {
-    let oidx: Vec<String> = n.output_idx.clone().unwrap_or_default();
-    if oidx.iter().any(|x| x.parse::<i64>().is_ok()) {
-        return Err(BandError(
-            "singleton `1` output_idx entries not supported yet".into(),
-        ));
+    let eoidx: Vec<String> = n.output_idx.clone().unwrap_or_default();
+    let single = singleton_dims(&eoidx)?;
+    if !single.iter().any(|&s| s) {
+        return bands_faq_named(out, n, eoidx, v, ctx, shape_u, scale, co);
     }
+    // A singleton `1` entry (esm-spec §4.3.1) is a dimension of extent one
+    // that no index names: the body is the same at its one position. The
+    // bands are those of the named dimensions, each pinned to row 1 on
+    // every singleton dimension.
+    let named: Vec<String> = eoidx
+        .iter()
+        .zip(&single)
+        .filter(|(_, &s)| !s)
+        .map(|(x, _)| x.clone())
+        .collect();
+    let shape_n: Vec<i64> = shape_u
+        .iter()
+        .zip(&single)
+        .filter(|(_, &s)| !s)
+        .map(|(x, _)| *x)
+        .collect();
+    let mut sub = Vec::new();
+    bands_faq_named(&mut sub, n, named, v, ctx, &shape_n, scale, co)?;
+    for mut b in sub {
+        let (mut rows, mut ridx) = (Vec::new(), Vec::new());
+        let (mut r, mut ri) = (b.rows.into_iter(), b.ridx.into_iter());
+        for &s in &single {
+            if s {
+                rows.push((1, 1));
+                ridx.push(RIdx::Fixed(1));
+            } else {
+                rows.push(r.next().expect("a row range per named dimension"));
+                ridx.push(ri.next().expect("a row index per named dimension"));
+            }
+        }
+        b.rows = rows;
+        b.ridx = ridx;
+        out.push(b);
+    }
+    Ok(())
+}
+
+/// Which `output_idx` entries are the singleton literal `1` (esm-spec
+/// §4.3.1: an entry is an index name or that literal; earthsci-ast keeps the
+/// literal as the string `"1"`). Any other literal is not a dimension.
+pub(crate) fn singleton_dims(oidx: &[String]) -> R<Vec<bool>> {
+    oidx.iter()
+        .map(|x| match x.parse::<i64>() {
+            Ok(1) => Ok(true),
+            Ok(k) => Err(BandError(format!(
+                "faq output_idx literal `{k}`: the only literal entry is the singleton `1` (esm-spec §4.3.1)"
+            ))),
+            Err(_) => Ok(false),
+        })
+        .collect()
+}
+
+/// [`bands_faq`] over the node's named output indices `oidx` (every entry
+/// of its `output_idx` but the singletons), `shape_u` their extents.
+#[allow(clippy::too_many_arguments)]
+fn bands_faq_named(
+    out: &mut Vec<Band>,
+    n: &ExpressionNode,
+    oidx: Vec<String>,
+    v: &str,
+    ctx: &Ctx,
+    shape_u: &[i64],
+    scale: &[Expr],
+    co: bool,
+) -> R<()> {
     let red = reduce_op(n).map_err(BandError)?;
     let jn = node_join(n);
     let empty = HashMap::new();
@@ -1214,6 +1280,53 @@ pub fn region_bounds(r: &[RegionBound; 2]) -> R<(i64, i64)> {
     Ok((one(&r[0])?, one(&r[1])?))
 }
 
+fn push_visible(out: &mut Vec<Band>, b: Band, visible: &[Vec<(i64, i64)>], region: &[(i64, i64)]) {
+    if visible.len() == 1 && visible[0] == region {
+        out.push(b);
+        return;
+    }
+    // Preserve the full join range and guard any narrowed joined dimension.
+    let joined = join_names(&b);
+    for box_ in visible {
+        let Some(mut rows) = box_intersection(&b.rows, box_) else {
+            continue;
+        };
+        let mut conds = Vec::new();
+        for (d, r) in b.ridx.iter().enumerate() {
+            let RIdx::Name(r) = r else { continue };
+            if !joined.contains(r) {
+                continue;
+            }
+            let (lo, hi) = rows[d];
+            let (a, z) = b.rows[d];
+            let var = || Expr::Variable(r.clone());
+            if a < lo {
+                conds.push(op(">=", vec![var(), Expr::Integer(lo)]));
+            }
+            if hi < z {
+                conds.push(op("<=", vec![var(), Expr::Integer(hi)]));
+            }
+            rows[d] = (a, z);
+        }
+        out.push(Band {
+            rows,
+            guard: conj(b.guard.clone(), conj_list(conds)),
+            ..b.clone()
+        });
+    }
+}
+
+fn makearray_value_frame<'a>(mut val: &'a Expr, ctx: &Ctx) -> &'a Expr {
+    // Scalar scales preserve their sole array operand's layout.
+    while let Expr::Operator(n) = val {
+        let Some(k) = scaled_array_arg(n, |x| is_array_expr(x, ctx)) else {
+            break;
+        };
+        val = &n.args[k];
+    }
+    val
+}
+
 fn bands_makearray(
     out: &mut Vec<Band>,
     n: &ExpressionNode,
@@ -1230,10 +1343,13 @@ fn bands_makearray(
         .values
         .as_ref()
         .ok_or_else(|| BandError("makearray without values".into()))?;
-    for (region, val) in regions.iter().zip(values.iter()) {
-        let rows: Vec<(i64, i64)> = region.iter().map(region_bounds).collect::<R<_>>()?;
-        if rows.iter().any(|(lo, hi)| hi < lo) {
-            continue; // folded-empty region
+    let boxes: Vec<Vec<(i64, i64)>> = regions
+        .iter()
+        .map(|region| region.iter().map(region_bounds).collect())
+        .collect::<R<_>>()?;
+    for ((rows, val), visible) in boxes.iter().zip(values).zip(visible_regions(&boxes)) {
+        if visible.is_empty() {
+            continue;
         }
         let nonsing: Vec<usize> = rows
             .iter()
@@ -1248,7 +1364,8 @@ fn bands_makearray(
             // rank is a faq node's output arity, a makearray's region arity,
             // or an array variable's declared rank (the inliner's
             // `value_rank` reads it the same way).
-            let val_rank = match val {
+            let frame = makearray_value_frame(val, ctx);
+            let val_rank = match frame {
                 Expr::Operator(vn) if vn.op == "faq" => vn.output_idx.as_ref().map(|o| o.len()),
                 Expr::Operator(vn) if vn.op == "makearray" => {
                     vn.regions.as_ref().and_then(|r| r.first()).map(|r| r.len())
@@ -1263,7 +1380,7 @@ fn bands_makearray(
                 nonsing.iter().map(|&k| rows[k].1 - rows[k].0 + 1).collect()
             };
             bands_array(&mut sub, val, v, ctx, &sub_shape, scale, co)?;
-            let origins: Vec<i64> = if let Expr::Operator(vn) = val {
+            let origins: Vec<i64> = if let Expr::Operator(vn) = frame {
                 if vn.op == "faq" {
                     let empty = HashMap::new();
                     let vr = vn.ranges.as_ref().unwrap_or(&empty);
@@ -1278,7 +1395,7 @@ fn bands_makearray(
                 } else {
                     vec![1; sub_shape.len()]
                 }
-            } else if let Some(o) = match val {
+            } else if let Some(o) = match frame {
                 Expr::Variable(nm) => ctx.origins.get(nm),
                 _ => None,
             } {
@@ -1291,6 +1408,11 @@ fn bands_makearray(
                 let mut subst: HashMap<String, Expr> = HashMap::new();
                 let mut rows2 = Vec::new();
                 let fullrank = b.ridx.len() == rows.len();
+                if b.ridx.len() != origins.len() || (!fullrank && b.ridx.len() != nonsing.len()) {
+                    return Err(BandError(
+                        "a makearray region value's bands do not match its rank".into(),
+                    ));
+                }
                 let mut kk: isize = -1;
                 for (lo, hi) in rows.iter() {
                     if fullrank || hi > lo {
@@ -1337,19 +1459,36 @@ fn bands_makearray(
                             .into(),
                     ));
                 }
-                out.push(Band {
+                let shifted = Band {
                     rows: rows2,
                     ridx,
                     cidx,
                     coef,
-                    contracted: b.contracted.clone(),
+                    contracted: b.contracted,
                     guard,
-                    join: b.join.clone(),
-                });
+                    join: b.join,
+                };
+                push_visible(out, shifted, &visible, rows);
             }
         } else {
-            let ridx: Vec<RIdx> = rows.iter().map(|(lo, _)| RIdx::Fixed(*lo)).collect();
-            scalar_bands(out, val, v, ctx, &rows, &ridx, scale, co)?;
+            let shape: Vec<_> = rows.iter().map(|(lo, hi)| hi - lo + 1).collect();
+            let names = cell_names(val, &shape, scale);
+            let ridx: Vec<_> = rows
+                .iter()
+                .zip(names)
+                .map(|(&(lo, hi), name)| {
+                    if lo == hi {
+                        RIdx::Fixed(lo)
+                    } else {
+                        RIdx::Name(name)
+                    }
+                })
+                .collect();
+            let mut sub = Vec::new();
+            scalar_bands(&mut sub, val, v, ctx, rows, &ridx, scale, co)?;
+            for b in sub {
+                push_visible(out, b, &visible, rows);
+            }
         }
     }
     Ok(())

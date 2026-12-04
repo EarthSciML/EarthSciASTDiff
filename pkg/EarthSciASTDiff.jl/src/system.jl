@@ -371,7 +371,7 @@ function _indexed_definition(eq)
     sub = l.args[2:end]
     (f !== nothing && all(x -> x isa VarExpr, sub)) || return (name, nothing)
     names = String[x.name for x in sub]
-    (String[String(x) for x in something(f.output_idx, Any[])] == names && allunique(names)) ||
+    (String[string(x) for x in something(f.output_idx, Any[])] == names && allunique(names)) ||
         return (name, nothing)
     return (
         name, OpExpr(

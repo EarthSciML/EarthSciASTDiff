@@ -329,6 +329,27 @@ def _index_base_rank(base, fresh: _Fresh) -> int:
     )
 
 
+def scaled_array_arg(e, isarray):
+    """Return the array operand of a scalar scale, if there is one."""
+    if not isinstance(e, ExprNode):
+        return None
+    if e.op == "*":
+        args = [k for k, x in enumerate(e.args) if isarray(x)]
+        return args[0] if len(args) == 1 else None
+    if e.op in ("-", "neg") and len(e.args) == 1:
+        return 0 if isarray(e.args[0]) else None
+    if e.op == "/" and len(e.args) == 2:
+        return 0 if isarray(e.args[0]) and not isarray(e.args[1]) else None
+    return None
+
+
+def _region_value_is_array(e, fresh, scope):
+    if isinstance(e, ExprNode) and e.op in ("*", "/", "-", "neg"):
+        return any(_region_value_is_array(x, fresh, scope) for x in e.args)
+    rank = _value_rank(e, fresh, scope)
+    return rank is not None and rank[0] > 0
+
+
 def _index_makearray(
     ma: ExprNode, idx: list[Expr], obs: dict[str, Expr], fresh: _Fresh, scope
 ) -> Expr:
@@ -347,6 +368,12 @@ def _index_makearray(
             los.append(region_bound(r[0]))
             if region_bound(r[1]) > los[-1]:
                 nonsing.append(k)
+        wrappers = []
+        while (
+            k := scaled_array_arg(val, lambda x: _region_value_is_array(x, fresh, scope))
+        ) is not None:
+            wrappers.append((val, k))
+            val = val.args[k]
         if isinstance(val, str) or (
             isinstance(val, ExprNode) and val.op in ("faq", "makearray", "index")
         ):
@@ -382,6 +409,10 @@ def _index_makearray(
                 v = _inline_once(op("index", val, *tgt), obs, fresh, scope)
         else:
             v = val  # scalar broadcast over the region
+        for wrapper, k in reversed(wrappers):
+            args = list(wrapper.args)
+            args[k] = v
+            v = replace(wrapper, args=args)
         cond = conds[0] if len(conds) == 1 else op("and", *conds)
         result = op("ifelse", cond, v, result)
     return result

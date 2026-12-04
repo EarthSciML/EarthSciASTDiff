@@ -14,6 +14,70 @@
 # and is simply left in place, so the result degrades gracefully to today's
 # branch-union behavior.
 
+# The intersection of two inclusive row boxes.
+function _box_intersection(a, b)
+    box = Tuple{Int, Int}[(max(lo, low), min(hi, high)) for ((lo, hi), (low, high)) in zip(a, b)]
+    return any(((lo, hi),) -> lo > hi, box) ? nothing : box
+end
+
+# Remove one box by peeling off disjoint slabs, leaving the intersection.
+function _subtract_box!(out, box, cut)
+    overlap = _box_intersection(box, cut)
+    if overlap === nothing
+        push!(out, box)
+        return
+    end
+    rest = copy(box)
+    for (k, (lo, hi)) in enumerate(overlap)
+        a, b = rest[k]
+        if a < lo
+            rest[k] = (a, lo - 1)
+            push!(out, copy(rest))
+        end
+        if hi < b
+            rest[k] = (hi + 1, b)
+            push!(out, copy(rest))
+        end
+        rest[k] = (lo, hi)
+    end
+    return
+end
+
+# The portions of each makearray region that survive later assignments.
+# Sweep by starts on the axis with the most distinct starts, so disjoint
+# slices do not compare with every other region.
+function _visible_regions(boxes)
+    live = [k for k in eachindex(boxes) if all(((lo, hi),) -> lo <= hi, boxes[k])]
+    visible = [eltype(boxes)[] for _ in boxes]
+    isempty(live) && return visible
+    rank = length(boxes[first(live)])
+    # A prefix maximum of the ends and the sorted starts bound the candidate
+    # intervals. Keep the projection independent of the write order.
+    axis = rank == 0 ? nothing : argmax(d -> length(Set(boxes[k][d][1] for k in live)), 1:rank)
+    interval(k) = axis === nothing ? (1, 1) : boxes[k][axis]
+    sort!(live; by = k -> (interval(k)[1], k))
+    starts = [interval(k)[1] for k in live]
+    ends = accumulate(max, [interval(k)[2] for k in live])
+    for k in live
+        pieces = [boxes[k]]
+        lo, hi = interval(k)
+        first_hit = searchsortedfirst(ends, lo)
+        last_hit = searchsortedlast(starts, hi)
+        for i in last_hit:-1:first_hit
+            j = live[i]
+            j > k || continue
+            remainder = eltype(boxes)[]
+            for box in pieces
+                _subtract_box!(remainder, box, boxes[j])
+            end
+            pieces = remainder
+            isempty(pieces) && break
+        end
+        visible[k] = pieces
+    end
+    return visible
+end
+
 # ── affine forms ─────────────────────────────────────────────────────────────
 
 # `e` as α·name + β over the single index `name` (other variables forbidden).

@@ -193,25 +193,25 @@ function _steps_composed_locked!(st::_Steps, o::String)::Vector{JacEntry}
     push!(st.busy, o)
     shape = get(st.ctx.shapes, o, Int[])
     def = st.obs[o]
-    rhs = if isempty(shape)
-        VarExpr(o)
-    else
-        names = _row_names_of(def, length(shape))
-        OpExpr(
-            "faq", ASTExpr[];
-            output_idx = Any[names...],
-            expr_body = op("index", VarExpr(o), ASTExpr[VarExpr(n) for n in names]...),
-            ranges = Dict{String, Any}(n => Any[1, shape[d]] for (d, n) in enumerate(names))
-        )
-    end
     inl = copy(st.inline)
-    if def isa OpExpr && def.op == "faq" && def.join !== nothing &&
-            rhs isa OpExpr && Any[rhs.output_idx...] == Any[def.output_idx...]
-        # a joined definition over its own row names is its row (a joined
-        # node is never read through β-reduction, §3.5)
-        rhs = def
+    rhs = if def isa OpExpr && def.op == "faq" && def.join !== nothing &&
+            !isempty(shape) && length(something(def.output_idx, Any[])) == length(shape)
+        # Keep the joined definition's binders and any literal singleton
+        # axes. A cell read would try to β-reduce the join (§3.5).
+        def
     else
         inl[o] = def
+        if isempty(shape)
+            VarExpr(o)
+        else
+            names = _row_names_of(def, length(shape))
+            OpExpr(
+                "faq", ASTExpr[];
+                output_idx = Any[names...],
+                expr_body = op("index", VarExpr(o), ASTExpr[VarExpr(n) for n in names]...),
+                ranges = Dict{String, Any}(n => Any[1, shape[d]] for (d, n) in enumerate(names))
+            )
+        end
     end
     out = try
         _steps_row(st, o, rhs, inl, shape)

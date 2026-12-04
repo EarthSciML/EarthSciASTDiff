@@ -562,6 +562,35 @@ fn value_rank_plain(
     }
 }
 
+/// The array operand of a scalar scale, if there is one.
+pub(crate) fn scaled_array_arg(
+    n: &ExpressionNode,
+    mut is_array: impl FnMut(&Expr) -> bool,
+) -> Option<usize> {
+    match (n.op.as_str(), n.args.as_slice()) {
+        ("*", args) => {
+            let mut arrays = args.iter().enumerate().filter(|(_, x)| is_array(x));
+            let (k, _) = arrays.next()?;
+            arrays.next().is_none().then_some(k)
+        }
+        ("-" | "neg", [a]) => is_array(a).then_some(0),
+        ("/", [a, b]) => (is_array(a) && !is_array(b)).then_some(0),
+        _ => None,
+    }
+}
+
+fn region_value_is_array(e: &Expr, fresh: &Fresh, scope: &HashSet<String>) -> bool {
+    if let Expr::Operator(n) = e {
+        if matches!(n.op.as_str(), "*" | "/" | "-" | "neg") {
+            return n
+                .args
+                .iter()
+                .any(|x| region_value_is_array(x, fresh, scope));
+        }
+    }
+    value_rank_plain(e, fresh, scope).is_some_and(|(rank, _)| rank > 0)
+}
+
 fn index_makearray(
     ma: &ExpressionNode,
     idx: &[Expr],
@@ -598,12 +627,21 @@ fn index_makearray(
                 nonsing.push(k);
             }
         }
+        let mut wrappers = Vec::new();
+        let mut val = val;
+        while let Expr::Operator(n) = val {
+            let Some(k) = scaled_array_arg(n, |x| region_value_is_array(x, fresh, scope)) else {
+                break;
+            };
+            wrappers.push((n, k));
+            val = &n.args[k];
+        }
         let array_value = match val {
             Expr::Operator(vn) => matches!(vn.op.as_str(), "faq" | "makearray" | "index"),
             Expr::Variable(_) => true,
             _ => false,
         };
-        let v = if array_value {
+        let mut v = if array_value {
             // Two legal value shapes (esm-spec §4.3.2, the pair
             // `bands_makearray` tells apart with `val_fullrank`): a FULL-RANK
             // value spans every region dim, singleton dims included (a 3-D
@@ -650,6 +688,11 @@ fn index_makearray(
         } else {
             val.clone() // scalar broadcast
         };
+        for (wrapper, k) in wrappers.into_iter().rev() {
+            let mut n = (**wrapper).clone();
+            n.args[k] = v;
+            v = Expr::operator(n);
+        }
         let cond = if conds.len() == 1 {
             conds.into_iter().next().unwrap()
         } else {

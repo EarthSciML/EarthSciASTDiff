@@ -223,7 +223,8 @@ end
 # point it gates); the band calculus then refuses it, as it refuses a filter
 # written inline.
 function _beta_faq(def::OpExpr, sub::Vector{ASTExpr}, fresh::_Fresh, scope)::ASTExpr
-    oidx = [String(x) for x in something(def.output_idx, Any[])]
+    # a singleton `1` entry is kept as "1", which names no index
+    oidx = [string(x) for x in something(def.output_idx, Any[])]
     length(sub) == length(oidx) || throw(
         InlineError(
             "index arity $(length(sub)) ≠ rank $(length(oidx)) of a faq read"
@@ -306,7 +307,7 @@ _ones_rank(n::Int) = (n, ones(Int, n))
 function _value_rank(val, fresh::_Fresh, scope)
     if val isa OpExpr && val.op == "faq"
         vr = val.ranges === nothing ? Dict{String, Any}() : val.ranges
-        oidx = [String(x) for x in something(val.output_idx, Any[])]
+        oidx = [string(x) for x in something(val.output_idx, Any[])]
         return (
             length(oidx),
             Int[haskey(vr, n) ? _range_origin(vr[n]) : 1 for n in oidx],
@@ -371,6 +372,28 @@ function _index_base_rank(base, fresh::_Fresh)::Int
     )
 end
 
+# A scalar scale has exactly one array operand and preserves its frame.
+function _scaled_array_arg(e, isarray)
+    e isa OpExpr || return nothing
+    if e.op == "*"
+        ks = findall(isarray, e.args)
+        return length(ks) == 1 ? only(ks) : nothing
+    elseif e.op in ("-", "neg") && length(e.args) == 1
+        return isarray(e.args[1]) ? 1 : nothing
+    elseif e.op == "/" && length(e.args) == 2
+        return isarray(e.args[1]) && !isarray(e.args[2]) ? 1 : nothing
+    end
+    return nothing
+end
+
+function _region_value_is_array(e, fresh, scope)
+    if e isa OpExpr && e.op in ("*", "/", "-", "neg")
+        return any(x -> _region_value_is_array(x, fresh, scope), e.args)
+    end
+    rank = _value_rank(e, fresh, scope)
+    return rank !== nothing && rank[1] > 0
+end
+
 function _index_makearray(ma::OpExpr, idx::Vector{ASTExpr}, obs, fresh, scope)::ASTExpr
     result = lit(0)
     for (region, val) in zip(ma.regions, ma.values)
@@ -387,6 +410,15 @@ function _index_makearray(ma::OpExpr, idx::Vector{ASTExpr}, obs, fresh, scope)::
             push!(conds, op("<=", idx[k], hi))
             push!(los, _region_bound(r[1]))
             _region_bound(r[2]) > los[end] && push!(nonsing, k)
+        end
+        # Read the underlying array at this cell, then reapply its scalar
+        # scales. Scaling the faq body could change a nonlinear reduction.
+        wrappers = Tuple{OpExpr, Int}[]
+        while true
+            k = _scaled_array_arg(val, x -> _region_value_is_array(x, fresh, scope))
+            k === nothing && break
+            push!(wrappers, (val, k))
+            val = val.args[k]
         end
         _is_ref(val) && _def!(_layer(), val.name).rank > 0 && throw(
             InlineError(
@@ -429,6 +461,11 @@ function _index_makearray(ma::OpExpr, idx::Vector{ASTExpr}, obs, fresh, scope)::
             end
         else
             val   # scalar broadcast over the region
+        end
+        for (wrapper, k) in Iterators.reverse(wrappers)
+            args = copy(wrapper.args)
+            args[k] = v
+            v = EarthSciAST.reconstruct(wrapper; args = args)
         end
         cond = length(conds) == 1 ? conds[1] : op("and", conds...)
         result = op("ifelse", cond, v, result)
