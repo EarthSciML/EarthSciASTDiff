@@ -49,45 +49,51 @@ function ad_jacobian(f!, u, p, t)
     return sparse(ForwardDiff.jacobian((du, u) -> f!(du, u, p, t), du, u))
 end
 
-@testset "EarthSciASTDiff" begin
-    include("faq_tag_test.jl")
-    include("scalar_rules_test.jl")
-    include("cse_test.jl")
-    include("hashcons_test.jl")
-    include("clip_test.jl")
-    include("inline_test.jl")
-    include("eval_cse_test.jl")
-    include("evaldoc_test.jl")
-    include("flat_evaldoc_test.jl")
-    include("data_fed_test.jl")
-    include("contracted_test.jl")
-    include("oracle_test.jl")
-    include("prune_test.jl")
-    include("observed_test.jl")
-    include("contracting_observed_test.jl")
-    include("reductions_test.jl")
-    include("roundtrip_test.jl")
-    include("structure_only_test.jl")
-    include("time_test.jl")
-    include("elementwise_aligned_test.jl")
-    include("forcing_test.jl")
-    include("second_order_test.jl")
-    include("products_test.jl")
-    include("recurrence_test.jl")
-    include("structure_test.jl")
-    include("factorization_test.jl")
-    include("cell_block_test.jl")
-    include("scatter_test.jl")
-    include("source_layout_test.jl")
-    include("operator_refs_test.jl")
-    include("steps_test.jl")
-    include("join_test.jl")
-    include("makearray_of_reads_test.jl")
-    include("guarded_quotient_test.jl")
-    include("zero_power_test.jl")
-    include("array_ifelse_test.jl")
-    include("gated_column_test.jl")
-    include("special_functions_test.jl")
-    include("index_sum_walk_test.jl")
-    include("singleton_output_idx_test.jl")
+@testset verbose = true "EarthSciASTDiff" begin
+    for file in (
+            "faq_tag_test.jl",
+            "scalar_rules_test.jl",
+            "cse_test.jl",
+            "hashcons_test.jl",
+            "clip_test.jl",
+            "inline_test.jl",
+            "eval_cse_test.jl",
+            "evaldoc_test.jl",
+            "flat_evaldoc_test.jl",
+            "data_fed_test.jl",
+            "contracted_test.jl",
+            "oracle_test.jl",
+            "prune_test.jl",
+            "observed_test.jl",
+            "contracting_observed_test.jl",
+            "reductions_test.jl",
+            "roundtrip_test.jl",
+            "structure_only_test.jl",
+            "time_test.jl",
+            "elementwise_aligned_test.jl",
+            "forcing_test.jl",
+            "second_order_test.jl",
+            "products_test.jl",
+            "recurrence_test.jl",
+            "structure_test.jl",
+            "factorization_test.jl",
+            "cell_block_test.jl",
+            "scatter_test.jl",
+            "source_layout_test.jl",
+            "operator_refs_test.jl",
+            "steps_test.jl",
+            "join_test.jl",
+            "makearray_of_reads_test.jl",
+            "guarded_quotient_test.jl",
+            "zero_power_test.jl",
+            "array_ifelse_test.jl",
+            "gated_column_test.jl",
+            "special_functions_test.jl",
+            "index_sum_walk_test.jl",
+            "singleton_output_idx_test.jl",
+        )
+        @testset "$file" begin
+            include(file)
+        end
+    end
 end
