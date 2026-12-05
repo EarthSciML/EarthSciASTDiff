@@ -12,6 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use earthsci_ast::extension::types::RangeSpec;
 use earthsci_ast::{Expr, ExpressionNode};
@@ -766,12 +767,16 @@ fn transfer_band(rec: &Recurrence, tname: &str) -> Band {
 }
 
 /// Every faq binder in `e`.
-fn binder_names(e: &Expr, acc: &mut HashSet<String>) {
+fn binder_names(e: &Expr, acc: &mut HashSet<String>, seen: &mut HashSet<*const ExpressionNode>) {
     if let Expr::Operator(n) = e {
+        // The band keeps the visited nodes alive for the whole capture check.
+        if !seen.insert(Arc::as_ptr(n)) {
+            return;
+        }
         if n.op == "faq" {
             acc.extend(binders(n));
         }
-        n.for_each_child(&mut |c: &Expr| binder_names(c, acc));
+        n.for_each_child(&mut |c: &Expr| binder_names(c, acc, seen));
     }
 }
 
@@ -883,12 +888,12 @@ fn compose(
     // a capture check: no faq inside the inner band may bind a name the
     // substituted index expressions read
     let mut bound = HashSet::new();
-    binder_names(&inner.coef, &mut bound);
-    for c in &inner.cidx {
-        binder_names(c, &mut bound);
-    }
-    if let Some(g) = &inner.guard {
-        binder_names(g, &mut bound);
+    let mut seen = HashSet::new();
+    for e in std::iter::once(&inner.coef)
+        .chain(&inner.cidx)
+        .chain(&inner.guard)
+    {
+        binder_names(e, &mut bound, &mut seen);
     }
     let read: HashSet<String> = sigma.values().flat_map(free_vars).collect();
     if let Some(n) = bound.iter().find(|n| read.contains(*n)) {
@@ -914,15 +919,24 @@ fn compose(
         guard,
         join: None,
     };
-    // The same product can occur in many regions of a lifted recurrence.
-    // Clip the composite before building it, then share the simplified
-    // product across regions independently of their guards.
+    // Clip before building the product. Share coefficients across regions
+    // whose normalization keeps the product, so the memo cannot retain
+    // branches and subtrees that would be discarded during pinning.
     Ok(tidy(b).map(|mut b| {
-        b.coef = coefficients.simp(&mul(vec![
-            outer.coef.clone(),
-            subst_free(&inner.coef, &sigma),
-        ]));
-        normalize_band(&b)
+        let pins_indices = b
+            .ridx
+            .iter()
+            .zip(&b.rows)
+            .any(|(r, (lo, hi))| matches!(r, RIdx::Name(_)) && lo == hi)
+            || b.contracted.iter().any(|(_, lo, hi)| lo == hi);
+        let product = mul(vec![outer.coef.clone(), subst_free(&inner.coef, &sigma)]);
+        if pins_indices {
+            b.coef = simp(&product);
+            normalize_band(&b)
+        } else {
+            b.coef = coefficients.simp(&product);
+            b
+        }
     }))
 }
 
@@ -1293,6 +1307,59 @@ mod tests {
         assert_eq!(first.rows, vec![(1, 2)]);
         assert_eq!(second.rows, vec![(3, 4)]);
         assert!(crate::hashcons::same_expr(&first.coef, &second.coef));
+    }
+
+    #[test]
+    fn pinned_composites_release_discarded_branches() {
+        let inner = Band {
+            rows: vec![(1, 1)],
+            ridx: vec![RIdx::Fixed(1)],
+            cidx: vec![int(1)],
+            coef: int(1),
+            contracted: vec![],
+            guard: None,
+            join: None,
+        };
+        let mut coefficients = SimpMemo::exact();
+        for offset in 1..=8 {
+            let discarded = index("a", vec![int(offset)]);
+            let Expr::Operator(node) = &discarded else {
+                panic!("expected an index expression");
+            };
+            let discarded_ref = Arc::downgrade(node);
+            let outer = Band {
+                rows: vec![(1, 2)],
+                ridx: vec![RIdx::Name("i".into())],
+                cidx: vec![var("i")],
+                coef: op(
+                    "ifelse",
+                    vec![op("==", vec![var("i"), int(1)]), int(1), discarded],
+                ),
+                contracted: vec![],
+                guard: None,
+                join: None,
+            };
+            let result = compose(&outer, &inner, &[2], &mut coefficients)
+                .unwrap()
+                .unwrap();
+            assert_eq!(result.ridx, vec![RIdx::Fixed(1)]);
+            assert_eq!(result.coef, int(1));
+            drop(outer);
+            assert!(discarded_ref.upgrade().is_none());
+        }
+    }
+
+    #[test]
+    fn capture_check_visits_each_shared_operator_once() {
+        let mut shared = faq(vec![], vec![("i".into(), 1, 2)], var("i"));
+        for _ in 0..24 {
+            shared = op("+", vec![shared.clone(), shared]);
+        }
+        let mut names = HashSet::new();
+        let mut seen = HashSet::new();
+        binder_names(&shared, &mut names, &mut seen);
+        assert_eq!(names, HashSet::from(["i".into()]));
+        assert_eq!(seen.len(), 25);
     }
 
     #[test]
