@@ -123,7 +123,7 @@ end
             ]
         )
     )
-    doc = EarthSciAST.load_document(
+    mkdoc(rhs) = EarthSciAST.load_document(
         Dict{String, Any}(
             "esm" => "1.1.0",
             "metadata" => Dict{String, Any}("name" => "N"),
@@ -148,9 +148,20 @@ end
             )
         )
     )
+    doc = mkdoc(rhs)
     @test !isempty(jacobian_bands(doc, "N"))
     f!, u0, p0, _, _ = tw_build(doc)
     u = [0.3, 0.5, 0.7]
     res = doc_jacobian(doc; u = u)
     @test Matrix(res.J) ≈ Matrix(ad_jacobian(f!, u, p0, 0.0)) rtol = 1.0e-12
+
+    @testset "nested join on a lifted index" begin
+        inner["join"] = Any[Dict{String, Any}("on" => Any[Any["j", "k"]])]
+        joined = mkdoc(rhs)
+        for coefficients in (true, false)
+            @test_throws "cannot lift a bound index out of a nested joined faq" jacobian_bands(
+                joined, "N"; coefficients = coefficients
+            )
+        end
+    end
 end

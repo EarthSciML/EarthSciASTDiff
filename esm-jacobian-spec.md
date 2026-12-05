@@ -438,6 +438,10 @@ must have one range). Its `join` is that combined list, which one product
 ranges; the same holds through any number of joined sums. A band through a
 recurrence, or read by a time companion, is refused.
 
+When a column reads an index bound by a nested scalar `faq` with a join,
+the producer MUST refuse to lift the index if it cannot carry the join to
+the band.
+
 Patterns, structure classes and scatter plans (§2, §6, §8) treat a joined
 band as its whole box: a structural superset of its joined points. That is
 what the parameters and forcing axes need; a states-axis regrid may later
