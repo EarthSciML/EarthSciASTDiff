@@ -16,7 +16,7 @@
 #
 # A failed scheduled run, the only run that sees a NEW EarthSciAST release
 # inside a range (what fresh installs now get), opens an issue
-# (report-scheduled-failure.yml). The suites themselves live in bindings.yml,
+# (scheduled-conformance.yml). The suites themselves live in bindings.yml,
 # shared with upstream-main.yml.
 #
 # Each binding's faq-tag test asserts a NON-EMPTY band list on every array
@@ -28,10 +28,12 @@ on:
   push:
     branches: [main]
   pull_request:
-  schedule:
-    - cron: "17 6 * * 1"
   workflow_dispatch:
   workflow_call:
+
+concurrency:
+  group: conformance-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

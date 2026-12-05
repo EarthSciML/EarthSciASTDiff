@@ -1,0 +1,49 @@
+name: Scheduled compatibility checks
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  conformance:
+    uses: ./.github/workflows/conformance.yml
+
+  upstream:
+    uses: ./.github/workflows/upstream-main.yml
+
+  report:
+    needs: [conformance, upstream]
+    if: ${{ !cancelled() && (needs.conformance.result == 'failure' || needs.upstream.result == 'failure') }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      CONFORMANCE_RESULT: ${{ needs.conformance.result }}
+      UPSTREAM_RESULT: ${{ needs.upstream.result }}
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - run: |
+          set -euo pipefail
+          report() {
+            local title="$1" body="$2" number
+            number=$(gh issue list --state open --search "in:title \"$title\"" --json number,title \
+              | jq -r --arg title "$title" 'first(.[] | select(.title == $title) | .number) // empty')
+            if [[ -n "$number" ]]; then
+              gh issue comment "$number" --body "$body"
+            else
+              gh issue create --title "$title" --body "$body"
+            fi
+          }
+          if [[ "$CONFORMANCE_RESULT" == failure ]]; then
+            report "Conformance: a published EarthSciAST release breaks a binding" \
+              "The weekly run against the published EarthSciAST releases the manifests admit failed, so a fresh install may be broken: $RUN"
+          fi
+          if [[ "$UPSTREAM_RESULT" == failure ]]; then
+            report "Upstream: EarthSciAST main breaks conformance" \
+              "The weekly run against EarthSciAST main failed: $RUN"
+          fi

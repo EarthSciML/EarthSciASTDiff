@@ -4,7 +4,7 @@
 # failures this catches (the `faq` tag rename, the esm 1.0.0 variable model)
 # arrive from EarthSciAST without any change here, so the weekly run matters
 # as much as the PR trigger; a failed weekly run opens (or comments on) an
-# issue (report-scheduled-failure.yml). The suites live in bindings.yml,
+# issue (scheduled-conformance.yml). The suites live in bindings.yml,
 # shared with conformance.yml.
 #
 # EarthSciAST `main` may carry a version no manifest admits yet (it bumps
@@ -23,13 +23,16 @@ on:
   push:
     branches: [main]
   pull_request:
-  schedule:
-    - cron: "17 6 * * 1"
   workflow_dispatch:
     inputs:
       earthsci-ast-ref:
         description: EarthSciAST ref to test against
         default: main
+  workflow_call:
+
+concurrency:
+  group: upstream-main-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
