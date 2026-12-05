@@ -93,6 +93,22 @@ dscalar(e::ASTExpr, s::Site)::ASTExpr = dscalar(e, s, _SiteScan(s))
 _reduction(e::OpExpr)::String = e.semiring === nothing ? "reduce=`$(e.reduce)`" :
     "semiring=`$(e.semiring)`"
 
+# A nested join stays on the coefficient. Lifting a range could invalidate
+# its keys or make them resolve to a different range.
+function _dsum_ranges(e::OpExpr, s::Site, ranges)
+    read = Set{String}()
+    if s.expr isa OpExpr
+        for x in s.expr.args[2:end]
+            union!(read, free_variables(x))
+        end
+    end
+    summed = Dict{String, Any}(n => r for (n, r) in ranges if !(n in read))
+    if e.join !== nothing && length(summed) != length(ranges)
+        throw(DerivativeRuleError("cannot lift a bound index out of a nested joined faq"))
+    end
+    return summed
+end
+
 # A scalar `faq` sum Σ_k body — the form a CONTRACTING observed inlines to
 # (inline.jl `_beta_faq`). The sum is linear, so its derivative is the sum of
 # the body's, split by what the site's column reads:
@@ -107,8 +123,8 @@ _reduction(e::OpExpr)::String = e.semiring === nothing ? "reduce=`$(e.reduce)`" 
 # term's derivative is weighted by what the reduction does with it
 # (`_window_weight`, reductions.jl), and the result is a `+` sum. A filter
 # keeps its window — the remaining sum's filter, or an `ifelse` once every
-# bound index is left free — and its own Dirac term is dropped. A join or a
-# value-invention node has no rule (spec §3.5).
+# bound index is left free — and its own Dirac term is dropped. A joined sum
+# cannot lift an index. A value-invention node has no rule (spec §3.5).
 function _dsum(e::OpExpr, s::Site, occ::_Occ)::ASTExpr
     red = _reduce_op(e, DerivativeRuleError)
     db = dscalar(e.expr_body, s, occ)
@@ -116,15 +132,9 @@ function _dsum(e::OpExpr, s::Site, occ::_Occ)::ASTExpr
     ranges = e.ranges === nothing ? Dict{String, Any}() : e.ranges
     db = _window_weight(red, e, sort!(String.(collect(keys(ranges)))), db, DerivativeRuleError)
     # A rebuilt `+` node: the reduction is now a plain sum of weighted terms.
-    plus(kw...) = red == "+" ? EarthSciAST.reconstruct(e; expr_body = db, kw...) :
+    plus(; kw...) = red == "+" ? EarthSciAST.reconstruct(e; expr_body = db, kw...) :
         EarthSciAST.reconstruct(e; expr_body = db, reduce = "+", semiring = nothing, kw...)
-    read = Set{String}()
-    if s.expr isa OpExpr
-        for x in s.expr.args[2:end]
-            union!(read, free_variables(x))
-        end
-    end
-    summed = Dict{String, Any}(n => r for (n, r) in ranges if !(n in read))
+    summed = _dsum_ranges(e, s, ranges)
     length(summed) == length(ranges) && return plus()
     isempty(summed) && return e.filter === nothing ? db : op("ifelse", e.filter, db, lit(0))
     return plus(ranges = summed)
@@ -366,6 +376,7 @@ function _drule_check_op(e::OpExpr, s::Site, occ::_Occ, memo)::Bool
         red = _reduce_op(e, DerivativeRuleError)
         d(e.expr_body) || return false
         ranges = e.ranges === nothing ? Dict{String, Any}() : e.ranges
+        e.join === nothing || _dsum_ranges(e, s, ranges)
         _check_window(red, sort!(String.(collect(keys(ranges)))), DerivativeRuleError)
         return true
     elseif o in ZERO_DERIV_OPS
