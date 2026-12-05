@@ -99,3 +99,58 @@ end
         mk(agg(semiring = "bool_and_or")), "G"
     )
 end
+
+# A sum nested in a named faq's body, over two bound indices of which the
+# column reads only one: the derivative keeps summing the other one, so
+# `_dsum` rebuilds the sum with fewer ranges (`plus(; ranges = summed)`).
+@testset "nested sum over a bound index the column does not read" begin
+    inner = Dict{String, Any}(
+        "op" => "faq", "args" => Any[], "output_idx" => Any[],
+        "ranges" => Dict{String, Any}("j" => Any[1, 3], "k" => Any[1, 3]),
+        "expr" => Dict{String, Any}(
+            "op" => "*", "args" => Any[
+                Dict{String, Any}("op" => "index", "args" => Any["u", "j"]),
+                Dict{String, Any}("op" => "index", "args" => Any["u", "k"]),
+            ]
+        )
+    )
+    rhs = Dict{String, Any}(
+        "op" => "faq", "args" => Any[], "output_idx" => Any["i"],
+        "ranges" => Dict{String, Any}("i" => Any[1, 3]),
+        "expr" => Dict{String, Any}(
+            "op" => "*", "args" => Any[
+                Dict{String, Any}("op" => "index", "args" => Any["u", "i"]), inner,
+            ]
+        )
+    )
+    doc = EarthSciAST.load_document(
+        Dict{String, Any}(
+            "esm" => "1.1.0",
+            "metadata" => Dict{String, Any}("name" => "N"),
+            "index_sets" => Dict{String, Any}(
+                "x" => Dict{String, Any}("kind" => "interval", "size" => 3)
+            ),
+            "models" => Dict{String, Any}(
+                "N" => Dict{String, Any}(
+                    "variables" => Dict{String, Any}(
+                        "u" => Dict{String, Any}(
+                            "type" => "unknown", "shape" => Any["x"],
+                            "default" => 0.5
+                        )
+                    ),
+                    "equations" => Any[
+                        Dict{String, Any}(
+                            "lhs" => Dict{String, Any}("op" => "D", "args" => Any["u"], "wrt" => "t"),
+                            "rhs" => rhs
+                        ),
+                    ]
+                )
+            )
+        )
+    )
+    @test !isempty(jacobian_bands(doc, "N"))
+    f!, u0, p0, _, _ = tw_build(doc)
+    u = [0.3, 0.5, 0.7]
+    res = doc_jacobian(doc; u = u)
+    @test Matrix(res.J) ≈ Matrix(ad_jacobian(f!, u, p0, 0.0)) rtol = 1.0e-12
+end

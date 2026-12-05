@@ -116,7 +116,7 @@ function _dsum(e::OpExpr, s::Site, occ::_Occ)::ASTExpr
     ranges = e.ranges === nothing ? Dict{String, Any}() : e.ranges
     db = _window_weight(red, e, sort!(String.(collect(keys(ranges)))), db, DerivativeRuleError)
     # A rebuilt `+` node: the reduction is now a plain sum of weighted terms.
-    plus(kw...) = red == "+" ? EarthSciAST.reconstruct(e; expr_body = db, kw...) :
+    plus(; kw...) = red == "+" ? EarthSciAST.reconstruct(e; expr_body = db, kw...) :
         EarthSciAST.reconstruct(e; expr_body = db, reduce = "+", semiring = nothing, kw...)
     read = Set{String}()
     if s.expr isa OpExpr
