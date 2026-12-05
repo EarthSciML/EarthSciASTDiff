@@ -11,12 +11,14 @@
 //! EarthSciAST executes.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use earthsci_ast::extension::types::RangeSpec;
 use earthsci_ast::{Expr, ExpressionNode};
 
 use crate::bands::{merge_bands, normalize_band, range_of, subst_free, Band, BandError, Ctx};
-use crate::branches::{canon_lits, simp};
+use crate::branches::{canon_lits, simp, SimpMemo};
 use crate::clip::{index_bounds, index_box, RIdx};
 use crate::helpers::{free_vars, mul, op};
 use crate::inline::{all_names, binders};
@@ -765,12 +767,16 @@ fn transfer_band(rec: &Recurrence, tname: &str) -> Band {
 }
 
 /// Every faq binder in `e`.
-fn binder_names(e: &Expr, acc: &mut HashSet<String>) {
+fn binder_names(e: &Expr, acc: &mut HashSet<String>, seen: &mut HashSet<*const ExpressionNode>) {
     if let Expr::Operator(n) = e {
+        // The band keeps the visited nodes alive for the whole capture check.
+        if !seen.insert(Arc::as_ptr(n)) {
+            return;
+        }
         if n.op == "faq" {
             acc.extend(binders(n));
         }
-        n.for_each_child(&mut |c: &Expr| binder_names(c, acc));
+        n.for_each_child(&mut |c: &Expr| binder_names(c, acc, seen));
     }
 }
 
@@ -802,25 +808,36 @@ fn band_names(b: &Band) -> HashSet<String> {
 /// of `V` contributes nothing) restrict the composite exactly: a bare outer
 /// name tightens its own range, any other index expression adds `where`
 /// conjuncts. `None` when the composite is empty.
-pub(crate) fn compose(outer: &Band, inner: &Band, shape_v: &[i64]) -> R<Option<Band>> {
-    let mut taken = band_names(outer);
-    taken.extend(band_names(inner));
+fn compose(
+    outer: &Band,
+    inner: &Band,
+    shape_v: &[i64],
+    coefficients: &mut SimpMemo,
+) -> R<Option<Band>> {
     let mut sigma: HashMap<String, Expr> = HashMap::new();
     let mut extra = Vec::new();
-    for (n, lo, hi) in &inner.contracted {
+    if !inner.contracted.is_empty() {
         let outer_names = band_names(outer);
-        let nm = if outer_names.contains(n) {
-            let mut f = format!("{n}_c");
-            while taken.contains(&f) {
-                f.push_str("_c");
-            }
-            taken.insert(f.clone());
-            sigma.insert(n.clone(), var(&f));
-            f
-        } else {
-            n.clone()
-        };
-        extra.push((nm, *lo, *hi));
+        let mut taken = None;
+        for (n, lo, hi) in &inner.contracted {
+            let nm = if outer_names.contains(n) {
+                let taken = taken.get_or_insert_with(|| {
+                    let mut names = outer_names.clone();
+                    names.extend(band_names(inner));
+                    names
+                });
+                let mut f = format!("{n}_c");
+                while taken.contains(&f) {
+                    f.push_str("_c");
+                }
+                taken.insert(f.clone());
+                sigma.insert(n.clone(), var(&f));
+                f
+            } else {
+                n.clone()
+            };
+            extra.push((nm, *lo, *hi));
+        }
     }
     let mut rows = outer.rows.clone();
     let mut ctr = outer.contracted.clone();
@@ -871,12 +888,12 @@ pub(crate) fn compose(outer: &Band, inner: &Band, shape_v: &[i64]) -> R<Option<B
     // a capture check: no faq inside the inner band may bind a name the
     // substituted index expressions read
     let mut bound = HashSet::new();
-    binder_names(&inner.coef, &mut bound);
-    for c in &inner.cidx {
-        binder_names(c, &mut bound);
-    }
-    if let Some(g) = &inner.guard {
-        binder_names(g, &mut bound);
+    let mut seen = HashSet::new();
+    for e in std::iter::once(&inner.coef)
+        .chain(&inner.cidx)
+        .chain(&inner.guard)
+    {
+        binder_names(e, &mut bound, &mut seen);
     }
     let read: HashSet<String> = sigma.values().flat_map(free_vars).collect();
     if let Some(n) = bound.iter().find(|n| read.contains(*n)) {
@@ -897,15 +914,30 @@ pub(crate) fn compose(outer: &Band, inner: &Band, shape_v: &[i64]) -> R<Option<B
         rows,
         ridx: outer.ridx.clone(),
         cidx: inner.cidx.iter().map(|c| subst_free(c, &sigma)).collect(),
-        coef: simp(&mul(vec![
-            outer.coef.clone(),
-            subst_free(&inner.coef, &sigma),
-        ])),
+        coef: int(1),
         contracted: [ctr, extra].concat(),
         guard,
         join: None,
     };
-    Ok(tidy(b))
+    // Clip before building the product. Share coefficients across regions
+    // whose normalization keeps the product, so the memo cannot retain
+    // branches and subtrees that would be discarded during pinning.
+    Ok(tidy(b).map(|mut b| {
+        let pins_indices = b
+            .ridx
+            .iter()
+            .zip(&b.rows)
+            .any(|(r, (lo, hi))| matches!(r, RIdx::Name(_)) && lo == hi)
+            || b.contracted.iter().any(|(_, lo, hi)| lo == hi);
+        let product = mul(vec![outer.coef.clone(), subst_free(&inner.coef, &sigma)]);
+        if pins_indices {
+            b.coef = simp(&product);
+            normalize_band(&b)
+        } else {
+            b.coef = coefficients.simp(&product);
+            b
+        }
+    }))
 }
 
 /// The span of index expression `e` over `b`'s box (its row and contracted
@@ -1033,7 +1065,7 @@ fn tidy(b: Band) -> Option<Band> {
             break;
         }
     }
-    Some(normalize_band(&b))
+    Some(b)
 }
 
 /// The extended first-order system of one pass: the active recurrences, the
@@ -1088,8 +1120,7 @@ pub(crate) fn materialize_eq_in(
     ext: &ExtendedBands,
     structure: bool,
 ) -> R<(Vec<JacEntry>, Vec<usize>)> {
-    let names = &ext.transfer;
-    let mut memo: HashMap<String, Vec<JacEntry>> = HashMap::new();
+    let mut composition = Materialization::default();
     let mut out: Vec<JacEntry> = Vec::new();
     let mut eqs: Vec<usize> = Vec::new();
     // (composite?, entry), sorted by (column, composite?)
@@ -1110,8 +1141,10 @@ pub(crate) fn materialize_eq_in(
             None => group.push((false, en.clone())),
             Some(rec) => {
                 let shape = ctx.shapes.get(&rec.name).cloned().unwrap_or_default();
-                for d in total(rec, ext, ctx, names, &mut memo, structure)? {
-                    if let Some(b) = compose(&en.band, &d.band, &shape)? {
+                for d in total(rec, ext, ctx, &mut composition, structure)?.iter() {
+                    if let Some(b) =
+                        compose(&en.band, &d.band, &shape, &mut composition.coefficients)?
+                    {
                         group.push((
                             true,
                             JacEntry {
@@ -1131,6 +1164,20 @@ pub(crate) fn materialize_eq_in(
     Ok((out, eqs))
 }
 
+struct Materialization {
+    totals: HashMap<String, Rc<[JacEntry]>>,
+    coefficients: SimpMemo,
+}
+
+impl Default for Materialization {
+    fn default() -> Self {
+        Self {
+            totals: HashMap::new(),
+            coefficients: SimpMemo::exact(),
+        }
+    }
+}
+
 /// `dV/dx` of recurrence `rec` as bands with rows `V` and target columns:
 /// the transfer band composed with each band of `V`'s definition on a
 /// target, and with each band on another recurrence `W` composed with
@@ -1139,14 +1186,13 @@ fn total(
     rec: &Recurrence,
     ext: &ExtendedBands,
     ctx: &Ctx,
-    names: &HashMap<String, String>,
-    memo: &mut HashMap<String, Vec<JacEntry>>,
+    composition: &mut Materialization,
     structure: bool,
-) -> R<Vec<JacEntry>> {
-    if let Some(t) = memo.get(&rec.name) {
+) -> R<Rc<[JacEntry]>> {
+    if let Some(t) = composition.totals.get(&rec.name) {
         return Ok(t.clone());
     }
-    let tb = transfer_band(rec, &names[&rec.name]);
+    let tb = transfer_band(rec, &ext.transfer[&rec.name]);
     let shape = ctx.shapes.get(&rec.name).cloned().unwrap_or_default();
     let mut out = Vec::new();
     for en in ext.rec_rows.iter().filter(|en| en.u == rec.name) {
@@ -1158,8 +1204,9 @@ fn total(
             Some(w) => {
                 let sw = ctx.shapes.get(&w.name).cloned().unwrap_or_default();
                 let mut v = Vec::new();
-                for d in total(w, ext, ctx, names, memo, structure)? {
-                    if let Some(b) = compose(&en.band, &d.band, &sw)? {
+                for d in total(w, ext, ctx, composition, structure)?.iter() {
+                    if let Some(b) = compose(&en.band, &d.band, &sw, &mut composition.coefficients)?
+                    {
                         v.push(JacEntry {
                             u: en.u.clone(),
                             v: d.v.clone(),
@@ -1171,7 +1218,7 @@ fn total(
             }
         };
         for d in direct {
-            if let Some(b) = compose(&tb, &d.band, &shape)? {
+            if let Some(b) = compose(&tb, &d.band, &shape, &mut composition.coefficients)? {
                 out.push(JacEntry {
                     u: rec.name.clone(),
                     v: d.v,
@@ -1183,7 +1230,8 @@ fn total(
     if structure {
         out = crate::coalesce::coalesce_entries(out, ctx.refs.as_deref())?;
     }
-    memo.insert(rec.name.clone(), out.clone());
+    let out: Rc<[_]> = out.into();
+    composition.totals.insert(rec.name.clone(), out.clone());
     Ok(out)
 }
 
@@ -1222,4 +1270,119 @@ pub fn auxiliary(
         ));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recurrence_regions_share_the_composed_coefficient() {
+        let mut outer = Band {
+            rows: vec![(1, 2)],
+            ridx: vec![RIdx::Name("i".into())],
+            cidx: vec![var("i")],
+            coef: index("a", vec![var("i")]),
+            contracted: vec![],
+            guard: None,
+            join: None,
+        };
+        let inner = Band {
+            rows: vec![(1, 4)],
+            ridx: vec![RIdx::Name("j".into())],
+            cidx: vec![var("j")],
+            coef: index("b", vec![var("j")]),
+            contracted: vec![],
+            guard: None,
+            join: None,
+        };
+        let mut coefficients = SimpMemo::exact();
+        let first = compose(&outer, &inner, &[4], &mut coefficients)
+            .unwrap()
+            .unwrap();
+        outer.rows = vec![(3, 4)];
+        let second = compose(&outer, &inner, &[4], &mut coefficients)
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.rows, vec![(1, 2)]);
+        assert_eq!(second.rows, vec![(3, 4)]);
+        assert!(crate::hashcons::same_expr(&first.coef, &second.coef));
+    }
+
+    #[test]
+    fn pinned_composites_release_discarded_branches() {
+        let inner = Band {
+            rows: vec![(1, 1)],
+            ridx: vec![RIdx::Fixed(1)],
+            cidx: vec![int(1)],
+            coef: int(1),
+            contracted: vec![],
+            guard: None,
+            join: None,
+        };
+        let mut coefficients = SimpMemo::exact();
+        for offset in 1..=8 {
+            let discarded = index("a", vec![int(offset)]);
+            let Expr::Operator(node) = &discarded else {
+                panic!("expected an index expression");
+            };
+            let discarded_ref = Arc::downgrade(node);
+            let outer = Band {
+                rows: vec![(1, 2)],
+                ridx: vec![RIdx::Name("i".into())],
+                cidx: vec![var("i")],
+                coef: op(
+                    "ifelse",
+                    vec![op("==", vec![var("i"), int(1)]), int(1), discarded],
+                ),
+                contracted: vec![],
+                guard: None,
+                join: None,
+            };
+            let result = compose(&outer, &inner, &[2], &mut coefficients)
+                .unwrap()
+                .unwrap();
+            assert_eq!(result.ridx, vec![RIdx::Fixed(1)]);
+            assert_eq!(result.coef, int(1));
+            drop(outer);
+            assert!(discarded_ref.upgrade().is_none());
+        }
+    }
+
+    #[test]
+    fn capture_check_visits_each_shared_operator_once() {
+        let mut shared = faq(vec![], vec![("i".into(), 1, 2)], var("i"));
+        for _ in 0..24 {
+            shared = op("+", vec![shared.clone(), shared]);
+        }
+        let mut names = HashSet::new();
+        let mut seen = HashSet::new();
+        binder_names(&shared, &mut names, &mut seen);
+        assert_eq!(names, HashSet::from(["i".into()]));
+        assert_eq!(seen.len(), 25);
+    }
+
+    #[test]
+    fn pinning_a_recurrence_band_preserves_shared_subexpressions() {
+        let read = index("a", vec![var("i")]);
+        let band = Band {
+            rows: vec![(2, 2)],
+            ridx: vec![RIdx::Name("i".into())],
+            cidx: vec![var("i")],
+            coef: op("+", vec![read.clone(), read]),
+            contracted: vec![],
+            guard: None,
+            join: None,
+        };
+        let pinned = normalize_band(&band);
+        let Expr::Operator(sum) = &pinned.coef else {
+            panic!("expected a sum of two reads");
+        };
+        assert_eq!(pinned.ridx, vec![RIdx::Fixed(2)]);
+        assert_eq!(
+            crate::helpers::skey(&sum.args[0]),
+            crate::helpers::skey(&index("a", vec![int(2)]))
+        );
+        assert!(crate::hashcons::same_expr(&sum.args[0], &sum.args[1]));
+    }
 }
