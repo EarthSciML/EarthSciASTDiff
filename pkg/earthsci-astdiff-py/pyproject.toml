@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "earthsci-astdiff"
-version = "0.9.0"
+version = "0.9.1"
 description = "Analytical sparse Jacobians for EarthSciAST (.esm) models by symbolic differentiation of the expression AST"
 readme = "README.md"
 license = "AGPL-3.0"
@@ -14,7 +14,7 @@ requires-python = ">=3.11"
 # (scripts/earthsci-ast-versions.py PYTHON_NEWEST); raise the floor only to a
 # published release. 0.15 is the floor: the `operators` block and
 # `apply_operator` references derived documents carry.
-dependencies = ["earthsci-ast>=0.15,<0.19"]
+dependencies = ["earthsci-ast>=0.15,<0.20"]
 
 [project.optional-dependencies]
 test = ["pytest"]
