@@ -12,4 +12,5 @@ const STRUCTURE_FIXTURES = (
     "coupled_chem_advection", "onehot_clipped", "array_ifelse",
     "array_ifelse_cells",
     "elementwise_quotient",
+    "faq_elementwise",
 )

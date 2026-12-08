@@ -1527,8 +1527,9 @@ type AtFn<'f> = dyn Fn(&str) -> R<Option<Vec<Expr>>> + 'f;
 /// Index-pushdown for bare elementwise array expressions: A ↦ index(A,
 /// idx…), or A ↦ index(A, at(A)…) where `at` gives the indices of an
 /// operand aligned by index-set name. A scalar read ([`scalar_read`]) under
-/// an elementwise op is read as written, the same in every cell; any other
-/// `faq`, `makearray` or `index` cannot take the index.
+/// an elementwise op is read as written, the same in every cell. A `faq`
+/// takes the index by β-reduction ([`faq_at`]); a `makearray` or any other
+/// `index` cannot take it.
 fn push_index(e: &Expr, idx: &[Expr], ctx: &Ctx, at: &AtFn) -> R<Expr> {
     match e {
         Expr::Variable(nm) if is_array(ctx, nm) => {
@@ -1540,8 +1541,9 @@ fn push_index(e: &Expr, idx: &[Expr], ctx: &Ctx, at: &AtFn) -> R<Expr> {
             Ok(op("index", args))
         }
         Expr::Operator(n) if scalar_read(n, ctx) => Ok(e.clone()),
+        Expr::Operator(n) if n.op == "faq" => faq_at(n, idx),
         Expr::Operator(n) => {
-            if matches!(n.op.as_str(), "faq" | "makearray" | "index") {
+            if matches!(n.op.as_str(), "makearray" | "index") {
                 return Err(BandError(format!(
                     "cannot push an index into `{}` nested under an \
                      elementwise op",
@@ -1554,8 +1556,129 @@ fn push_index(e: &Expr, idx: &[Expr], ctx: &Ctx, at: &AtFn) -> R<Expr> {
     }
 }
 
-/// Whether [`push_index`] can push an index into `e` (whether `e` can be
-/// read per cell; bands.jl `_pushable`).
+/// The `faq` operand `n` of an elementwise op read at the cell `idx` (esm-spec
+/// §4.3.1, the β-reduction inline.rs `beta_faq` makes of `index(faq, idx…)`):
+/// each named output index takes its cell index in the body (and filter); a
+/// singleton `1` entry is a dimension of extent one, the same value at every
+/// position, so its cell index is dropped. An index the node reduces over
+/// stays bound, so the read is the scalar `faq` (`output_idx: []`) over the
+/// reduced ranges, its `reduce`/`semiring`/`filter` carried; with nothing to
+/// reduce and no filter it is the body itself. The operand aligns by
+/// position, as the `faq` arm aligns a whole-array `faq` with the row
+/// variable. Refused rather than guessed: a rank other than the cell's, an
+/// output range that does not start at 1 or is strided (whose positions are
+/// not its index values), a reduced range dependent (`of`) on an output
+/// index, a `join` (its keys name the node's indices), and a cell index that
+/// a binder inside the node would capture.
+fn faq_at(n: &ExpressionNode, idx: &[Expr]) -> R<Expr> {
+    let refuse = |why: String| {
+        Err(BandError(format!(
+            "cannot push an index into `faq` nested under an elementwise op: {why}"
+        )))
+    };
+    let oidx: Vec<String> = n.output_idx.clone().unwrap_or_default();
+    if oidx.len() != idx.len() {
+        return refuse(format!(
+            "its rank {} is not the rank {} of the cell it is read at",
+            oidx.len(),
+            idx.len()
+        ));
+    }
+    if n.join.is_some() {
+        return refuse("it carries a join".into());
+    }
+    let Some(body) = n.expr.as_deref() else {
+        return refuse("it has no body".into());
+    };
+    let empty = HashMap::new();
+    let ranges = n.ranges.as_ref().unwrap_or(&empty);
+    let single = singleton_dims(&oidx)?;
+    let mut m: HashMap<String, Expr> = HashMap::new();
+    for ((o, x), s) in oidx.iter().zip(idx).zip(single) {
+        if s {
+            continue;
+        }
+        if !ranges.get(o).is_none_or(from_one) {
+            return refuse(format!(
+                "its output index `{o}` ranges over positions that are not 1, 2, …"
+            ));
+        }
+        m.insert(o.clone(), x.clone());
+    }
+    let mut red: Vec<&String> = ranges.keys().filter(|k| !oidx.contains(k)).collect();
+    red.sort();
+    for k in &red {
+        if range_parents(&ranges[*k]).iter().any(|p| m.contains_key(p)) {
+            return refuse(format!(
+                "its reduced index `{k}` ranges over a set dependent on an output index"
+            ));
+        }
+    }
+    let mut bound = HashSet::new();
+    for k in &red {
+        bound.insert((*k).clone());
+    }
+    bound_names(body, &mut bound);
+    if let Some(f) = n.filter.as_deref() {
+        bound_names(f, &mut bound);
+    }
+    for x in idx {
+        if let Some(c) = free_vars(x).into_iter().find(|v| bound.contains(v)) {
+            return refuse(format!(
+                "the cell index `{c}` would be captured by its binder"
+            ));
+        }
+    }
+    let expr = subst_free(body, &m);
+    if red.is_empty() && n.filter.is_none() {
+        return Ok(expr);
+    }
+    Ok(Expr::operator(ExpressionNode {
+        output_idx: Some(vec![]),
+        ranges: Some(
+            red.into_iter()
+                .map(|k| (k.clone(), ranges[k].clone()))
+                .collect(),
+        ),
+        expr: Some(Box::new(expr)),
+        filter: n.filter.as_deref().map(|f| Box::new(subst_free(f, &m))),
+        ..n.clone()
+    }))
+}
+
+/// Whether range `r` binds its index to the positions 1, 2, … of the array
+/// it spans: an index set (not dependent on another index) or an interval
+/// from 1.
+fn from_one(r: &RangeSpec) -> bool {
+    match r {
+        RangeSpec::Interval([lo, _]) => *lo == 1,
+        RangeSpec::IndexSetRef { .. } => range_parents(r).is_empty(),
+        _ => false,
+    }
+}
+
+/// The parent indices a dependent range (`{"from": X, "of": [...]}`) names.
+fn range_parents(r: &RangeSpec) -> &[String] {
+    match r {
+        RangeSpec::IndexSetRef { of: Some(of), .. } => of,
+        _ => &[],
+    }
+}
+
+/// Every index name a `faq` node in `e` binds.
+fn bound_names(e: &Expr, acc: &mut HashSet<String>) {
+    if let Expr::Operator(n) = e {
+        if n.op == "faq" {
+            acc.extend(binders(n));
+        }
+        n.for_each_child(&mut |c: &Expr| bound_names(c, acc));
+    }
+}
+
+/// Whether `e` is read per cell as written (bands.jl `_pushable`): no `faq`,
+/// `makearray` or partial `index` operand. [`push_index`] also β-reduces a
+/// `faq` operand, but a caller choosing between the array-level calculus and
+/// a per-cell read keeps a `faq` whole where the calculus bands it as itself.
 fn pushable(e: &Expr, ctx: &Ctx) -> bool {
     match e {
         Expr::Operator(n) => {

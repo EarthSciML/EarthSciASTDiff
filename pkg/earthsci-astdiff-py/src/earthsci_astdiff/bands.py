@@ -13,7 +13,7 @@ from earthsci_ast.substitute import substitute
 
 from .clip import _SummandPlan, box_intersection, clip_summands, visible_regions
 from .expr_helpers import Site, add, is_zero, mul, op, region_bound, ser_expr, skey, stable_json
-from .inline import all_names, scaled_array_arg
+from .inline import all_names, binders, scaled_array_arg
 from .inline import subst_free as _subst_free
 from .reductions import check_window as _check_window
 from .reductions import conj, conj_list, conjuncts, index_only, one_hot, reduce_op, split_guard
@@ -816,8 +816,9 @@ def _push_index(e: Expr, idx: list, ctx: Ctx, at=lambda _n: None) -> Expr:
     idx…), or A ↦ index(A, at(A)…) where ``at`` gives the indices of an
     operand aligned by index-set name (``align_whole``; ``None`` reads it at
     ``idx``). A scalar read (``_scalar_read``) under an elementwise op is
-    read as written, the same in every cell; any other ``faq``,
-    ``makearray`` or ``index`` cannot take the index."""
+    read as written, the same in every cell. A ``faq`` takes the index by
+    β-reduction (``_faq_at``); a ``makearray`` or any other ``index`` cannot
+    take it."""
     if isinstance(e, str):
         if not is_array(ctx, e):
             return e
@@ -826,15 +827,105 @@ def _push_index(e: Expr, idx: list, ctx: Ctx, at=lambda _n: None) -> Expr:
     if isinstance(e, ExprNode):
         if _scalar_read(e, ctx):
             return e
-        if e.op in ("faq", "makearray", "index"):
+        if e.op == "faq":
+            return _faq_at(e, idx)
+        if e.op in ("makearray", "index"):
             raise BandError(f"cannot push an index into `{e.op}` nested under an elementwise op")
         return map_children(e, lambda x: _push_index(x, idx, ctx, at))
     return e
 
 
+def _faq_at(e: ExprNode, idx: list) -> Expr:
+    """The ``faq`` operand ``e`` of an elementwise op read at the cell ``idx``
+    (esm-spec §4.3.1, the β-reduction ``_beta_faq`` makes of
+    ``index(faq, idx…)``; bands.jl ``_faq_at``): each named output index takes
+    its cell index in the body (and filter); a singleton ``1`` entry is a
+    dimension of extent one, the same value at every position, so its cell
+    index is dropped. An index the node reduces over stays bound, so the read
+    is the scalar ``faq`` (``output_idx: []``) over the reduced ranges, its
+    ``reduce``/``semiring``/``filter`` carried; with nothing to reduce and no
+    filter it is the body itself. The operand aligns by position, as
+    ``_bands_faq`` aligns a whole-array ``faq`` with the row variable. Refused
+    rather than guessed: a rank other than the cell's, an output range that
+    does not start at 1 or is strided, a reduced range dependent (``of``) on
+    an output index, a ``join``, and a cell index that a binder inside the
+    node would capture."""
+
+    def refuse(why: str):
+        raise BandError(f"cannot push an index into `faq` nested under an elementwise op: {why}")
+
+    oidx = list(e.output_idx or [])
+    if len(oidx) != len(idx):
+        refuse(f"its rank {len(oidx)} is not the rank {len(idx)} of the cell it is read at")
+    if e.join is not None:
+        refuse("it carries a join")
+    ranges = e.ranges or {}
+    m: dict = {}
+    for o, x, s in zip(oidx, idx, singleton_dims(oidx), strict=True):
+        if s:
+            continue
+        o = str(o)
+        if o in ranges and not _from_one(ranges[o]):
+            refuse(f"its output index `{o}` ranges over positions that are not 1, 2, …")
+        m[o] = x
+    red = sorted(str(k) for k in ranges if str(k) not in m and k not in oidx)
+    for k in red:
+        if any(p in m for p in _range_parents(ranges[k])):
+            refuse(f"its reduced index `{k}` ranges over a set dependent on an output index")
+    bound = set(red)
+    _bound_names(e.expr, bound)
+    if e.filter is not None:
+        _bound_names(e.filter, bound)
+    for x in idx:
+        for c in free_variables(x):
+            if c in bound:
+                refuse(f"the cell index `{c}` would be captured by its binder")
+    body = _subst_free(e.expr, m)
+    if not red and e.filter is None:
+        return body
+    return replace(
+        e,
+        output_idx=[],
+        ranges={k: ranges[k] for k in red},
+        expr=body,
+        filter=None if e.filter is None else _subst_free(e.filter, m),
+    )
+
+
+def _range_parents(r) -> list:
+    """The parent indices a dependent range (``{"from": X, "of": [...]}``)
+    names."""
+    if isinstance(r, dict):
+        return [str(x) for x in r.get("of") or []]
+    if isinstance(r, (list, tuple)):
+        return []
+    return [str(x) for x in getattr(r, "of", None) or []]
+
+
+def _from_one(r) -> bool:
+    """Whether range ``r`` binds its index to the positions 1, 2, … of the
+    array it spans: an index set (not dependent on another index) or an
+    interval from 1."""
+    if isinstance(r, (list, tuple)):
+        return len(r) == 2 and region_bound(r[0]) == 1
+    return not _range_parents(r)
+
+
+def _bound_names(e: Expr, acc: set) -> set:
+    """Every index name a ``faq`` node in ``e`` binds."""
+    if isinstance(e, ExprNode):
+        if e.op == "faq":
+            acc.update(binders(e))
+        map_children(e, lambda x: (_bound_names(x, acc), x)[1])
+    return acc
+
+
 def _pushable(e: Expr, ctx: Ctx) -> bool:
-    """Whether ``_push_index`` can push an index into ``e`` (whether ``e``
-    can be read per cell; bands.jl ``_pushable``)."""
+    """Whether ``e`` is read per cell as written (bands.jl ``_pushable``): no
+    ``faq``, ``makearray`` or partial ``index`` operand. ``_push_index`` also
+    β-reduces a ``faq`` operand, but a caller choosing between the
+    array-level calculus and a per-cell read keeps a ``faq`` whole where the
+    calculus bands it as itself."""
     if not isinstance(e, ExprNode) or _scalar_read(e, ctx):
         return True
     return e.op not in ("faq", "makearray", "index") and all(_pushable(x, ctx) for x in e.args)

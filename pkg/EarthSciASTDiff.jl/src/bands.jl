@@ -944,7 +944,8 @@ end
 # by index-set name (`align_whole`; `nothing` reads it at `idx`).
 # A scalar read (an `index` of an array variable at every one of its
 # dimensions) under an elementwise op is read as written, the same in every
-# cell; any other `faq`, `makearray` or `index` cannot take the index.
+# cell. A `faq` takes the index by β-reduction (`_faq_at`); a `makearray` or
+# any other `index` cannot take it.
 function _push_index(e::ASTExpr, idx::Vector{ASTExpr}, ctx::Ctx, at = _ -> nothing)::ASTExpr
     if e isa VarExpr
         is_array(ctx, e.name) || return e
@@ -952,7 +953,8 @@ function _push_index(e::ASTExpr, idx::Vector{ASTExpr}, ctx::Ctx, at = _ -> nothi
         return op("index", e, (ix === nothing ? idx : ix)...)
     elseif e isa OpExpr
         _scalar_read(e, ctx) && return e
-        e.op in ("faq", "makearray", "index") &&
+        e.op == "faq" && return _faq_at(e, idx)
+        e.op in ("makearray", "index") &&
             throw(
             BandError(
                 "cannot push an index into `$(e.op)` " *
@@ -964,8 +966,78 @@ function _push_index(e::ASTExpr, idx::Vector{ASTExpr}, ctx::Ctx, at = _ -> nothi
     return e
 end
 
-# Whether `_push_index` can push an index into `e` (whether `e` can be read
-# per cell).
+# The `faq` operand `e` of an elementwise op read at the cell `idx` (esm-spec
+# §4.3.1, the β-reduction `_beta_faq` makes of `index(faq, idx…)`): each named
+# output index takes its cell index in the body (and filter); a singleton `1`
+# entry is a dimension of extent one, the same value at every position, so its
+# cell index is dropped. An index the node reduces over stays bound, so the
+# read is the scalar `faq` (`output_idx: []`) over the reduced ranges, its
+# `reduce`/`semiring`/`filter` carried; with nothing to reduce and no filter it
+# is the body itself. The operand aligns by position, as `_bands_faq!` aligns a
+# whole-array `faq` with the row variable. Refused rather than guessed: a rank
+# other than the cell's, an output range that does not start at 1 or is
+# strided (whose positions are not its index values), a reduced range
+# dependent (`of`) on an output index, a `join` (its keys name the node's
+# indices), and a cell index that a binder inside the node would capture.
+function _faq_at(e::OpExpr, idx::Vector{ASTExpr})::ASTExpr
+    refuse(why) = throw(
+        BandError("cannot push an index into `faq` nested under an elementwise op: " * why)
+    )
+    oidx = something(e.output_idx, Any[])
+    length(oidx) == length(idx) ||
+        refuse("its rank $(length(oidx)) is not the rank $(length(idx)) of the cell it is read at")
+    e.join === nothing || refuse("it carries a join")
+    ranges = e.ranges === nothing ? Dict{String, Any}() : e.ranges
+    m = Dict{String, ASTExpr}()
+    for (o, x, s) in zip(oidx, idx, _singleton_dims(oidx))
+        s && continue
+        o = String(o)
+        if haskey(ranges, o) && !_from_one(ranges[o])
+            refuse("its output index `$o` ranges over positions that are not 1, 2, …")
+        end
+        m[o] = x
+    end
+    red = sort!([String(k) for k in keys(ranges) if !haskey(m, String(k)) && !(String(k) in oidx)])
+    for k in red
+        any(p -> haskey(m, p), _range_parents(ranges[k])) &&
+            refuse("its reduced index `$k` ranges over a set dependent on an output index")
+    end
+    bound = Set{String}(red)
+    _bound_names!(bound, e.expr_body)
+    e.filter === nothing || _bound_names!(bound, e.filter)
+    for x in idx, c in free_variables(x)
+        c in bound && refuse("the cell index `$c` would be captured by its binder")
+    end
+    body = _subst_free(e.expr_body, m)
+    isempty(red) && e.filter === nothing && return body
+    return EarthSciAST.reconstruct(
+        e; output_idx = Any[], ranges = Dict{String, Any}(k => ranges[k] for k in red),
+        expr_body = body, filter = e.filter === nothing ? nothing : _subst_free(e.filter, m)
+    )
+end
+
+# Whether range `r` binds its index to the positions 1, 2, … of the array it
+# spans: an index set (not dependent on another index) or an interval from 1.
+_from_one(r) = r isa IndexSetRef ? isempty(r.of) :
+    r isa AbstractDict ? isempty(get(r, "of", Any[])) :
+    r isa AbstractVector && length(r) == 2 && _region_bound(r[1]) == 1
+
+# The parent indices a dependent range (`{"from": X, "of": [...]}`) names.
+_range_parents(r) = r isa IndexSetRef ? r.of :
+    r isa AbstractDict ? String[String(x) for x in get(r, "of", Any[])] : String[]
+
+# Every index name a `faq` node in `e` binds.
+function _bound_names!(acc::Set{String}, e::ASTExpr)
+    e isa OpExpr || return acc
+    e.op == "faq" && union!(acc, _binders(e))
+    map_children(x -> (_bound_names!(acc, x); x), e)
+    return acc
+end
+
+# Whether `e` is read per cell as written: no `faq`, `makearray` or partial
+# `index` operand. `_push_index` also β-reduces a `faq` operand, but a caller
+# choosing between the array-level calculus and a per-cell read keeps a `faq`
+# whole where the calculus bands it as itself.
 _pushable(e::ASTExpr, ctx::Ctx) = !(e isa OpExpr) || _scalar_read(e, ctx) ||
     (!(e.op in ("faq", "makearray", "index")) && all(x -> _pushable(x, ctx), e.args))
 

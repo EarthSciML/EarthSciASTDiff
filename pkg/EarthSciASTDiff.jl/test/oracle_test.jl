@@ -44,6 +44,26 @@ end
     @test res.pattern == expected_pattern
 end
 
+# A faq operand of an elementwise op over two array-valued operands
+# (EarthSciASTDiff#114): read per cell by substituting the cell into its
+# output indices, a reduced index kept bound.
+@testset "oracle: faq under an elementwise op" begin
+    file = fixture("faq_elementwise.esm")
+    f!, u, p, _, _ = tw_build(file)
+    res = doc_jacobian(file; u = u, p = p)
+    Jad = ad_jacobian(f!, u, p, 0.0)
+    @test maximum(abs.(Matrix(res.J) .- Matrix(Jad))) ≤ 1.0e-12 * maximum(abs.(Jad))
+    @test all((Jad .!= 0) .<= res.pattern)
+    # Q, P and E are diagonal; S[i, k] reads S[i, j] for every j on its row
+    rows(name) = [r for r in eachindex(res.rownames) if startswith(res.rownames[r], "$name[")]
+    for name in ("Q", "P", "E"), r in rows(name)
+        @test findall(res.pattern[r, :]) == [r]
+    end
+    for r in rows("S")
+        @test count(res.pattern[r, :]) == 3
+    end
+end
+
 @testset "oracle: several points" begin
     file = fixture("bd_chem.esm")
     f!, u0, p, _, _ = tw_build(file)
