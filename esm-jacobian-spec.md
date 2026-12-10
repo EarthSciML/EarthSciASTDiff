@@ -373,21 +373,24 @@ expression, including when a multiplication is nested. Generated row indices
 are fresh with respect to the operands and coefficient multipliers.
 
 **A `faq` operand of an elementwise op is read at the cell by substitution.**
-Its element at the cell is its body with each named output index replaced by
-the cell's index in that position (aligned by position, as a whole-array
-`faq` is with its row variable); a singleton `1` entry takes no index. An
-index the node reduces over stays bound: the read is the scalar `faq`
-(`output_idx: []`) over the reduced ranges, with its `reduce`, `semiring` and
-`filter`, and with nothing to reduce and no filter it is the body itself — the
-β-reduction observed inlining makes of `index(F, i…)` for a `faq`-defined
-`F`. So `faq[i,k](m[i]·a[i,k]) · Q` reads `m[i]·a[i,k]·Q[i,k]` in row
+Each named output index is replaced in the body and filter by the cell index
+for that axis. A `faq` whose output ranges all reference index sets aligns
+by their names, including when their order differs from the row's or they
+span a subset of its axes. An anonymous `faq` of the row's rank aligns
+positionally. A literal singleton `1` takes no index. A named output with a
+one-element range starting at 1 is read at 1 in every cell.
+A reduced index stays bound in a scalar `faq` (`output_idx: []`), keeping
+the reduced ranges and the `reduce`, `semiring` and `filter` fields. When
+there is nothing to reduce and no filter, the read is the substituted body.
+So `faq[i,k](m[i]·a[i,k]) · Q` reads `m[i]·a[i,k]·Q[i,k]` in row
 `(i, k)`, and `faq[i,k](Σ_j W[k,j]·S[i,j]) · S` reads
-`faq[](Σ_j W[k,j]·S[i,j]) · S[i,k]`. A producer refuses (never guesses) a
-`faq` whose rank is not the cell's, one with an output range that does not
-start at 1 or is strided, one whose reduced range depends (`of`) on an output
-index, one carrying a `join`, and a cell index a binder inside the node would
-capture. A `makearray` or a partial `index` under an elementwise op is
-refused. Fixture: `faq_elementwise.esm`.
+`faq[](Σ_j W[k,j]·S[i,j]) · S[i,k]`.
+A producer refuses an anonymous operand whose rank differs from the cell's,
+an output range that does not start at 1 or is strided, a strided reduced
+range, a reduced range that depends (`of`) on an output index, a `join`,
+and a cell index that a binder inside the node would capture. A `makearray`
+or a partial `index` under an elementwise op is refused.
+Fixtures: `faq_elementwise.esm`, `faq_elementwise_alignment.esm`.
 
 **An array-level `ifelse` with a scalar condition selects a whole array.**
 An `ifelse` in an array-level position is read in one of three ways. A

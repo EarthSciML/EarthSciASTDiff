@@ -949,11 +949,14 @@ end
 function _push_index(e::ASTExpr, idx::Vector{ASTExpr}, ctx::Ctx, at = _ -> nothing)::ASTExpr
     if e isa VarExpr
         is_array(ctx, e.name) || return e
-        ix = at(e.name)
+        ix = at(e)
         return op("index", e, (ix === nothing ? idx : ix)...)
     elseif e isa OpExpr
         _scalar_read(e, ctx) && return e
-        e.op == "faq" && return _faq_at(e, idx)
+        if e.op == "faq"
+            ix = at(e)
+            return _faq_at(e, ix === nothing ? idx : ix, ctx)
+        end
         e.op in ("makearray", "index") &&
             throw(
             BandError(
@@ -966,20 +969,10 @@ function _push_index(e::ASTExpr, idx::Vector{ASTExpr}, ctx::Ctx, at = _ -> nothi
     return e
 end
 
-# The `faq` operand `e` of an elementwise op read at the cell `idx` (esm-spec
-# §4.3.1, the β-reduction `_beta_faq` makes of `index(faq, idx…)`): each named
-# output index takes its cell index in the body (and filter); a singleton `1`
-# entry is a dimension of extent one, the same value at every position, so its
-# cell index is dropped. An index the node reduces over stays bound, so the
-# read is the scalar `faq` (`output_idx: []`) over the reduced ranges, its
-# `reduce`/`semiring`/`filter` carried; with nothing to reduce and no filter it
-# is the body itself. The operand aligns by position, as `_bands_faq!` aligns a
-# whole-array `faq` with the row variable. Refused rather than guessed: a rank
-# other than the cell's, an output range that does not start at 1 or is
-# strided (whose positions are not its index values), a reduced range
-# dependent (`of`) on an output index, a `join` (its keys name the node's
-# indices), and a cell index that a binder inside the node would capture.
-function _faq_at(e::OpExpr, idx::Vector{ASTExpr})::ASTExpr
+# Substitute the operand's cell indices into the body and filter. A singleton
+# range always reads at 1. Keep the contracted indices bound in a scalar faq
+# when a reduction or filter remains.
+function _faq_at(e::OpExpr, idx::Vector{ASTExpr}, ctx::Ctx)::ASTExpr
     refuse(why) = throw(
         BandError("cannot push an index into `faq` nested under an elementwise op: " * why)
     )
@@ -992,14 +985,19 @@ function _faq_at(e::OpExpr, idx::Vector{ASTExpr})::ASTExpr
     for (o, x, s) in zip(oidx, idx, _singleton_dims(oidx))
         s && continue
         o = String(o)
-        if haskey(ranges, o) && !_from_one(ranges[o])
+        r = get(ranges, o, nothing)
+        if r !== nothing && !_from_one(r)
             refuse("its output index `$o` ranges over positions that are not 1, 2, …")
         end
-        m[o] = x
+        m[o] = r !== nothing && _range_of(r, ctx) == (1, 1) ? lit(1) : x
     end
-    red = sort!([String(k) for k in keys(ranges) if !haskey(m, String(k)) && !(String(k) in oidx)])
+    red = sort!([String(k) for k in keys(ranges) if !(String(k) in oidx)])
     for k in red
-        any(p -> haskey(m, p), _range_parents(ranges[k])) &&
+        r = ranges[k]
+        if r isa AbstractVector && length(r) == 3 && _region_bound(r[2]) != 1
+            refuse("its reduced index `$k` has a strided range")
+        end
+        any(p -> haskey(m, p), _range_parents(r)) &&
             refuse("its reduced index `$k` ranges over a set dependent on an output index")
     end
     bound = Set{String}(red)
@@ -1048,6 +1046,20 @@ _scalar_read(e::OpExpr, ctx::Ctx) =
     is_array(ctx, e.args[1].name) && length(e.args) - 1 == length(ctx.shapes[e.args[1].name]) &&
     !any(x -> is_array_expr(x, ctx), @view e.args[2:end])
 
+# A faq names its axes when every output ranges over an index set.
+function _faq_axes(e::OpExpr)
+    (e.ranges === nothing || e.output_idx === nothing || isempty(e.output_idx)) && return nothing
+    axes = String[]
+    for o in e.output_idx
+        o isa AbstractString || return nothing
+        r = get(e.ranges, o, nothing)
+        name = r isa IndexSetRef ? r.from : r isa AbstractDict ? get(r, "from", nothing) : nothing
+        name isa AbstractString || return nothing
+        push!(axes, name)
+    end
+    return axes
+end
+
 """
     align_whole(rhs, u, ctx) -> ASTExpr
 
@@ -1062,8 +1074,9 @@ index sets in `u`'s order is left as it is, so a right-hand side needing no
 alignment is returned unchanged. An operand over an index set `u` is not
 shaped over is refused, and so is one of another rank when either side's
 index-set names are not known (`ctx.axes`): those align by position, which
-needs equal rank. A `faq`, `makearray`, `index` or operator reference indexes
-its operands itself and is left as it is.
+needs equal rank. The walk stops at the bodies of array constructors, at
+indexed reads and at operator references. A named faq operand takes its
+aligned cell indices.
 """
 function align_whole(rhs::ASTExpr, u::String, ctx::Ctx)::ASTExpr
     shape_u = get(ctx.shapes, u, nothing)
@@ -1071,8 +1084,14 @@ function align_whole(rhs::ASTExpr, u::String, ctx::Ctx)::ASTExpr
     axu = get(ctx.axes, u, nothing)
     names = _cell_names(rhs, shape_u)
     rvars = ASTExpr[VarExpr(n) for n in names]
-    # the row indices at which array `n` is read, `nothing` for `rvars`
-    function at(n::String)
+    # The row indices at which an operand is read, `nothing` for `rvars`.
+    function at(e::OpExpr)
+        oax = _faq_axes(e)
+        (axu === nothing || oax === nothing || oax == axu) && return nothing
+        return _aligned_row_idx(oax, axu, rvars, u, "faq")
+    end
+    function at(e::VarExpr)
+        n = e.name
         oax = get(ctx.axes, n, nothing)
         if axu !== nothing && oax !== nothing
             oax == axu && return nothing
@@ -1090,16 +1109,24 @@ function align_whole(rhs::ASTExpr, u::String, ctx::Ctx)::ASTExpr
         )
     end
     leafop(e) = e.op in ("faq", "makearray", "index") || _is_ref(e)
-    needs(e) = e isa VarExpr ? (is_array(ctx, e.name) && at(e.name) !== nothing) :
-        e isa OpExpr && !leafop(e) && any(needs, e.args)
-    needs(rhs) || return rhs
+    function needs(e)
+        e isa VarExpr && return is_array(ctx, e.name) && at(e) !== nothing
+        e isa OpExpr || return false
+        e.op == "faq" && return at(e) !== nothing
+        return !leafop(e) && any(needs, e.args)
+    end
+    (rhs isa OpExpr && leafop(rhs) || !needs(rhs)) && return rhs
     function walk(e)
         if e isa VarExpr
             is_array(ctx, e.name) || return e
-            ix = at(e.name)
+            ix = at(e)
             ix === nothing && return e
             return _cell_faq(op("index", e, ix...), names, shape_u)
         elseif e isa OpExpr
+            if e.op == "faq"
+                ix = at(e)
+                return ix === nothing ? e : _cell_faq(_faq_at(e, ix, ctx), names, shape_u)
+            end
             leafop(e) && return e
             e.op in ("+", "-", "neg") && return map_children(walk, e)
             needs(e) || return e

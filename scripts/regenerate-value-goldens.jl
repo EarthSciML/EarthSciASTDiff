@@ -27,6 +27,7 @@ const STATE_NAMES = (
     "array_ifelse_cells",
     "elementwise_quotient",
     "faq_elementwise",
+    "faq_elementwise_alignment",
 )
 # The native compiler declines a derived model whose coefficients carry a sum,
 # a filter or a non-`+` reduction (`compiler_refused_rule`); the interpreter

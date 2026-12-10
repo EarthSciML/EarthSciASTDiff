@@ -64,6 +64,20 @@ end
     end
 end
 
+@testset "faq operand axis order and singleton broadcasting" begin
+    file = fixture("faq_elementwise_alignment.esm")
+    res = doc_jacobian(file)
+    expected = Dict(
+        "Q[1,1]" => 2.0, "Q[1,2]" => 3.0,
+        "Q[2,1]" => 5.0, "Q[2,2]" => 7.0,
+        "U[1]" => 2.0, "U[2]" => 2.0,
+    )
+    @test res.rownames == res.colnames
+    @test Set(res.rownames) == Set(keys(expected))
+    @test res.J == Diagonal([expected[name] for name in res.rownames])
+    @test res.pattern == Diagonal(trues(length(expected)))
+end
+
 @testset "oracle: several points" begin
     file = fixture("bd_chem.esm")
     f!, u0, p, _, _ = tw_build(file)

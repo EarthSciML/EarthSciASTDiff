@@ -56,10 +56,11 @@ fn faq_under_elementwise_op_refuses_what_it_cannot_read_at_a_cell() {
         &|f| f["ranges"]["i"] = json!([2, 3]),
         "ranges over positions that are not 1, 2",
     );
-    // a rank other than the cell's
+    // an anonymous operand of a rank other than the cell's
     refused(
         &|f| {
             f["output_idx"] = json!(["i"]);
+            f["ranges"]["i"] = json!([1, 2]);
             f["ranges"]
                 .as_object_mut()
                 .unwrap()
@@ -67,5 +68,12 @@ fn faq_under_elementwise_op_refuses_what_it_cannot_read_at_a_cell() {
             f["expr"] = json!({"op": "index", "args": ["m", "i"]});
         },
         "is not the rank 2 of the cell",
+    );
+    refused(
+        &|f| {
+            f["ranges"]["j"] = json!([1, 2, 3]);
+            f["expr"] = json!({"op": "index", "args": ["Q", "i", "j"]});
+        },
+        "reduced index `j` has a strided range",
     );
 }

@@ -828,29 +828,18 @@ def _push_index(e: Expr, idx: list, ctx: Ctx, at=lambda _n: None) -> Expr:
         if _scalar_read(e, ctx):
             return e
         if e.op == "faq":
-            return _faq_at(e, idx)
+            ix = at(e)
+            return _faq_at(e, idx if ix is None else ix, ctx)
         if e.op in ("makearray", "index"):
             raise BandError(f"cannot push an index into `{e.op}` nested under an elementwise op")
         return map_children(e, lambda x: _push_index(x, idx, ctx, at))
     return e
 
 
-def _faq_at(e: ExprNode, idx: list) -> Expr:
-    """The ``faq`` operand ``e`` of an elementwise op read at the cell ``idx``
-    (esm-spec §4.3.1, the β-reduction ``_beta_faq`` makes of
-    ``index(faq, idx…)``; bands.jl ``_faq_at``): each named output index takes
-    its cell index in the body (and filter); a singleton ``1`` entry is a
-    dimension of extent one, the same value at every position, so its cell
-    index is dropped. An index the node reduces over stays bound, so the read
-    is the scalar ``faq`` (``output_idx: []``) over the reduced ranges, its
-    ``reduce``/``semiring``/``filter`` carried; with nothing to reduce and no
-    filter it is the body itself. The operand aligns by position, as
-    ``_bands_faq`` aligns a whole-array ``faq`` with the row variable. Refused
-    rather than guessed: a rank other than the cell's, an output range that
-    does not start at 1 or is strided, a reduced range dependent (``of``) on
-    an output index, a ``join``, and a cell index that a binder inside the
-    node would capture."""
-
+def _faq_at(e: ExprNode, idx: list, ctx: Ctx) -> Expr:
+    """Substitute the operand's cell indices into the body and filter.
+    A singleton range always reads at 1. Keep the contracted indices bound
+    in a scalar faq when a reduction or filter remains."""
     def refuse(why: str):
         raise BandError(f"cannot push an index into `faq` nested under an elementwise op: {why}")
 
@@ -865,12 +854,16 @@ def _faq_at(e: ExprNode, idx: list) -> Expr:
         if s:
             continue
         o = str(o)
-        if o in ranges and not _from_one(ranges[o]):
+        r = ranges.get(o)
+        if r is not None and not _from_one(r):
             refuse(f"its output index `{o}` ranges over positions that are not 1, 2, …")
-        m[o] = x
-    red = sorted(str(k) for k in ranges if str(k) not in m and k not in oidx)
+        m[o] = 1 if r is not None and _range_of(r, ctx) == (1, 1) else x
+    red = sorted(str(k) for k in ranges if k not in oidx)
     for k in red:
-        if any(p in m for p in _range_parents(ranges[k])):
+        r = ranges[k]
+        if isinstance(r, (list, tuple)) and len(r) == 3 and region_bound(r[1]) != 1:
+            refuse(f"its reduced index `{k}` has a strided range")
+        if any(p in m for p in _range_parents(r)):
             refuse(f"its reduced index `{k}` ranges over a set dependent on an output index")
     bound = set(red)
     _bound_names(e.expr, bound)
@@ -946,6 +939,23 @@ def _scalar_read(e: Expr, ctx: Ctx) -> bool:
     )
 
 
+def _faq_axes(e: ExprNode) -> list[str] | None:
+    """A faq names its axes when every output ranges over an index set."""
+    axes = []
+    ranges = e.ranges or {}
+    for o in e.output_idx or []:
+        r = ranges.get(o)
+        name = (
+            r.get("from")
+            if isinstance(r, dict)
+            else getattr(r, "from_", None) or getattr(r, "from_set", None)
+        )
+        if not isinstance(name, str):
+            return None
+        axes.append(name)
+    return axes or None
+
+
 def align_whole(rhs: Expr, u: str, ctx: Ctx) -> Expr:
     """The right-hand side of row variable ``u`` with the array operands of
     its whole-array (array-level) terms aligned with ``u`` by index-set name
@@ -957,15 +967,21 @@ def align_whole(rhs: Expr, u: str, ctx: Ctx) -> Expr:
     build for it; an operand already over ``u``'s index sets in ``u``'s order
     is left as it is. An operand over an index set ``u`` is not shaped over
     is refused, and so is one of another rank when either side's index-set
-    names are not known. A ``faq``, ``makearray`` or ``index`` indexes its
-    operands itself and is left as it is."""
+    names are not known. The walk stops at the bodies of array constructors
+    and at indexed reads. A named faq operand takes its aligned cell indices."""
     shape_u = ctx.shapes.get(u)
     if not shape_u:
         return rhs
     axu = ctx.axes.get(u)
     names = _cell_names(rhs, shape_u)
 
-    def at(n: str):
+    def at(e: Expr):
+        if isinstance(e, ExprNode):
+            oax = _faq_axes(e)
+            if axu is None or oax is None or oax == axu:
+                return None
+            return _aligned_row_idx(oax, axu, names, u, "faq")
+        n = e
         oax = ctx.axes.get(n)
         if axu is not None and oax is not None:
             if list(oax) == list(axu):
@@ -987,9 +1003,13 @@ def align_whole(rhs: Expr, u: str, ctx: Ctx) -> Expr:
     def needs(e) -> bool:
         if isinstance(e, str):
             return is_array(ctx, e) and at(e) is not None
-        return isinstance(e, ExprNode) and not leafop(e) and any(needs(a) for a in e.args)
+        if isinstance(e, ExprNode):
+            if e.op == "faq":
+                return at(e) is not None
+            return not leafop(e) and any(needs(a) for a in e.args)
+        return False
 
-    if not needs(rhs):
+    if (isinstance(rhs, ExprNode) and leafop(rhs)) or not needs(rhs):
         return rhs
 
     def walk(e: Expr) -> Expr:
@@ -999,6 +1019,9 @@ def align_whole(rhs: Expr, u: str, ctx: Ctx) -> Expr:
             ix = at(e)
             return e if ix is None else _cell_faq(op("index", e, *ix), names, shape_u)
         if isinstance(e, ExprNode):
+            if e.op == "faq":
+                ix = at(e)
+                return e if ix is None else _cell_faq(_faq_at(e, ix, ctx), names, shape_u)
             if leafop(e):
                 return e
             if e.op in ("+", "-", "neg"):

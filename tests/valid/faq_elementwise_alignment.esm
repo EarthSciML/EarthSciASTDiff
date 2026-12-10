@@ -1,0 +1,28 @@
+{
+  "esm": "2.0.0",
+  "metadata": {"name": "FaqElementwiseAlignment"},
+  "index_sets": {"x": {"kind": "interval", "size": 2}, "y": {"kind": "interval", "size": 2}},
+  "models": {
+    "M": {
+      "variables": {
+        "Q": {"type": "unknown", "shape": ["x", "y"], "default": [[1.0, 2.0], [3.0, 4.0]]},
+        "U": {"type": "unknown", "shape": ["x"], "default": [1.0, 2.0]},
+        "P": {"type": "parameter", "shape": ["x", "y"], "default": [[2.0, 3.0], [5.0, 7.0]]},
+        "a": {"type": "parameter", "shape": ["x"], "default": [2.0, 3.0]}
+      },
+      "equations": [
+        {"lhs": {"op": "D", "args": ["Q"], "wrt": "t"},
+         "rhs": {"op": "*", "args": [
+           {"op": "faq", "args": [], "output_idx": ["j", "i"],
+            "ranges": {"i": {"from": "x"}, "j": {"from": "y"}},
+            "expr": {"op": "index", "args": ["P", "i", "j"]}},
+           "Q"]}},
+        {"lhs": {"op": "D", "args": ["U"], "wrt": "t"},
+         "rhs": {"op": "*", "args": [
+           {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": [1, 1]},
+            "expr": {"op": "index", "args": ["a", "i"]}},
+           "U"]}}
+      ]
+    }
+  }
+}

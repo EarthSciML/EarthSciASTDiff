@@ -1522,7 +1522,7 @@ fn bands_makearray(
 
 /// The indices of an operand aligned by index-set name (`align_whole`;
 /// `None` reads it at the row's indices).
-type AtFn<'f> = dyn Fn(&str) -> R<Option<Vec<Expr>>> + 'f;
+type AtFn<'f> = dyn Fn(&Expr) -> R<Option<Vec<Expr>>> + 'f;
 
 /// Index-pushdown for bare elementwise array expressions: A ↦ index(A,
 /// idx…), or A ↦ index(A, at(A)…) where `at` gives the indices of an
@@ -1534,14 +1534,17 @@ fn push_index(e: &Expr, idx: &[Expr], ctx: &Ctx, at: &AtFn) -> R<Expr> {
     match e {
         Expr::Variable(nm) if is_array(ctx, nm) => {
             let mut args = vec![e.clone()];
-            match at(nm)? {
+            match at(e)? {
                 Some(ix) => args.extend(ix),
                 None => args.extend(idx.iter().cloned()),
             }
             Ok(op("index", args))
         }
         Expr::Operator(n) if scalar_read(n, ctx) => Ok(e.clone()),
-        Expr::Operator(n) if n.op == "faq" => faq_at(n, idx),
+        Expr::Operator(n) if n.op == "faq" => {
+            let aligned = at(e)?;
+            faq_at(n, aligned.as_deref().unwrap_or(idx), ctx)
+        }
         Expr::Operator(n) => {
             if matches!(n.op.as_str(), "makearray" | "index") {
                 return Err(BandError(format!(
@@ -1556,21 +1559,10 @@ fn push_index(e: &Expr, idx: &[Expr], ctx: &Ctx, at: &AtFn) -> R<Expr> {
     }
 }
 
-/// The `faq` operand `n` of an elementwise op read at the cell `idx` (esm-spec
-/// §4.3.1, the β-reduction inline.rs `beta_faq` makes of `index(faq, idx…)`):
-/// each named output index takes its cell index in the body (and filter); a
-/// singleton `1` entry is a dimension of extent one, the same value at every
-/// position, so its cell index is dropped. An index the node reduces over
-/// stays bound, so the read is the scalar `faq` (`output_idx: []`) over the
-/// reduced ranges, its `reduce`/`semiring`/`filter` carried; with nothing to
-/// reduce and no filter it is the body itself. The operand aligns by
-/// position, as the `faq` arm aligns a whole-array `faq` with the row
-/// variable. Refused rather than guessed: a rank other than the cell's, an
-/// output range that does not start at 1 or is strided (whose positions are
-/// not its index values), a reduced range dependent (`of`) on an output
-/// index, a `join` (its keys name the node's indices), and a cell index that
-/// a binder inside the node would capture.
-fn faq_at(n: &ExpressionNode, idx: &[Expr]) -> R<Expr> {
+/// Substitute the operand's cell indices into the body and filter. A
+/// singleton range always reads at 1. Keep the contracted indices bound in
+/// a scalar faq when a reduction or filter remains.
+fn faq_at(n: &ExpressionNode, idx: &[Expr], ctx: &Ctx) -> R<Expr> {
     let refuse = |why: String| {
         Err(BandError(format!(
             "cannot push an index into `faq` nested under an elementwise op: {why}"
@@ -1598,17 +1590,27 @@ fn faq_at(n: &ExpressionNode, idx: &[Expr]) -> R<Expr> {
         if s {
             continue;
         }
-        if !ranges.get(o).is_none_or(from_one) {
-            return refuse(format!(
-                "its output index `{o}` ranges over positions that are not 1, 2, …"
-            ));
+        let mut cell = x.clone();
+        if let Some(r) = ranges.get(o) {
+            if !from_one(r) {
+                return refuse(format!(
+                    "its output index `{o}` ranges over positions that are not 1, 2, …"
+                ));
+            }
+            if range_of(r, ctx)? == (1, 1) {
+                cell = Expr::Integer(1);
+            }
         }
-        m.insert(o.clone(), x.clone());
+        m.insert(o.clone(), cell);
     }
     let mut red: Vec<&String> = ranges.keys().filter(|k| !oidx.contains(k)).collect();
     red.sort();
     for k in &red {
-        if range_parents(&ranges[*k]).iter().any(|p| m.contains_key(p)) {
+        let r = &ranges[*k];
+        if matches!(r, RangeSpec::Strided([_, step, _]) if *step != 1) {
+            return refuse(format!("its reduced index `{k}` has a strided range"));
+        }
+        if range_parents(r).iter().any(|p| m.contains_key(p)) {
             return refuse(format!(
                 "its reduced index `{k}` ranges over a set dependent on an output index"
             ));
@@ -1722,6 +1724,19 @@ fn try_map_children(e: &Expr, f: &mut dyn FnMut(&Expr) -> R<Expr>) -> R<Expr> {
     }
 }
 
+/// A faq names its axes when every output ranges over an index set.
+fn faq_axes(n: &ExpressionNode) -> Option<Vec<String>> {
+    let output = n.output_idx.as_ref().filter(|idx| !idx.is_empty())?;
+    let ranges = n.ranges.as_ref()?;
+    output
+        .iter()
+        .map(|o| match ranges.get(o)? {
+            RangeSpec::IndexSetRef { from, .. } => Some(from.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The right-hand side of row variable `u` with the array operands of its
 /// whole-array (array-level) terms aligned with `u` by index-set name
 /// (esm-spec §4.3.4; bands.jl `align_whole`): an operand over a subset of
@@ -1733,8 +1748,9 @@ fn try_map_children(e: &Expr, f: &mut dyn FnMut(&Expr) -> R<Expr>) -> R<Expr> {
 /// a right-hand side needing no alignment is returned unchanged. An operand
 /// over an index set `u` is not shaped over is refused, and so is one of
 /// another rank when either side's index-set names are not known
-/// (`ctx.axes`). A `faq`, `makearray`, `index` or operator reference indexes
-/// its operands itself and is left as it is.
+/// (`ctx.axes`). The walk stops at the bodies of array constructors, at
+/// indexed reads and at operator references. A named faq operand takes its
+/// aligned cell indices.
 pub fn align_whole(rhs: &Expr, u: &str, ctx: &Ctx) -> R<Expr> {
     let Some(shape_u) = ctx.shapes.get(u).filter(|s| !s.is_empty()) else {
         return Ok(rhs.clone());
@@ -1742,7 +1758,19 @@ pub fn align_whole(rhs: &Expr, u: &str, ctx: &Ctx) -> R<Expr> {
     let axu = ctx.axes.get(u);
     let names = cell_names(rhs, shape_u, &[]);
     let rvars: Vec<Expr> = names.iter().map(|n| Expr::Variable(n.clone())).collect();
-    let at = |n: &str| -> R<Option<Vec<Expr>>> {
+    let at = |e: &Expr| -> R<Option<Vec<Expr>>> {
+        let n = match e {
+            Expr::Operator(n) => {
+                return match (axu, faq_axes(n)) {
+                    (Some(axu), Some(oax)) if &oax != axu => {
+                        aligned_row_idx(&oax, axu, &rvars, u, "faq").map(Some)
+                    }
+                    _ => Ok(None),
+                };
+            }
+            Expr::Variable(n) => n,
+            _ => return Ok(None),
+        };
         let oax = ctx.axes.get(n);
         if let (Some(axu), Some(oax)) = (axu, oax) {
             if oax == axu {
@@ -1770,7 +1798,8 @@ pub fn align_whole(rhs: &Expr, u: &str, ctx: &Ctx) -> R<Expr> {
     };
     fn needs(e: &Expr, ctx: &Ctx, at: &AtFn, leafop: &dyn Fn(&Expr) -> bool) -> R<bool> {
         match e {
-            Expr::Variable(nm) => Ok(is_array(ctx, nm) && at(nm)?.is_some()),
+            Expr::Variable(nm) => Ok(is_array(ctx, nm) && at(e)?.is_some()),
+            Expr::Operator(n) if n.op == "faq" => Ok(at(e)?.is_some()),
             Expr::Operator(n) if !leafop(e) => {
                 for a in &n.args {
                     if needs(a, ctx, at, leafop)? {
@@ -1782,7 +1811,7 @@ pub fn align_whole(rhs: &Expr, u: &str, ctx: &Ctx) -> R<Expr> {
             _ => Ok(false),
         }
     }
-    if !needs(rhs, ctx, &at, &leafop)? {
+    if leafop(rhs) || !needs(rhs, ctx, &at, &leafop)? {
         return Ok(rhs.clone());
     }
     let cells = |body| cell_faq(body, &names, shape_u);
@@ -1795,13 +1824,17 @@ pub fn align_whole(rhs: &Expr, u: &str, ctx: &Ctx) -> R<Expr> {
         rvars: &[Expr],
     ) -> R<Expr> {
         match e {
-            Expr::Variable(nm) if is_array(ctx, nm) => match at(nm)? {
+            Expr::Variable(nm) if is_array(ctx, nm) => match at(e)? {
                 None => Ok(e.clone()),
                 Some(ix) => {
                     let mut args = vec![e.clone()];
                     args.extend(ix);
                     Ok(cells(op("index", args)))
                 }
+            },
+            Expr::Operator(n) if n.op == "faq" => match at(e)? {
+                None => Ok(e.clone()),
+                Some(ix) => Ok(cells(faq_at(n, &ix, ctx)?)),
             },
             Expr::Operator(n) if !leafop(e) => {
                 if matches!(n.op.as_str(), "+" | "-" | "neg") {

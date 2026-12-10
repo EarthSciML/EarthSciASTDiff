@@ -175,7 +175,7 @@ fn evaldoc_goldens() {
 
 #[test]
 fn value_goldens() {
-    for name in NAMES {
+    for name in NAMES.into_iter().chain(["faq_elementwise_alignment"]) {
         check_values(name, name, Wrt::States);
     }
 }
