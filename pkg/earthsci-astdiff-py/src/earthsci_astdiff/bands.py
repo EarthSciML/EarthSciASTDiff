@@ -840,6 +840,7 @@ def _faq_at(e: ExprNode, idx: list, ctx: Ctx) -> Expr:
     """Substitute the operand's cell indices into the body and filter.
     A singleton range always reads at 1. Keep the contracted indices bound
     in a scalar faq when a reduction or filter remains."""
+
     def refuse(why: str):
         raise BandError(f"cannot push an index into `faq` nested under an elementwise op: {why}")
 
