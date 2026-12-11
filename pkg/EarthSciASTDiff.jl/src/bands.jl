@@ -944,15 +944,20 @@ end
 # by index-set name (`align_whole`; `nothing` reads it at `idx`).
 # A scalar read (an `index` of an array variable at every one of its
 # dimensions) under an elementwise op is read as written, the same in every
-# cell; any other `faq`, `makearray` or `index` cannot take the index.
+# cell. A `faq` takes the index by β-reduction (`_faq_at`); a `makearray` or
+# any other `index` cannot take it.
 function _push_index(e::ASTExpr, idx::Vector{ASTExpr}, ctx::Ctx, at = _ -> nothing)::ASTExpr
     if e isa VarExpr
         is_array(ctx, e.name) || return e
-        ix = at(e.name)
+        ix = at(e)
         return op("index", e, (ix === nothing ? idx : ix)...)
     elseif e isa OpExpr
         _scalar_read(e, ctx) && return e
-        e.op in ("faq", "makearray", "index") &&
+        if e.op == "faq"
+            ix = at(e)
+            return _faq_at(e, ix === nothing ? idx : ix, ctx)
+        end
+        e.op in ("makearray", "index") &&
             throw(
             BandError(
                 "cannot push an index into `$(e.op)` " *
@@ -964,8 +969,73 @@ function _push_index(e::ASTExpr, idx::Vector{ASTExpr}, ctx::Ctx, at = _ -> nothi
     return e
 end
 
-# Whether `_push_index` can push an index into `e` (whether `e` can be read
-# per cell).
+# Substitute the operand's cell indices into the body and filter. A singleton
+# range always reads at 1. Keep the contracted indices bound in a scalar faq
+# when a reduction or filter remains.
+function _faq_at(e::OpExpr, idx::Vector{ASTExpr}, ctx::Ctx)::ASTExpr
+    refuse(why) = throw(
+        BandError("cannot push an index into `faq` nested under an elementwise op: " * why)
+    )
+    oidx = something(e.output_idx, Any[])
+    length(oidx) == length(idx) ||
+        refuse("its rank $(length(oidx)) is not the rank $(length(idx)) of the cell it is read at")
+    e.join === nothing || refuse("it carries a join")
+    ranges = e.ranges === nothing ? Dict{String, Any}() : e.ranges
+    m = Dict{String, ASTExpr}()
+    for (o, x, s) in zip(oidx, idx, _singleton_dims(oidx))
+        s && continue
+        o = String(o)
+        r = get(ranges, o, nothing)
+        if r !== nothing && !_from_one(r)
+            refuse("its output index `$o` ranges over positions that are not 1, 2, …")
+        end
+        m[o] = r !== nothing && _range_of(r, ctx) == (1, 1) ? lit(1) : x
+    end
+    red = sort!([String(k) for k in keys(ranges) if !(String(k) in oidx)])
+    for k in red
+        r = ranges[k]
+        if r isa AbstractVector && length(r) == 3 && _region_bound(r[2]) != 1
+            refuse("its reduced index `$k` has a strided range")
+        end
+        any(p -> haskey(m, p), _range_parents(r)) &&
+            refuse("its reduced index `$k` ranges over a set dependent on an output index")
+    end
+    bound = Set{String}(red)
+    _bound_names!(bound, e.expr_body)
+    e.filter === nothing || _bound_names!(bound, e.filter)
+    for x in idx, c in free_variables(x)
+        c in bound && refuse("the cell index `$c` would be captured by its binder")
+    end
+    body = _subst_free(e.expr_body, m)
+    isempty(red) && e.filter === nothing && return body
+    return EarthSciAST.reconstruct(
+        e; output_idx = Any[], ranges = Dict{String, Any}(k => ranges[k] for k in red),
+        expr_body = body, filter = e.filter === nothing ? nothing : _subst_free(e.filter, m)
+    )
+end
+
+# Whether range `r` binds its index to the positions 1, 2, … of the array it
+# spans: an index set (not dependent on another index) or an interval from 1.
+_from_one(r) = r isa IndexSetRef ? isempty(r.of) :
+    r isa AbstractDict ? isempty(get(r, "of", Any[])) :
+    r isa AbstractVector && length(r) == 2 && _region_bound(r[1]) == 1
+
+# The parent indices a dependent range (`{"from": X, "of": [...]}`) names.
+_range_parents(r) = r isa IndexSetRef ? r.of :
+    r isa AbstractDict ? String[String(x) for x in get(r, "of", Any[])] : String[]
+
+# Every index name a `faq` node in `e` binds.
+function _bound_names!(acc::Set{String}, e::ASTExpr)
+    e isa OpExpr || return acc
+    e.op == "faq" && union!(acc, _binders(e))
+    map_children(x -> (_bound_names!(acc, x); x), e)
+    return acc
+end
+
+# Whether `e` is read per cell as written: no `faq`, `makearray` or partial
+# `index` operand. `_push_index` also β-reduces a `faq` operand, but a caller
+# choosing between the array-level calculus and a per-cell read keeps a `faq`
+# whole where the calculus bands it as itself.
 _pushable(e::ASTExpr, ctx::Ctx) = !(e isa OpExpr) || _scalar_read(e, ctx) ||
     (!(e.op in ("faq", "makearray", "index")) && all(x -> _pushable(x, ctx), e.args))
 
@@ -975,6 +1045,20 @@ _scalar_read(e::OpExpr, ctx::Ctx) =
     e.op == "index" && !isempty(e.args) && e.args[1] isa VarExpr &&
     is_array(ctx, e.args[1].name) && length(e.args) - 1 == length(ctx.shapes[e.args[1].name]) &&
     !any(x -> is_array_expr(x, ctx), @view e.args[2:end])
+
+# A faq names its axes when every output ranges over an index set.
+function _faq_axes(e::OpExpr)
+    (e.ranges === nothing || e.output_idx === nothing || isempty(e.output_idx)) && return nothing
+    axes = String[]
+    for o in e.output_idx
+        o isa AbstractString || return nothing
+        r = get(e.ranges, o, nothing)
+        name = r isa IndexSetRef ? r.from : r isa AbstractDict ? get(r, "from", nothing) : nothing
+        name isa AbstractString || return nothing
+        push!(axes, name)
+    end
+    return axes
+end
 
 """
     align_whole(rhs, u, ctx) -> ASTExpr
@@ -990,8 +1074,9 @@ index sets in `u`'s order is left as it is, so a right-hand side needing no
 alignment is returned unchanged. An operand over an index set `u` is not
 shaped over is refused, and so is one of another rank when either side's
 index-set names are not known (`ctx.axes`): those align by position, which
-needs equal rank. A `faq`, `makearray`, `index` or operator reference indexes
-its operands itself and is left as it is.
+needs equal rank. The walk stops at the bodies of array constructors, at
+indexed reads and at operator references. A named faq operand takes its
+aligned cell indices.
 """
 function align_whole(rhs::ASTExpr, u::String, ctx::Ctx)::ASTExpr
     shape_u = get(ctx.shapes, u, nothing)
@@ -999,8 +1084,14 @@ function align_whole(rhs::ASTExpr, u::String, ctx::Ctx)::ASTExpr
     axu = get(ctx.axes, u, nothing)
     names = _cell_names(rhs, shape_u)
     rvars = ASTExpr[VarExpr(n) for n in names]
-    # the row indices at which array `n` is read, `nothing` for `rvars`
-    function at(n::String)
+    # The row indices at which an operand is read, `nothing` for `rvars`.
+    function at(e::OpExpr)
+        oax = _faq_axes(e)
+        (axu === nothing || oax === nothing || oax == axu) && return nothing
+        return _aligned_row_idx(oax, axu, rvars, u, "faq")
+    end
+    function at(e::VarExpr)
+        n = e.name
         oax = get(ctx.axes, n, nothing)
         if axu !== nothing && oax !== nothing
             oax == axu && return nothing
@@ -1018,16 +1109,24 @@ function align_whole(rhs::ASTExpr, u::String, ctx::Ctx)::ASTExpr
         )
     end
     leafop(e) = e.op in ("faq", "makearray", "index") || _is_ref(e)
-    needs(e) = e isa VarExpr ? (is_array(ctx, e.name) && at(e.name) !== nothing) :
-        e isa OpExpr && !leafop(e) && any(needs, e.args)
-    needs(rhs) || return rhs
+    function needs(e)
+        e isa VarExpr && return is_array(ctx, e.name) && at(e) !== nothing
+        e isa OpExpr || return false
+        e.op == "faq" && return at(e) !== nothing
+        return !leafop(e) && any(needs, e.args)
+    end
+    (rhs isa OpExpr && leafop(rhs) || !needs(rhs)) && return rhs
     function walk(e)
         if e isa VarExpr
             is_array(ctx, e.name) || return e
-            ix = at(e.name)
+            ix = at(e)
             ix === nothing && return e
             return _cell_faq(op("index", e, ix...), names, shape_u)
         elseif e isa OpExpr
+            if e.op == "faq"
+                ix = at(e)
+                return ix === nothing ? e : _cell_faq(_faq_at(e, ix, ctx), names, shape_u)
+            end
             leafop(e) && return e
             e.op in ("+", "-", "neg") && return map_children(walk, e)
             needs(e) || return e

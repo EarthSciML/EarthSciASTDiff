@@ -370,9 +370,27 @@ reads `-(ray[i]*u[i])/h[i]` in row `i`. A scalar factor or divisor can be
 carried as a coefficient multiplier when it is independent of the
 differentiation target. Otherwise it is differentiated with the rest of the
 expression, including when a multiplication is nested. Generated row indices
-are fresh with respect to the operands and coefficient multipliers. A nested
-array constructor (`faq` or `makearray`) that cannot take a per-cell index is
-refused.
+are fresh with respect to the operands and coefficient multipliers.
+
+**A `faq` operand of an elementwise op is read at the cell by substitution.**
+Each named output index is replaced in the body and filter by the cell index
+for that axis. A `faq` whose output ranges all reference index sets aligns
+by their names, including when their order differs from the row's or they
+span a subset of its axes. An anonymous `faq` of the row's rank aligns
+positionally. A literal singleton `1` takes no index. A named output with a
+one-element range starting at 1 is read at 1 in every cell.
+A reduced index stays bound in a scalar `faq` (`output_idx: []`), keeping
+the reduced ranges and the `reduce`, `semiring` and `filter` fields. When
+there is nothing to reduce and no filter, the read is the substituted body.
+So `faq[i,k](m[i]·a[i,k]) · Q` reads `m[i]·a[i,k]·Q[i,k]` in row
+`(i, k)`, and `faq[i,k](Σ_j W[k,j]·S[i,j]) · S` reads
+`faq[](Σ_j W[k,j]·S[i,j]) · S[i,k]`.
+A producer refuses an anonymous operand whose rank differs from the cell's,
+an output range that does not start at 1 or is strided, a strided reduced
+range, a reduced range that depends (`of`) on an output index, a `join`,
+and a cell index that a binder inside the node would capture. A `makearray`
+or a partial `index` under an elementwise op is refused.
+Fixtures: `faq_elementwise.esm`, `faq_elementwise_alignment.esm`.
 
 **An array-level `ifelse` with a scalar condition selects a whole array.**
 An `ifelse` in an array-level position is read in one of three ways. A
@@ -384,9 +402,9 @@ of its dimensions, which are read as written in every cell) is elementwise:
 read per cell like any elementwise op (`ifelse(m == 1, u·w, 0)` reads
 `ifelse(m == 1, u[i]·w[i], 0)`), so its coefficients are the scalar rule's
 (§3.2) at each cell. An array-valued `ifelse(c, a, b)` whose condition `c`
-is a scalar and one of whose branches holds a `makearray` or `faq`, into
-which no per-cell index can be pushed (`D(T) = ifelse(mask == 1, <a
-makearray/faq column operator>, 0)`), is differentiated branch by branch:
+is a scalar and one of whose branches holds a `makearray` or `faq`, which
+the calculus bands as itself (`D(T) = ifelse(mask == 1, <a makearray/faq
+column operator>, 0)`), is differentiated branch by branch:
 each branch as itself — at array level, per cell where it is elementwise,
 or as a broadcast where it is a scalar — and each band of
 `a` takes the coefficient `ifelse(c, coef, 0)`, each band of `b` the
@@ -396,8 +414,9 @@ branch that reads nothing (a literal) contributes none. The condition
 carries no derivative: its reads are structural, the sites of `ifelse(c, 0,
 0)` broadcast over the state's cells, so a structure-only entry (§2.1) holds
 them and a full entry's zero coefficient MAY drop them. An array-valued
-condition makes the `ifelse` elementwise, read per cell, and a branch
-holding a `makearray` or `faq` under it is refused. Fixtures:
+condition makes the `ifelse` elementwise, read per cell: a `faq` under it
+is read at the cell by substitution, as above, and a branch holding a
+`makearray` under it is refused. Fixtures:
 `array_ifelse.esm`, `array_ifelse_cells.esm`.
 
 Contracted (reduced) `faq` indices with `reduce: "+"` (explicit or

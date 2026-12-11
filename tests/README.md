@@ -299,6 +299,15 @@ Cross-language test surface for EarthSciASTDiff (mirrors EarthSciAST's
     for `array_ifelse`; every binding checks the values with each condition
     true and false against central differences of the source (Julia
     against ForwardDiff)
+  - `faq_elementwise.esm` — a `faq` operand of an elementwise op over two
+    array-valued operands, read at the cell by substituting it into the
+    `faq`'s output indices (spec §3.5, EarthSciASTDiff#114): a product
+    (`Q`: `faq[i,k](m[i]·a[i,k]) · Q`, the EqWeFiC coupling
+    `(c1h·mut + c2h) · dqv_dt`), a quotient whose `faq` divisor reads the
+    state (`P`), a contracting `faq` whose reduced index stays bound (`S`:
+    a scalar `faq` per cell, the column-reading site a contracted
+    dimension) and a `faq` under `exp` (`E`). Goldens as for
+    `elementwise_quotient`; Julia checks the values against ForwardDiff
   - `recurrence_sweep.esm` — causal recurrences (spec §4.5, §9.7): a Thomas
     solve per column (forward elimination, forward substitution, back
     substitution on the REVERSED axis: dense lines), a lag-2 recurrence with

@@ -9,6 +9,7 @@ import json
 import earthsci_ast as ea
 import pytest
 from docvals import doc_jacobian
+from earthsci_astdiff import BandError, jacobian_bands
 
 NAMES = (
     "bd_chem",
@@ -28,6 +29,8 @@ NAMES = (
     "array_ifelse",
     "array_ifelse_cells",
     "elementwise_quotient",
+    "faq_elementwise",
+    "faq_elementwise_alignment",
 )
 
 
@@ -57,3 +60,14 @@ def test_values_golden(name, wrt, sfx, golden_dir, valid_dir):
     assert set(got) == set(want)
     for k, v in want.items():
         assert got[k] == pytest.approx(v, rel=1e-10, abs=1e-13), k
+
+
+@pytest.mark.parametrize("coefficients", [True, False])
+def test_faq_operand_rejects_strided_reduction(valid_dir, coefficients):
+    doc = json.loads((valid_dir / "faq_elementwise.esm").read_text())
+    faq = doc["models"]["M"]["equations"][0]["rhs"]["args"][0]
+    faq["ranges"]["j"] = [1, 2, 3]
+    faq["expr"] = {"op": "index", "args": ["Q", "i", "j"]}
+    file = ea.load_string(json.dumps(doc))
+    with pytest.raises(BandError, match="reduced index `j` has a strided range"):
+        jacobian_bands(file, "M", coefficients=coefficients)

@@ -16,7 +16,7 @@ use common::docvals::doc_jacobian;
 use common::{load, root};
 
 /// Every fixture with a band golden (the reference writes them all).
-const NAMES: [&str; 17] = [
+const NAMES: [&str; 18] = [
     "bd_chem",
     "adv_interior",
     "contracted_ops",
@@ -34,6 +34,7 @@ const NAMES: [&str; 17] = [
     "array_ifelse",
     "array_ifelse_cells",
     "elementwise_quotient",
+    "faq_elementwise",
 ];
 /// Per-(fixture, axis) goldens beyond the states axis: `<name>.<axis>.*`
 /// (`wrt = time`, spec §4.2; `wrt = forcing` / `parameters`, spec §4.3).
@@ -174,7 +175,7 @@ fn evaldoc_goldens() {
 
 #[test]
 fn value_goldens() {
-    for name in NAMES {
+    for name in NAMES.into_iter().chain(["faq_elementwise_alignment"]) {
         check_values(name, name, Wrt::States);
     }
 }
