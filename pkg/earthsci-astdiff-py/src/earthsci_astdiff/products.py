@@ -800,16 +800,27 @@ def _guarded_nodes(lst, rev) -> set:
     return out
 
 
-def _node(m: dict, sv: SysView, name: str, o: str, rhs) -> None:
+def _node(doc: dict, m: dict, sv: SysView, ctx, name: str, o: str, rhs) -> None:
     """Declare a node's tangent or cotangent (§9.1): an observed ``{"type":
-    "unknown"}`` with the observed's declared shape when it has one (its
-    definition gives its extents otherwise), defined by a bare-LHS
+    "unknown"}`` with the observed's declared shape when it has one, else,
+    when its extents (read off its definition) are not scalar, the
+    ``jcax<size>`` axis index sets of those extents (added to the document's
+    index sets as the hoisted observed's are), defined by a bare-LHS
     equation."""
     d: dict = {"type": "unknown"}
     var = sv.variables.get(o)
     shp = None if var is None else getattr(var, "shape", None)
     if shp:
         d["shape"] = list(shp)
+    else:
+        # no declared shape: its extents, when not scalar, as the `jcax<size>`
+        # axis index sets (§8.1's naming rule)
+        ext = ctx.shapes.get(o) or []
+        if ext:
+            from .emit import _axis_name
+
+            doc.setdefault("index_sets", {})
+            d["shape"] = [_axis_name(doc, n) for n in ext]
     m["variables"][name] = d
     m["equations"].append({"lhs": name, "rhs": rhs})
 
@@ -860,9 +871,8 @@ def _jvp_document(
         return _strong_gather(pp, en)
 
     for o in pp.nodes:
-        _node(
-            m, sv, vdot[o], o, _gather_sum(lst, coefs, byrow.get(o, []), dir, axis, ctx, o, strong)
-        )
+        gs = _gather_sum(lst, coefs, byrow.get(o, []), dir, axis, ctx, o, strong)
+        _node(doc, m, sv, ctx, vdot[o], o, gs)
     _outputs(
         m,
         sv,
@@ -908,7 +918,7 @@ def _vjp_document(
             t = term(k, "states")
             if t is not None:
                 terms.append(t)
-        _node(m, sv, vbar[o], o, _scatter_sum(terms, ctx, o))
+        _node(doc, m, sv, ctx, vbar[o], o, _scatter_sum(terms, ctx, o))
     _outputs(
         m,
         sv,
@@ -1079,7 +1089,7 @@ def _hvp_reverse(
 
         for o in tnodes:
             gs = _gather_sum(sel, c1s, byrow.get(o, []), dir, axis, ctx, o, strong1)
-            _node(m, sv, vdot[i][o], o, gs)
+            _node(doc, m, sv, ctx, vdot[i][o], o, gs)
         for o in cnodes:
             terms = []
             for k in bycol.get(o, []):
@@ -1088,7 +1098,7 @@ def _hvp_reverse(
                 t = _vjp_term_read(en, c1s[k], cr, ctx, "states", taken, en.u in g1)
                 if t is not None:
                     terms.append(t)
-            _node(m, sv, vbar[i][o], o, _scatter_sum(terms, ctx, o))
+            _node(doc, m, sv, ctx, vbar[i][o], o, _scatter_sum(terms, ctx, o))
 
     def cot(i, en):
         return _sread(vbar[i][en.u] if node1(en.u) else mu[i][en.u], _rho(en.band))
@@ -1214,7 +1224,7 @@ def _hvp_reverse(
             t = back_term(k, "states")
             if t is not None:
                 terms.append(t)
-        _node(m, sv, hbar[o], o, _scatter_sum(terms, ctx, o))
+        _node(doc, m, sv, ctx, hbar[o], o, _scatter_sum(terms, ctx, o))
     owner = [(k, scat(e2[k])) for k in range(n2) if not node2(scat(e2[k]))]
     owner += [(n2 + k, en.v) for k, (en, _) in enumerate(back) if not node2(en.v)]
     a_out = "states" if sym else a2

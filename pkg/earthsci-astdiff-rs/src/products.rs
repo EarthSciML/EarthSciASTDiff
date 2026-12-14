@@ -17,7 +17,9 @@ use serde_json::{json, Map, Value};
 use crate::bands::{merge_bands, normalize_band, Band, BandError, Ctx};
 use crate::branches::SimpMemo;
 use crate::clip::{index_bounds, index_box, RIdx};
-use crate::emit::{base_document, finish_derived, hoist, zero_source_derivatives, zeros};
+use crate::emit::{
+    axis_name, base_document, finish_derived, hoist, zero_source_derivatives, zeros,
+};
 use crate::helpers::{ser_expr, OccIndex};
 use crate::jacobian::{
     check_closed_columns, declared_scalars, extended_pass, intern_entries, jacobian_columns,
@@ -286,15 +288,32 @@ impl Doc<'_, '_> {
     }
 
     /// Declare a node's tangent or cotangent (§9.1): an observed `{"type":
-    /// "unknown"}` with observed `o`'s declared shape when it has one (its
-    /// definition gives its extents otherwise), defined by a bare-LHS
-    /// equation.
+    /// "unknown"}` with observed `o`'s declared shape when it has one, else,
+    /// when its extents (read off its definition) are not scalar, the
+    /// `jcax<size>` axis index sets of those extents (§8.1's naming rule,
+    /// added to the document's index sets as the hoisted observed's are),
+    /// defined by a bare-LHS equation.
     fn node(&mut self, name: &str, o: &str, rhs: Value) {
         let mut d = Map::new();
         d.insert("type".into(), json!("unknown"));
-        if let Some(shp) = self.sv.variables.get(o).and_then(|v| v.shape.as_ref()) {
-            if !shp.is_empty() {
+        match self.sv.variables.get(o).and_then(|v| v.shape.as_ref()) {
+            Some(shp) if !shp.is_empty() => {
                 d.insert("shape".into(), json!(shp));
+            }
+            _ => {
+                let ext = shape_of(&self.ctx, o);
+                if !ext.is_empty() {
+                    let isets = self
+                        .doc
+                        .entry("index_sets")
+                        .or_insert_with(|| Value::Object(Map::new()));
+                    let Value::Object(isets) = isets else {
+                        unreachable!("index_sets is an object")
+                    };
+                    let names: Vec<Value> =
+                        ext.iter().map(|n| json!(axis_name(isets, *n))).collect();
+                    d.insert("shape".into(), Value::Array(names));
+                }
             }
         }
         if let Some(Value::Object(vars)) = self.model.get_mut("variables") {
