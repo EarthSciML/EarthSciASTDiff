@@ -24,6 +24,10 @@ const SECOND_ORDER = (
     ("pre_operator", (:states, :states)),
     ("tgrad_data_fixed", (:states, :parameters)),
     ("tgrad_data_fixed", (:time, :parameters)),
+    ("param_chain", (:states, :states)),
+    ("param_chain", (:states, :parameters)),
+    ("param_chain", (:time, :states)),
+    ("param_chain", (:time, :parameters)),
 )
 _pairtag((a1, a2)) = "$a1-$a2"
 

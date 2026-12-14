@@ -12,8 +12,9 @@ use std::fs;
 
 use earthsci_ast::{esm_problem, rhs_program, Compiler, ProblemOptions};
 use earthsci_astdiff::{
-    column_names, hvp_document, jacobian_bands2, jacobian_bands_view, jacobian_columns,
-    jvp_document, stable_json, sysview, vjp_document, HvpForm, IoMap, ProductOptions, Wrt,
+    column_names, hvp_document, hvp_document_view, jacobian_bands2, jacobian_bands_view,
+    jacobian_columns, jvp_document, jvp_document_view, stable_json, sysview, vjp_document,
+    vjp_document_view, HvpForm, IoMap, ProductOptions, Wrt,
 };
 use serde_json::{json, Value};
 
@@ -23,7 +24,7 @@ use common::{load, root};
 const SS: (Wrt, Wrt) = (Wrt::States, Wrt::States);
 
 /// Every axis with a value golden (spec §9.6).
-const PRODUCT_AXES: [(&str, Wrt); 21] = [
+const PRODUCT_AXES: [(&str, Wrt); 25] = [
     ("bd_chem", Wrt::States),
     ("adv_interior", Wrt::States),
     ("contracted_ops", Wrt::States),
@@ -45,9 +46,13 @@ const PRODUCT_AXES: [(&str, Wrt); 21] = [
     ("recurrence_sweep", Wrt::States),
     ("recurrence_sweep", Wrt::Parameters),
     ("pbl_rank1", Wrt::States),
+    ("param_chain", Wrt::States),
+    ("param_chain", Wrt::Parameters),
+    ("gated_column", Wrt::States),
+    ("guarded_quotient", Wrt::States),
 ];
 
-const SECOND_ORDER: [(&str, (Wrt, Wrt)); 19] = [
+const SECOND_ORDER: [(&str, (Wrt, Wrt)); 23] = [
     ("bd_chem", SS),
     ("arrhenius_chem", SS),
     ("arrhenius_chem", (Wrt::States, Wrt::Parameters)),
@@ -67,6 +72,10 @@ const SECOND_ORDER: [(&str, (Wrt, Wrt)); 19] = [
     ("recurrence_sweep", (Wrt::States, Wrt::Parameters)),
     ("tgrad_data_fixed", (Wrt::States, Wrt::Parameters)),
     ("tgrad_data_fixed", (Wrt::Time, Wrt::Parameters)),
+    ("param_chain", SS),
+    ("param_chain", (Wrt::States, Wrt::Parameters)),
+    ("param_chain", (Wrt::Time, Wrt::States)),
+    ("param_chain", (Wrt::Time, Wrt::Parameters)),
 ];
 
 fn axistag(wrt: Wrt) -> String {
@@ -99,12 +108,11 @@ fn product_goldens() {
     for (name, wrt) in PRODUCT_AXES {
         let file = load(name);
         let sv = sysview(&file, None).unwrap();
-        let entries = jacobian_bands_view(&sv, wrt, None).unwrap();
-        let (doc, _) = jvp_document(&sv, &entries, wrt, &opts).unwrap();
+        let (doc, _) = jvp_document_view(&sv, wrt, &opts).unwrap();
         let tag = axistag(wrt);
         let want = golden(&format!("{name}{tag}.jvp.evaldoc.json"));
         assert_eq!(stable_json(&doc), want, "jvp golden diverges: {name}{tag}");
-        let (doc, _) = vjp_document(&sv, &entries, wrt, &opts).unwrap();
+        let (doc, _) = vjp_document_view(&sv, wrt, &opts).unwrap();
         assert_eq!(
             stable_json(&doc),
             golden(&format!("{name}{tag}.vjp.evaldoc.json")),
@@ -114,9 +122,8 @@ fn product_goldens() {
     for (name, wrt) in SECOND_ORDER {
         let file = load(name);
         let sv = sysview(&file, None).unwrap();
-        let entries = jacobian_bands2(&file, None, wrt).unwrap();
         for &form in forms(wrt) {
-            let (doc, _) = hvp_document(&sv, &entries, wrt, 2, form, &opts).unwrap();
+            let (doc, _) = hvp_document_view(&sv, wrt, 2, form, &opts).unwrap();
             let kind = if form == HvpForm::Contract {
                 "hvp"
             } else {
@@ -275,9 +282,8 @@ fn jvp_vjp_against_value_goldens() {
             let v = seed(cols.len(), 1.3);
             let lam = seed(rows.len(), 0.7);
             let t = g["t"].as_f64().unwrap();
-            let entries = jacobian_bands_view(&sv, wrt, None).unwrap();
 
-            let (doc, io) = jvp_document(&sv, &entries, wrt, &opts).unwrap();
+            let (doc, io) = jvp_document_view(&sv, wrt, &opts).unwrap();
             let inputs = cols
                 .iter()
                 .zip(&v)
@@ -293,7 +299,7 @@ fn jvp_vjp_against_value_goldens() {
                 );
             }
 
-            let (doc, io) = vjp_document(&sv, &entries, wrt, &opts).unwrap();
+            let (doc, io) = vjp_document_view(&sv, wrt, &opts).unwrap();
             let inputs = rows
                 .iter()
                 .zip(&lam)
@@ -320,10 +326,9 @@ fn contraction_against_value_goldens() {
             serde_json::from_str(&golden(&format!("{name}.{}.hvals.json", pairtag(wrt)))).unwrap();
         let file = load(name);
         let sv = sysview(&file, None).unwrap();
-        let entries = jacobian_bands2(&file, None, wrt).unwrap();
         let pairs = gd["pairs"].as_array().unwrap();
         for &form in forms(wrt) {
-            let (doc, io) = hvp_document(&sv, &entries, wrt, pairs.len(), form, &opts).unwrap();
+            let (doc, io) = hvp_document_view(&sv, wrt, pairs.len(), form, &opts).unwrap();
             let mut inputs = HashMap::new();
             for (i, pr) in pairs.iter().enumerate() {
                 for (r, x) in pr["mu"].as_object().unwrap() {
@@ -400,8 +405,7 @@ fn product_form() {
     let opts = ProductOptions::default();
     let file = load("adv_interior");
     let sv = sysview(&file, None).unwrap();
-    let entries = jacobian_bands_view(&sv, Wrt::States, None).unwrap();
-    let (doc, io) = vjp_document(&sv, &entries, Wrt::States, &opts).unwrap();
+    let (doc, io) = vjp_document_view(&sv, Wrt::States, &opts).unwrap();
     assert_eq!(io.model, "VjpEval");
     assert_eq!(io.lam, IoMap::from([("u".into(), "_lam_u".into())]));
     assert_eq!(io.vjp, IoMap::from([("u".into(), "_vjp_u".into())]));
@@ -413,16 +417,27 @@ fn product_form() {
             json!({"type": "unknown", "default": 0.0, "shape": ["x"]})
         );
     }
-    // two entries, a left fold of their scatters, each filtered by its column
+    // two entries, a left fold of their terms; each column index is the row
+    // name shifted, so each term is §9.3's gather form: the row box shifted
+    // onto the column, no equality filter
     let rhs = rhs_of(&doc, "VjpEval", "_vjp_u");
     assert_eq!(rhs["op"], "+");
     assert_eq!(rhs["args"].as_array().unwrap().len(), 2);
-    let f = &rhs["args"][0];
-    assert_eq!(f["op"], "faq");
-    assert_eq!(f["output_idx"], json!(["_j1"]));
-    assert_eq!(f["ranges"], json!({"_j1": [1, 8], "i": [2, 7]}));
-    assert_eq!(f["filter"]["op"], "==");
-    assert_eq!(f["filter"]["args"][1], "_j1");
+    for a in rhs["args"].as_array().unwrap() {
+        assert_eq!(a["op"], "makearray");
+        assert_eq!(a["values"][0], json!(0.0));
+        let f = &a["values"][1];
+        assert_eq!(f["op"], "faq");
+        assert_eq!(f["output_idx"], json!(["i"]));
+        assert!(f.get("filter").is_none());
+        assert_eq!(a["regions"][1], json!([f["ranges"]["i"]]));
+        assert!([json!([1, 6]), json!([3, 8])].contains(&f["ranges"]["i"]));
+    }
+    // a column index that reads a contracted name keeps the scatter
+    let co = load("contracting_observed");
+    let svc = sysview(&co, None).unwrap();
+    let (dco, _) = vjp_document_view(&svc, Wrt::States, &opts).unwrap();
+    assert!(stable_json(&dco).contains("\"filter\""));
     // names already taken get `_` appended
     let mut d2: Value = serde_json::from_str(
         &fs::read_to_string(root().join("tests/valid/adv_interior.esm")).unwrap(),
@@ -443,8 +458,7 @@ fn ifelse_guard_makes_every_reduced_name_occur() {
     // its column index: Jᵀλ's body must still mention it
     let file = load("contracting_observed");
     let sv = sysview(&file, None).unwrap();
-    let entries = jacobian_bands_view(&sv, Wrt::States, None).unwrap();
-    let (doc, io) = vjp_document(&sv, &entries, Wrt::States, &ProductOptions::default()).unwrap();
+    let (doc, io) = vjp_document_view(&sv, Wrt::States, &ProductOptions::default()).unwrap();
     let text = stable_json(rhs_of(&doc, &io.model, &io.vjp["u"]));
     assert!(text.contains("\"ifelse\""));
 }
@@ -474,4 +488,280 @@ fn product_refusals() {
         ..Default::default()
     };
     assert!(vjp_document(&sv, &entries, Wrt::Parameters, &agree).is_ok());
+}
+
+#[test]
+fn rust_products_use_the_supplied_entries() {
+    use common::docvals::{DocEval, Env};
+
+    let file = earthsci_ast::load_document(&json!({
+        "esm": "1.1.0",
+        "metadata": {"name": "Supplied entries"},
+        "models": {"M": {
+            "variables": {"u": {"type": "unknown", "default": 2.0}},
+            "equations": [
+                {"lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+                 "rhs": {"op": "*", "args": ["u", "u"]}}
+            ]
+        }}
+    }))
+    .unwrap();
+    let sv = sysview(&file, None).unwrap();
+    let opts = ProductOptions::default();
+    let env = Env {
+        states: HashMap::from([("u".into(), json!(2.0))]),
+        params: HashMap::new(),
+        t: 0.0,
+    };
+
+    let (doc, io) = jvp_document(&sv, &[], Wrt::States, &opts).unwrap();
+    let (full, fi) = jvp_document_view(&sv, Wrt::States, &opts).unwrap();
+    for (d, i, expected) in [(&doc, &io, 0.0), (&full, &fi, 12.0)] {
+        let ev = DocEval::new(d, &i.model, &env);
+        let du = ev.call(&HashMap::from([(i.v["u"].clone(), 3.0)]));
+        assert_eq!(du.at(&i.jvp["u"]), expected);
+    }
+
+    let (doc, io) = vjp_document(&sv, &[], Wrt::States, &opts).unwrap();
+    let (full, fi) = vjp_document_view(&sv, Wrt::States, &opts).unwrap();
+    for (d, i, expected) in [(&doc, &io, 0.0), (&full, &fi, 12.0)] {
+        let ev = DocEval::new(d, &i.model, &env);
+        let du = ev.call(&HashMap::from([(i.lam["u"].clone(), 3.0)]));
+        assert_eq!(du.at(&i.vjp["u"]), expected);
+    }
+
+    let (doc, io) = hvp_document(&sv, &[], SS, 1, HvpForm::Contract, &opts).unwrap();
+    let (full, fi) = hvp_document_view(&sv, SS, 1, HvpForm::Contract, &opts).unwrap();
+    for (d, i, expected) in [(&doc, &io, 0.0), (&full, &fi, 6.0)] {
+        let ev = DocEval::new(d, &i.model, &env);
+        let du = ev.call(&HashMap::from([
+            (i.mu[0]["u"].clone(), 1.0),
+            (i.w[0]["u"].clone(), 3.0),
+        ]));
+        assert_eq!(du.at(&i.hvp["u"]), expected);
+    }
+}
+
+// ── the reverse sweep (spec §9.1) ───────────────────────────────────────────
+
+/// `param_chain` with `n` scalar parameters feeding the scalar observed `s`,
+/// which feeds an `l`-level chain of array observed read by four state rows
+/// (the reference's `_param_chain`).
+fn param_chain(n: usize, l: usize) -> earthsci_ast::EsmFile {
+    let text = fs::read_to_string(root().join("tests/valid/param_chain.esm")).unwrap();
+    let mut d: Value = serde_json::from_str(&text).unwrap();
+    let m = &mut d["models"]["Chain"];
+    let vars = m["variables"].as_object_mut().unwrap();
+    vars.retain(|k, _| !(k.starts_with('k') || (k.starts_with('o') && k != "o")));
+    for i in 1..=n {
+        let dflt = ((0.3 + 0.11 * i as f64) * 1e4).round() / 1e4;
+        vars.insert(
+            format!("k{i}"),
+            json!({"type": "parameter", "default": dflt}),
+        );
+    }
+    for j in 1..=l {
+        vars.insert(format!("o{j}"), json!({"type": "unknown", "shape": ["x"]}));
+    }
+    let o = |op: &str, args: Vec<Value>| json!({"op": op, "args": args});
+    let ix = |v: Value, i: Value| o("index", vec![v, i]);
+    let faq = |e: Value| {
+        json!({"op": "faq", "args": [], "output_idx": ["i"],
+               "ranges": {"i": {"from": "x"}}, "expr": e})
+    };
+    let mut terms: Vec<Value> = (1..=n)
+        .map(|i| {
+            let k = json!(format!("k{i}"));
+            if i % 2 == 1 {
+                let c = (1e6 / i as f64).round() / 1e6;
+                o(
+                    "*",
+                    vec![
+                        json!(c),
+                        k.clone(),
+                        o("exp", vec![o("*", vec![json!(-0.1), k])]),
+                    ],
+                )
+            } else {
+                o("*", vec![k.clone(), k])
+            }
+        })
+        .collect();
+    terms.push(o("*", vec![json!(0.05), json!("t")]));
+    // one n-ary `+` (the reference folds them left, which nests past
+    // serde_json's parse depth at 64 parameters)
+    let s = o("+", terms);
+    let mut eqs = vec![json!({"lhs": "s", "rhs": s})];
+    eqs.push(json!({"lhs": "o1", "rhs": faq(o("+", vec![
+        o("*", vec![json!("s"), ix(json!("A"), json!("i"))]), json!("k1")]))}));
+    for j in 2..=l {
+        let p = ix(json!(format!("o{}", j - 1)), json!("i"));
+        let rhs = if j % 2 == 0 {
+            o(
+                "+",
+                vec![
+                    o(
+                        "*",
+                        vec![
+                            p.clone(),
+                            o("exp", vec![o("*", vec![json!(-0.2), p.clone()])]),
+                        ],
+                    ),
+                    o("*", vec![json!("s"), p]),
+                ],
+            )
+        } else {
+            o(
+                "+",
+                vec![
+                    p.clone(),
+                    o("*", vec![o("*", vec![p.clone(), p]), json!("k2")]),
+                ],
+            )
+        };
+        eqs.push(json!({"lhs": format!("o{j}"), "rhs": faq(rhs)}));
+    }
+    // the state equations, reading the last two levels and `o2`
+    for eq in m["equations"].as_array().unwrap() {
+        if !eq["lhs"].is_object() {
+            continue;
+        }
+        let t = stable_json(eq)
+            .replace("\"o4\"", &format!("\"o{l}\""))
+            .replace("\"o3\"", &format!("\"o{}\"", l - 1));
+        eqs.push(serde_json::from_str(&t).unwrap());
+    }
+    m["equations"] = Value::Array(eqs);
+    earthsci_ast::load_string(&d.to_string()).expect("variant loads")
+}
+
+/// Each node's cotangent is formed once, so a product document grows with
+/// the size of the right-hand side (each extra parameter adds one term to
+/// `s`, each extra level one observed), never with the number of parameters
+/// times the levels they reach.
+#[test]
+fn a_reverse_sweep_sized_by_the_right_hand_side() {
+    let opts = ProductOptions::default();
+    let sz = |d: Value| stable_json(&d).len() as f64;
+    let build = |k: usize, f: &earthsci_ast::EsmFile| -> f64 {
+        let sv = sysview(f, None).unwrap();
+        match k {
+            0 => sz(vjp_document_view(&sv, Wrt::Parameters, &opts).unwrap().0),
+            1 => sz(jvp_document_view(&sv, Wrt::Parameters, &opts).unwrap().0),
+            2 => sz(hvp_document_view(
+                &sv,
+                (Wrt::States, Wrt::Parameters),
+                1,
+                HvpForm::Contract,
+                &opts,
+            )
+            .unwrap()
+            .0),
+            _ => sz(hvp_document_view(
+                &sv,
+                (Wrt::Time, Wrt::Parameters),
+                1,
+                HvpForm::Contract,
+                &opts,
+            )
+            .unwrap()
+            .0),
+        }
+    };
+    let mut sizes: HashMap<(usize, usize), Vec<f64>> = HashMap::new();
+    for n in [4, 16, 64] {
+        for l in [4, 8] {
+            let f = param_chain(n, l);
+            sizes.insert((n, l), (0..4).map(|k| build(k, &f)).collect());
+        }
+    }
+    for k in 0..4 {
+        // bytes per extra parameter: one term of `s` and its cotangent's
+        // read, the same at either chain length
+        let slope = |l: usize| (sizes[&(64, l)][k] - sizes[&(16, l)][k]) / 48.0;
+        assert!(slope(4) < 600.0, "build {k}: slope {}", slope(4));
+        assert!(slope(8) <= 1.05 * slope(4) + 10.0, "build {k}");
+        assert!(
+            (sizes[&(16, 4)][k] - sizes[&(4, 4)][k]) / 12.0 <= 1.05 * slope(4) + 10.0,
+            "build {k}"
+        );
+    }
+    // each extra level adds a constant amount, whatever the number of
+    // parameters
+    for n in [4, 64] {
+        let s: Vec<f64> = [4, 8, 16]
+            .iter()
+            .map(|&l| build(0, &param_chain(n, l)))
+            .collect();
+        assert!(s[2] - s[1] <= 1.05 * 2.0 * (s[1] - s[0]) + 100.0, "{s:?}");
+    }
+}
+
+#[test]
+fn sweep_preserves_structural_zeros() {
+    let file = load("product_support");
+    let sv = sysview(&file, None).unwrap();
+    let opts = ProductOptions::default();
+    let (doc, io) = jvp_document_view(&sv, Wrt::States, &opts).unwrap();
+    let inputs = HashMap::from([(doc_cell(&io.v, "u[1]"), 1.0)]);
+    let val = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+    assert_eq!(val(&io.jvp["r"]), 0.0);
+    assert_eq!(val(&io.jvp["s"]), 0.5);
+
+    let (doc, io) = vjp_document_view(&sv, Wrt::States, &opts).unwrap();
+    let inputs = HashMap::from([(io.lam["s"].clone(), 1.0), (io.lam["r"].clone(), 1.0)]);
+    let val = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+    assert_eq!(val(&doc_cell(&io.vjp, "u[1]")), 0.5);
+    assert_eq!(val(&doc_cell(&io.vjp, "u[2]")), 0.0);
+
+    for form in [HvpForm::Contract, HvpForm::Symmetric] {
+        let (doc, io) = hvp_document_view(&sv, SS, 1, form, &opts).unwrap();
+        let inputs = HashMap::from([
+            (io.mu[0]["s"].clone(), 1.0),
+            (io.mu[0]["r"].clone(), 1.0),
+            (doc_cell(&io.w[0], "u[1]"), 1.0),
+            (doc_cell(&io.w[0], "u[2]"), 1.0),
+            (doc_cell(&io.w[0], "v[2]"), 1.0),
+        ]);
+        let val = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+        assert_eq!(val(&doc_cell(&io.hvp, "u[1]")), -0.25);
+        for c in ["u[2]", "v[1]", "v[2]"] {
+            assert_eq!(val(&doc_cell(&io.hvp, c)), 0.0, "{c}");
+        }
+    }
+}
+
+#[test]
+fn mixed_sweep_ignores_unrelated_second_axis_derivatives() {
+    let mut version = earthsci_ast::SCHEMA_VERSION.split('.');
+    let major = version.next().and_then(|n| n.parse::<u32>().ok());
+    let minor = version.next().and_then(|n| n.parse::<u32>().ok());
+    if (major, minor) < (Some(2), Some(6)) {
+        return;
+    }
+    let file = load("product_mixed_gamma");
+    let sv = sysview(&file, None).unwrap();
+    let pair = (Wrt::States, Wrt::Parameters);
+    let (doc, io) =
+        hvp_document_view(&sv, pair, 1, HvpForm::Contract, &ProductOptions::default()).unwrap();
+    let inputs = HashMap::from([(io.mu[0]["u"].clone(), 1.0), (io.w[0]["u"].clone(), 1.0)]);
+    let val = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+    assert_eq!(val(&io.hvp["p"]), 0.0);
+}
+
+#[test]
+fn shifted_gather_reindexes_nested_operator_arguments() {
+    let file = load("product_shifted_ref");
+    let sv = sysview(&file, None).unwrap();
+    let opts = ProductOptions {
+        cse: false,
+        ..Default::default()
+    };
+    let (doc, io) = vjp_document_view(&sv, Wrt::States, &opts).unwrap();
+    let cells = ["u[1]", "u[2]", "u[3]"];
+    let inputs = cells.iter().map(|c| (doc_cell(&io.lam, c), 1.0)).collect();
+    let val = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+    for (cell, expected) in cells.into_iter().zip([0.0, 12.0, 27.0]) {
+        assert_eq!(val(&doc_cell(&io.vjp, cell)), expected, "{cell}");
+    }
 }

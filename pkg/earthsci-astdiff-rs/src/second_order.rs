@@ -517,7 +517,7 @@ fn coef_site_bands(
 /// The first-order closed-column check for the second column of a pair: on
 /// the parameters and forcing second axes a `col2_idx` may read only the
 /// entry's row and contracted index names.
-fn check_closed_col2(en: &JacEntry2) -> R<()> {
+pub(crate) fn check_closed_col2(en: &JacEntry2) -> R<()> {
     check_closed(&en.band, en.col2_idx(), |c| {
         format!(
             "second column index {} of `{}` in ∂²({})/∂{}∂{}",

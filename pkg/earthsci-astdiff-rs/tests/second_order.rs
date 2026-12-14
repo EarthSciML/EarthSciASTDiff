@@ -23,7 +23,7 @@ use common::{cells_env, load, root};
 
 const SS: (Wrt, Wrt) = (Wrt::States, Wrt::States);
 
-const SECOND_ORDER: [(&str, (Wrt, Wrt)); 19] = [
+const SECOND_ORDER: [(&str, (Wrt, Wrt)); 23] = [
     ("bd_chem", SS),
     ("arrhenius_chem", SS),
     ("arrhenius_chem", (Wrt::States, Wrt::Parameters)),
@@ -43,6 +43,10 @@ const SECOND_ORDER: [(&str, (Wrt, Wrt)); 19] = [
     ("recurrence_sweep", (Wrt::States, Wrt::Parameters)),
     ("tgrad_data_fixed", (Wrt::States, Wrt::Parameters)),
     ("tgrad_data_fixed", (Wrt::Time, Wrt::Parameters)),
+    ("param_chain", SS),
+    ("param_chain", (Wrt::States, Wrt::Parameters)),
+    ("param_chain", (Wrt::Time, Wrt::States)),
+    ("param_chain", (Wrt::Time, Wrt::Parameters)),
 ];
 
 fn tag((a1, a2): (Wrt, Wrt)) -> String {

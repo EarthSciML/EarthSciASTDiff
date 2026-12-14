@@ -21,7 +21,6 @@ from earthsci_astdiff import (
     evaluation_document,
     hvp_document,
     jacobian_bands,
-    jacobian_bands2,
     jacobian_columns,
     jvp_document,
     stable_json,
@@ -29,10 +28,10 @@ from earthsci_astdiff import (
     vjp_document,
 )
 from earthsci_astdiff.emit import _evaluation_document
-from earthsci_astdiff.products import _hvp_document
 from earthsci_astdiff.system import lhs_state
 from test_goldens import AXIS_GOLDENS, GOLDEN_NAMES
 from test_second_order import SECOND_ORDER
+from test_special_functions import needs_esm26
 
 # Every axis with a value golden (spec §9.6).
 PRODUCT_AXES = (
@@ -57,6 +56,10 @@ PRODUCT_AXES = (
     ("recurrence_sweep", "states"),
     ("recurrence_sweep", "parameters"),
     ("pbl_rank1", "states"),
+    ("param_chain", "states"),
+    ("param_chain", "parameters"),
+    ("gated_column", "states"),
+    ("guarded_quotient", "states"),
 )
 
 
@@ -192,8 +195,7 @@ def _forms(wrt):
 @pytest.mark.parametrize("name,wrt,form", [(n, w, f) for n, w in SECOND_ORDER for f in _forms(w)])
 def test_hvp_goldens(name, wrt, form, valid_dir, golden_dir):
     _, sv = _sv(valid_dir, name)
-    entries = jacobian_bands2(sv, wrt=wrt)
-    doc, _ = _hvp_document(sv, entries, wrt, None, 2, form=form)
+    doc, _ = hvp_document(sv, stages=2, wrt=wrt, form=form)
     kind = "hvp" if form == "contract" else "hvp-sym"
     want = golden_dir / f"{name}.{_pairtag(wrt)}.{kind}.evaldoc.json"
     assert stable_json(doc) == ref_golden(want)
@@ -338,12 +340,19 @@ def test_form(valid_dir):
         for eq in m["equations"]
         if isinstance(eq["lhs"], dict) and eq["lhs"]["args"] == ["_vjp_u"]
     ]
-    # two entries, a left fold of their scatters, each filtered by its column
+    # two entries, a left fold of their terms; each column index is the row
+    # name shifted, so each term is §9.3's gather form: the row box shifted
+    # onto the column, no equality filter
     assert rhs["op"] == "+" and len(rhs["args"]) == 2
-    f = rhs["args"][0]
-    assert f["op"] == "faq" and f["output_idx"] == ["_j1"]
-    assert f["ranges"] == {"_j1": [1, 8], "i": [2, 7]}
-    assert f["filter"]["op"] == "==" and f["filter"]["args"][1] == "_j1"
+    for a in rhs["args"]:
+        assert a["op"] == "makearray" and a["values"][0] == 0.0
+        f = a["values"][1]
+        assert f["op"] == "faq" and f["output_idx"] == ["i"] and "filter" not in f
+        assert a["regions"][1] == [f["ranges"]["i"]]
+        assert f["ranges"]["i"] in ([1, 6], [3, 8])
+    # a column index that reads a contracted name keeps the scatter
+    co, _ = vjp_document(ea.load_path(str(valid_dir / "contracting_observed.esm")))
+    assert '"filter"' in stable_json(co)
     # names already taken get `_` appended
     d2 = json.loads((valid_dir / "adv_interior.esm").read_text())
     d2["models"]["Adv"]["variables"]["_v_u"] = {"type": "parameter", "default": 0.0}
@@ -472,3 +481,136 @@ def test_extent_band_with_no_index_names():
     for wrt in ("states", "parameters", "forcing"):
         with pytest.raises(BandError, match="dimensions"):
             _point_in_extent(two, "c", two.cidx, [4], wrt)
+
+
+# ── product documents: a reverse sweep, sized by the right-hand side ─────────
+#
+# The reverse sweep (spec §9.1): `param_chain` has N scalar parameters feeding
+# a scalar observed `s`, which feeds an L-level chain of array observed read
+# by four state rows. Each node's cotangent is formed once, so a product
+# document grows with the size of the right-hand side (each extra parameter
+# adds one term to `s`, each extra level one observed), never with the number
+# of parameters times the levels they reach. Mirrors products_test.jl.
+
+
+def test_product_structural_support(valid_dir):
+    file = ea.load_path(valid_dir / "product_support.esm")
+    doc, io = jvp_document(file, "Support")
+    val = _eval_product(doc, io["model"], {}, {io["v"]["u"] + "[1]": 1.0}, 0.0)
+    assert val(io["jvp"]["r"]) == 0.0
+    assert val(io["jvp"]["s"]) == 0.5
+
+    doc, io = vjp_document(file, "Support")
+    val = _eval_product(doc, io["model"], {}, {io["lam"]["s"]: 1.0, io["lam"]["r"]: 1.0}, 0.0)
+    assert [val(io["vjp"]["u"] + f"[{i}]") for i in (1, 2)] == [0.5, 0.0]
+
+    for form in ("contract", "symmetric"):
+        doc, io = hvp_document(file, 1, "Support", form=form)
+        mu, w = io["mu"][0], io["w"][0]
+        inputs = {
+            mu["s"]: 1.0,
+            mu["r"]: 1.0,
+            w["u"] + "[1]": 1.0,
+            w["u"] + "[2]": 1.0,
+            w["v"] + "[2]": 1.0,
+        }
+        val = _eval_product(doc, io["model"], {}, inputs, 0.0)
+        assert [val(io["hvp"]["u"] + f"[{i}]") for i in (1, 2)] == [-0.25, 0.0]
+        assert [val(io["hvp"]["v"] + f"[{i}]") for i in (1, 2)] == [0.0, 0.0]
+
+
+@needs_esm26
+def test_mixed_product_does_not_differentiate_unrelated_state_rows(valid_dir):
+    file = ea.load_path(valid_dir / "product_mixed_gamma.esm")
+    doc, io = hvp_document(file, 1, wrt=("states", "parameters"))
+    inputs = {io["mu"][0]["u"]: 1.0, io["w"][0]["u"]: 1.0}
+    val = _eval_product(doc, io["model"], {}, inputs, 0.0)
+    assert val(io["hvp"]["p"]) == 0.0
+
+
+def _param_chain(valid_dir, n_par: int, n_lev: int):
+    d = json.loads((valid_dir / "param_chain.esm").read_text())
+    m = d["models"]["Chain"]
+    V = m["variables"]
+    for k in list(V):
+        if k.startswith("k") or (k.startswith("o") and k != "o"):
+            del V[k]
+    for i in range(1, n_par + 1):
+        V[f"k{i}"] = {"type": "parameter", "default": round(0.3 + 0.11 * i, 4)}
+    for lv in range(1, n_lev + 1):
+        V[f"o{lv}"] = {"type": "unknown", "shape": ["x"]}
+
+    def o(op, *args):
+        return {"op": op, "args": list(args)}
+
+    def ix(v, *i):
+        return o("index", v, *i)
+
+    def faq(e):
+        return {
+            "op": "faq",
+            "args": [],
+            "output_idx": ["i"],
+            "ranges": {"i": {"from": "x"}},
+            "expr": e,
+        }
+
+    terms = [
+        o("*", round(1 / i, 6), f"k{i}", o("exp", o("*", -0.1, f"k{i}")))
+        if i % 2
+        else o("*", f"k{i}", f"k{i}")
+        for i in range(1, n_par + 1)
+    ]
+    terms.append(o("*", 0.05, "t"))
+    s_rhs = terms[0]
+    for t in terms[1:]:
+        s_rhs = o("+", s_rhs, t)
+    eqs = [{"lhs": "s", "rhs": s_rhs}]
+    eqs.append({"lhs": "o1", "rhs": faq(o("+", o("*", "s", ix("A", "i")), "k1"))})
+    for lv in range(2, n_lev + 1):
+        p = ix(f"o{lv - 1}", "i")
+        if lv % 2 == 0:
+            rhs = o("+", o("*", p, o("exp", o("*", -0.2, p))), o("*", "s", p))
+        else:
+            rhs = o("+", p, o("*", o("*", p, p), "k2"))
+        eqs.append({"lhs": f"o{lv}", "rhs": faq(rhs)})
+    # the state equations, reading the last two levels and `o2`
+    for eq in m["equations"]:
+        if not isinstance(eq["lhs"], dict):
+            continue
+        s = json.dumps(eq)
+        s = s.replace('"o4"', f'"o{n_lev}"').replace('"o3"', f'"o{n_lev - 1}"')
+        eqs.append(json.loads(s))
+    m["equations"] = eqs
+    return ea.load_string(json.dumps(d))
+
+
+def test_reverse_sweep_sized_by_the_rhs(valid_dir):
+    def sz(doc):
+        return len(stable_json(doc))
+
+    builds = (
+        lambda f: sz(vjp_document(f, wrt="parameters")[0]),
+        lambda f: sz(jvp_document(f, wrt="parameters")[0]),
+        lambda f: sz(hvp_document(f, stages=1, wrt=("states", "parameters"))[0]),
+        lambda f: sz(hvp_document(f, stages=1, wrt=("time", "parameters"))[0]),
+    )
+    sizes = {}
+    for n in (4, 16, 64):
+        for lv in (4, 8):
+            f = _param_chain(valid_dir, n, lv)
+            sizes[(n, lv)] = [g(f) for g in builds]
+    for k in range(len(builds)):
+        # bytes per extra parameter: one term of `s` and its cotangent's read,
+        # the same at either chain length (a composed form adds a chain of L
+        # intermediates per parameter: thousands of bytes, growing with L)
+        def slope(lv, k=k):
+            return (sizes[(64, lv)][k] - sizes[(16, lv)][k]) / 48
+
+        assert slope(4) < 600
+        assert slope(8) <= 1.05 * slope(4) + 10
+        assert (sizes[(16, 4)][k] - sizes[(4, 4)][k]) / 12 <= 1.05 * slope(4) + 10
+    # each extra level adds a constant amount, whatever the number of parameters
+    for n in (4, 64):
+        s4, s8, s16 = (builds[0](_param_chain(valid_dir, n, lv)) for lv in (4, 8, 16))
+        assert (s16 - s8) <= 1.05 * 2 * (s8 - s4) + 100

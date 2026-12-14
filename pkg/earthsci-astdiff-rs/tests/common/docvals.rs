@@ -14,9 +14,10 @@ use earthsci_astdiff::bands::BandError;
 use earthsci_astdiff::points::{cellname, check_state_column, foreach_point, outside};
 use earthsci_astdiff::system::{ctx_of, observed_defs, sysview, view_states, SysView};
 use earthsci_astdiff::{
-    column_names, evaluation_document, extended_bands, hvp_document, jacobian_bands2_with_forcing,
-    jacobian_bands_view, jacobian_columns, jvp_document, vjp_document, BoundScatter, HvpForm,
-    IoMap, JacEntry, ProductOptions, Wrt,
+    column_names, evaluation_document, extended_bands, hvp_document_view,
+    jacobian_bands2_with_forcing, jacobian_bands_view, jacobian_columns, jvp_document,
+    jvp_document_view, vjp_document_view, BoundScatter, HvpForm, IoMap, JacEntry, JvpIo,
+    ProductOptions, Wrt,
 };
 use serde_json::Value;
 
@@ -243,7 +244,13 @@ pub fn doc_jacobian(
 ) -> R<BTreeMap<(String, String), f64>> {
     let sv = sysview(file, model_name)?;
     let entries = jacobian_bands_view(&sv, wrt, forcing)?;
-    doc_jacobian_entries(&sv, &entries, wrt, forcing, env)
+    let opts = ProductOptions {
+        forcing,
+        ..Default::default()
+    };
+    let pat = pattern(&sv, &entries, wrt)?;
+    let product = jvp_document_view(&sv, wrt, &opts)?;
+    evaluate_jvp(&sv, pat, wrt, forcing, env, product)
 }
 
 /// [`doc_jacobian`] of given entries.
@@ -254,12 +261,23 @@ pub fn doc_jacobian_entries(
     forcing: Option<&[String]>,
     env: &Env,
 ) -> R<BTreeMap<(String, String), f64>> {
-    let pat = pattern(sv, entries, wrt)?;
     let opts = ProductOptions {
         forcing,
         ..Default::default()
     };
-    let (doc, io) = jvp_document(sv, entries, wrt, &opts)?;
+    let pat = pattern(sv, entries, wrt)?;
+    let product = jvp_document(sv, entries, wrt, &opts)?;
+    evaluate_jvp(sv, pat, wrt, forcing, env, product)
+}
+
+fn evaluate_jvp(
+    sv: &SysView,
+    pat: HashSet<(String, String)>,
+    wrt: Wrt,
+    forcing: Option<&[String]>,
+    env: &Env,
+    (doc, io): (Value, JvpIo),
+) -> R<BTreeMap<(String, String), f64>> {
     let ev = DocEval::new(&doc, &io.model, env);
     let ctx = ctx_of(sv)?;
     let rows: Vec<String> = io
@@ -332,14 +350,11 @@ pub fn doc_vjp(
     lambda: &HashMap<String, f64>,
 ) -> R<BTreeMap<String, f64>> {
     let sv = sysview(file, model_name)?;
-    // the extended system's rows: through a recurrence the document is the
-    // §9.7 sweeps, which need no materialized bands
-    let entries = extended_bands(&sv, wrt, forcing, None)?.rows;
     let opts = ProductOptions {
         forcing,
         ..Default::default()
     };
-    let (doc, io) = vjp_document(&sv, &entries, wrt, &opts)?;
+    let (doc, io) = vjp_document_view(&sv, wrt, &opts)?;
     bound(lambda, &column_cells(&sv, Wrt::States, None)?, "λ")?;
     let ev = DocEval::new(&doc, &io.model, env);
     let inputs = lambda
@@ -401,7 +416,7 @@ pub fn doc_hvp(
         forcing,
         ..Default::default()
     };
-    let (doc, io) = hvp_document(&sv, &entries, wrt, pairs.len(), form, &opts)?;
+    let (doc, io) = hvp_document_view(&sv, wrt, pairs.len(), form, &opts)?;
     let rows = column_cells(&sv, Wrt::States, None)?;
     let cols1 = column_cells(&sv, wrt.0, forcing)?;
     for (mu, w) in pairs {

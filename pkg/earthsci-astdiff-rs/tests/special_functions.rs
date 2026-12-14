@@ -14,8 +14,8 @@ use std::fs;
 use earthsci_ast::Expr;
 use earthsci_astdiff::{
     dscalar, evaluation_document, jacobian_bands_view, jacobian_block, jacobian_structure,
-    jvp_document, serialize_band, serialize_structure_band, simp, stable_json, sysview,
-    vjp_document, ProductOptions, Site, Wrt,
+    jvp_document_view, serialize_band, serialize_structure_band, simp, stable_json, sysview,
+    vjp_document_view, ProductOptions, Site, Wrt,
 };
 use serde_json::{json, Value};
 
@@ -178,13 +178,13 @@ fn special_functions_goldens() {
     assert_eq!(ev["esm"], "2.6.0");
     assert_eq!(stable_json(&ev), golden(&format!("{name}.evaldoc.json")));
     let opts = ProductOptions::default();
-    let (jv, _) = jvp_document(&sv, &entries, Wrt::States, &opts).unwrap();
+    let (jv, _) = jvp_document_view(&sv, Wrt::States, &opts).unwrap();
     assert_eq!(jv["esm"], "2.6.0");
     assert_eq!(
         stable_json(&jv),
         golden(&format!("{name}.jvp.evaldoc.json"))
     );
-    let (vj, _) = vjp_document(&sv, &entries, Wrt::States, &opts).unwrap();
+    let (vj, _) = vjp_document_view(&sv, Wrt::States, &opts).unwrap();
     assert_eq!(
         stable_json(&vj),
         golden(&format!("{name}.vjp.evaldoc.json"))

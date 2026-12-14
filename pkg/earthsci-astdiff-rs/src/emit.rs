@@ -1949,7 +1949,7 @@ pub(crate) fn jcax_name(taken: impl Fn(&str) -> bool, sz: i64) -> String {
 
 /// A literal-size axis index set of the derived document (`jcax<size>`,
 /// reused when present with that size).
-fn axis_name(isets: &mut Map<String, Value>, sz: i64) -> String {
+pub(crate) fn axis_name(isets: &mut Map<String, Value>, sz: i64) -> String {
     let nm = jcax_name(
         |n| {
             isets

@@ -4,8 +4,8 @@
 use std::fs;
 
 use earthsci_astdiff::{
-    evaluation_document, jacobian_bands_view, jacobian_block, jvp_document, serialize_band,
-    stable_json, sysview, vjp_document, ProductOptions, Wrt,
+    evaluation_document, jacobian_bands_view, jacobian_block, jvp_document_view, serialize_band,
+    stable_json, sysview, vjp_document_view, ProductOptions, Wrt,
 };
 use serde_json::Value;
 
@@ -38,12 +38,12 @@ fn join_regrid_goldens() {
             stable_json(&ev),
             golden(&format!("join_regrid{tag}.evaldoc.json"))
         );
-        let (jv, _) = jvp_document(&sv, &entries, wrt, &opts).unwrap();
+        let (jv, _) = jvp_document_view(&sv, wrt, &opts).unwrap();
         assert_eq!(
             stable_json(&jv),
             golden(&format!("join_regrid{tag}.jvp.evaldoc.json"))
         );
-        let (vj, _) = vjp_document(&sv, &entries, wrt, &opts).unwrap();
+        let (vj, _) = vjp_document_view(&sv, wrt, &opts).unwrap();
         assert_eq!(
             stable_json(&vj),
             golden(&format!("join_regrid{tag}.vjp.evaldoc.json"))
