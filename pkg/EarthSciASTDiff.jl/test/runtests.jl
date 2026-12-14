@@ -82,6 +82,7 @@ end
             "source_layout_test.jl",
             "operator_refs_test.jl",
             "steps_test.jl",
+            "canonical_offsets_test.jl",
             "join_test.jl",
             "makearray_of_reads_test.jl",
             "guarded_quotient_test.jl",

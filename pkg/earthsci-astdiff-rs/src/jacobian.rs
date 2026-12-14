@@ -307,9 +307,34 @@ pub fn jacobian_structure_view(
     wrt: Wrt,
     forcing: Option<&[String]>,
 ) -> Result<Vec<StructureEntry>, BandError> {
+    jacobian_structure_view_with(sv, wrt, forcing, StructureOptions::default())
+}
+
+/// Options of the structure-only mode (spec §2.1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StructureOptions {
+    /// Write every column index that composition through the observed
+    /// graph gives as `x + k` in a single name canonically (`x`, `x + k`,
+    /// `x - |k|`), so composites that read the same cells merge (spec §2.1,
+    /// "Canonical offsets"). The points are those of the default; the
+    /// entries are fewer and their column indices can be written
+    /// differently. For a consumer that reads the pattern alone, such as a
+    /// planner's probe; off by default.
+    pub canonical_offsets: bool,
+}
+
+/// [`jacobian_structure_view`] with [`StructureOptions`].
+pub fn jacobian_structure_view_with(
+    sv: &SysView,
+    wrt: Wrt,
+    forcing: Option<&[String]>,
+    opts: StructureOptions,
+) -> Result<Vec<StructureEntry>, BandError> {
     let ctx = ctx_of(sv)?;
     let obs = observed_defs(sv)?;
-    let rows = bands_seeded_in(sv, &ctx, &obs, wrt, forcing, &[], false)?;
+    let rows = crate::clip::with_canonical_offsets(opts.canonical_offsets, || {
+        bands_seeded_in(sv, &ctx, &obs, wrt, forcing, &[], false)
+    })?;
     Ok(rows.into_iter().map(StructureEntry::from).collect())
 }
 

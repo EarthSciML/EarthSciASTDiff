@@ -6,6 +6,8 @@ and the result degrades to branch-union behavior."""
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
+from contextlib import contextmanager
+from contextvars import ContextVar
 from itertools import accumulate, product
 
 from earthsci_ast.esm_types import Expr, ExprNode
@@ -14,6 +16,56 @@ from earthsci_ast.expr_walk import map_children
 from .expr_helpers import op
 
 _CMP_OPS = ("<", "<=", ">", ">=")
+
+# Whether composed column indices are written canonically (`canon_index`):
+# the structure-only option "Canonical offsets" of spec §2.1, scoped to one
+# `jacobian_bands` call by `canonical_offsets_scope`.
+_CANONICAL_OFFSETS: ContextVar[bool] = ContextVar("canonical_offsets", default=False)
+
+
+def canonical_offsets() -> bool:
+    return _CANONICAL_OFFSETS.get()
+
+
+@contextmanager
+def canonical_offsets_scope(on: bool):
+    token = _CANONICAL_OFFSETS.set(on)
+    try:
+        yield
+    finally:
+        _CANONICAL_OFFSETS.reset(token)
+
+
+def canon_index(e: Expr) -> Expr:
+    """A column index that is, in integer arithmetic, ``x + k`` in a single
+    name ``x``, written canonically: ``x`` for ``k = 0``, ``x + k`` for
+    ``k > 0`` and ``x - |k|`` for ``k < 0``. Any other index, and one already
+    canonical, comes back as it is (the same object)."""
+    from earthsci_ast.expression import free_variables
+
+    if not isinstance(e, ExprNode):
+        return e
+    fv = free_variables(e)
+    if len(fv) != 1:
+        return e
+    x = next(iter(fv))
+    t = _affine(e, x)
+    if t is None or t[0] != 1:
+        return e
+    k = t[1]
+    if k == 0:
+        return x
+    o = "+" if k > 0 else "-"
+    a = e.args
+    written = (
+        e.op == o
+        and len(a) == 2
+        and a[0] == x
+        and isinstance(a[1], int)
+        and not isinstance(a[1], bool)
+        and a[1] == abs(k)
+    )
+    return e if written else op(o, x, abs(k))
 
 
 def box_intersection(a, b):

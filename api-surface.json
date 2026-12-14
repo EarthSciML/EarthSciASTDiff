@@ -239,7 +239,7 @@
         "python": "jacobian_bands",
         "rust": "jacobian_structure"
       },
-      "notes": "Structure-only entries (spec \u00a72.1): Julia and Python pass `coefficients = false` to `jacobian_bands` (each `band.coef` is then `nothing` / `None`); Rust returns `StructureEntry`s, and differentiates a view through `jacobian_structure_view`."
+      "notes": "Structure-only entries (spec \u00a72.1): Julia and Python pass `coefficients = false` to `jacobian_bands` (each `band.coef` is then `nothing` / `None`); Rust returns `StructureEntry`s, and differentiates a view through `jacobian_structure_view`. The optional canonical offsets of spec \u00a72.1 are `canonical_offsets = true` (Julia, Python; with `coefficients = false` only) and `jacobian_structure_view_with(..., StructureOptions { canonical_offsets: true })` (Rust)."
     },
     {
       "name": "jvp_document",

@@ -123,6 +123,34 @@ function _affine(e::ASTExpr, name::String)
     return nothing
 end
 
+# ── canonical offsets (structure-only option, spec §2.1) ─────────────────────
+
+# Whether composed column indices are written canonically (`_canon_index`):
+# the structure-only option "Canonical offsets" of spec §2.1, scoped to one
+# `jacobian_bands` call by `_with_canonical_offsets`.
+const _CANONICAL_OFFSETS_KEY = :EarthSciASTDiff_canonical_offsets
+_canonical_offsets() = get(task_local_storage(), _CANONICAL_OFFSETS_KEY, false)::Bool
+_with_canonical_offsets(f, on::Bool) = task_local_storage(f, _CANONICAL_OFFSETS_KEY, on)
+
+# A column index that is, in integer arithmetic, `x + k` in a single name
+# `x`, written canonically: `x` for `k = 0`, `x + k` for `k > 0` and
+# `x - |k|` for `k < 0`. Any other index, and one already canonical, comes
+# back as it is (the same object).
+function _canon_index(e::ASTExpr)
+    e isa OpExpr || return e
+    fv = free_variables(e)
+    length(fv) == 1 || return e
+    x = first(fv)
+    t = _affine(e, x)
+    (t === nothing || t[1] != 1) && return e
+    k = t[2]
+    k == 0 && return VarExpr(x)
+    o = k > 0 ? "+" : "-"
+    written = e.op == o && length(e.args) == 2 && e.args[1] isa VarExpr &&
+        e.args[1].name == x && e.args[2] isa IntExpr && e.args[2].value == abs(k)
+    return written ? e : op(o, VarExpr(x), lit(abs(k)))
+end
+
 # The single row-index name occurring in `e`, if exactly one of `names` does.
 function _sole_name(e::ASTExpr, names)
     found = nothing

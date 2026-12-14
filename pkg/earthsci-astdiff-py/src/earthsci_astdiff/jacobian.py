@@ -157,6 +157,7 @@ def jacobian_bands(
     forcing=None,
     coefficients: bool = True,
     parameters=None,
+    canonical_offsets: bool = False,
 ) -> list[JacEntry]:
     """Differentiate a model's right-hand side into a list of Jacobian bands.
 
@@ -181,6 +182,11 @@ def jacobian_bands(
       equal them unless a full band's coefficient simplifies to zero.
       Through an active recurrence (§4.5) the pass runs in full and the
       coefficients are dropped.
+    - ``canonical_offsets`` — with ``coefficients=False`` only: write every
+      column index that composition through the observed graph gives as
+      ``x + k`` in a single name canonically (``x``, ``x + k``, ``x - |k|``),
+      so composites that read the same cells merge (spec §2.1, "Canonical
+      offsets"). The points are unchanged; the entries are fewer.
 
     **Returns**
 
@@ -198,8 +204,15 @@ def jacobian_bands(
         raise ValueError(f"wrt must be states, parameters, forcing or time, got {wrt}")
     from .fold import fold_entries
 
+    if canonical_offsets and coefficients:
+        raise ValueError(
+            "canonical_offsets is an option of the structure-only mode (coefficients=False)"
+        )
+    from .clip import canonical_offsets_scope
+
     sv = sysview(obj, model_name, parameters=parameters)
-    entries = _jacobian_bands(sv, ctx_of(sv), observed_defs(sv), wrt, forcing, co=coefficients)
+    with canonical_offsets_scope(canonical_offsets):
+        entries = _jacobian_bands(sv, ctx_of(sv), observed_defs(sv), wrt, forcing, co=coefficients)
     # the contracted indices a band's column does not read, summed into its
     # coefficient (fold.py)
     entries = fold_entries(entries, coefficients, ctx_of(sv).shapes)

@@ -157,16 +157,19 @@ jacobian_bands(flat::EarthSciAST.FlattenedSystem; kw...) =
 
 function jacobian_bands(
         sv::SysView; wrt::Symbol = :states, forcing = nothing, coefficients::Bool = true,
-        parameters = nothing
+        parameters = nothing, canonical_offsets::Bool = false
     )
     _check_axis(wrt)
+    canonical_offsets && coefficients && throw(
+        ArgumentError("canonical_offsets is an option of the structure-only mode (coefficients = false)")
+    )
     sv = _with_parameters(sv, parameters)
     # the contracted indices a band's column does not read, summed into its
     # coefficient (fold.jl)
-    return _fold_entries(
-        _jacobian_bands(sv, wrt, forcing, String[]; coefficients = coefficients), coefficients,
-        _ctx(sv).shapes
-    )
+    entries = _with_canonical_offsets(canonical_offsets) do
+        _jacobian_bands(sv, wrt, forcing, String[]; coefficients = coefficients)
+    end
+    return _fold_entries(entries, coefficients, _ctx(sv).shapes)
 end
 
 _check_axis(wrt::Symbol) = wrt in (:states, :parameters, :forcing, :time) || throw(

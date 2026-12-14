@@ -29,6 +29,7 @@ from .bands import (
     normalize_band,
     rename_join,
 )
+from .clip import canon_index, canonical_offsets
 from .companions import _faq_over, _obs_extents, _row_names_of, region_array
 from .expr_helpers import is_zero, mul, op, skey, stable_json
 from .inline import InlineError, all_names, subst_free
@@ -654,6 +655,10 @@ def compose(outer: list, inner: list, co: bool) -> list:
             if tie:
                 g = conj(g, conj_list(tie))
             cidx = [canon_lits(simplify_jl(sub(c))) for c in b.cidx]
+            # structure-only, on request: each composed `x + k` written one
+            # way, so composites that read the same cells merge (spec §2.1)
+            if not co and canonical_offsets():
+                cidx = [canon_index(c) for c in cidx]
             coef = simp(guarded_mul(o.coef, sub(b.coef))) if co else None
             if co and is_zero(coef):
                 continue

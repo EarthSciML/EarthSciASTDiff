@@ -46,7 +46,7 @@ pub use inline::{inline_observed, InlineError};
 pub use jacobian::{
     column_names, extended_bands, forcing_names, jacobian_bands, jacobian_bands_view,
     jacobian_bands_with_forcing, jacobian_columns, jacobian_structure, jacobian_structure_view,
-    JacEntry, StructureBand, StructureEntry, Wrt,
+    jacobian_structure_view_with, JacEntry, StructureBand, StructureEntry, StructureOptions, Wrt,
 };
 pub use products::{
     hvp_document, jvp_document, vjp_document, HvpForm, HvpIo, IoMap, JvpIo, ProductOptions, VjpIo,
