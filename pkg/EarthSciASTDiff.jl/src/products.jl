@@ -808,10 +808,10 @@ function _second_direct(p1::_ProductPass, p2::_ProductPass, list1, info, ctx::Ct
         b = en.band
         n = length(b.cidx)
         coef = isempty(st2.inline) ? b.coef : _with_layer(ctx.refs) do
-            inline_observed(
-                b.coef, st2.inline; shapes = ctx.shapes, axes = ctx.axes,
-                rank_obs = st2.obs, scalars = st2.scalars
-            )
+                inline_observed(
+                    b.coef, st2.inline; shapes = ctx.shapes, axes = ctx.axes,
+                    rank_obs = st2.obs, scalars = st2.scalars
+                )
         end
         b0 = coef === b.coef ? b : _rebuild(b; coef = coef)
         for x in sort!(String[v for v in free_variables(coef) if v in st2.targets || v in st2.cols])
@@ -973,10 +973,12 @@ function _hvp_reverse(
         bodynames = union(_names_of((coef, ci..., c2...)), _row_names(b))
         gz = en.u in g1
         if !sym
-            mm = _sfold("+", [
-                (p = _sop("*", cot(i, en), dirr(i, en.v, ci)); gz ? _strong_zero(cot(i, en), p) : p)
-                    for i in 1:stages
-            ])
+            mm = _sfold(
+                "+", [
+                    (p = _sop("*", cot(i, en), dirr(i, en.v, ci)); gz ? _strong_zero(cot(i, en), p) : p)
+                        for i in 1:stages
+                ]
+            )
             shape1 = get(ctx.shapes, en.v, Int[])
             a = node1(en.v) ? :states : a1
             g = if _has_names(b)
@@ -991,12 +993,14 @@ function _hvp_reverse(
                 bodynames, taken; ctx = ctx
             )
         end
-        body = _sfold("+", [
-            sz(
+        body = _sfold(
+            "+", [
+                sz(
                     coef, zc(en, en.w), gz ? cot(i, en) : nothing,
                     _sop("*", cot(i, en), _ser_expr(coef), dirr(i, en.w, c2))
                 ) for i in 1:stages
-        ])
+            ]
+        )
         shape2 = get(ctx.shapes, en.w, Int[])
         g = if _has_names(b)
             _ghost_conjuncts(b, en.w, c2, shape2, :states)
