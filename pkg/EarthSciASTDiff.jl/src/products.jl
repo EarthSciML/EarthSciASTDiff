@@ -369,6 +369,100 @@ end
 
 # ── the equality-filter scatter (§9.3, §9.4) ─────────────────────────────────
 
+# The shift `c` of a column index `r + c` (`r`, `r + c`, `c + r`, `r - c`,
+# `c` an integer literal) on a row name `r`, or `nothing`.
+function _shift_of(e, rownames)
+    e isa VarExpr && e.name in rownames && return (e.name, 0)
+    e isa OpExpr && length(e.args) == 2 || return nothing
+    a, c = e.args
+    if e.op == "+"
+        a isa IntExpr && ((a, c) = (c, a))
+        a isa VarExpr && a.name in rownames && c isa IntExpr && return (a.name, Int(c.value))
+    elseif e.op == "-"
+        a isa VarExpr && a.name in rownames && c isa IntExpr && return (a.name, -Int(c.value))
+    end
+    return nothing
+end
+
+# `x` (a serialized expression) with each variable `r` of `sub` read as
+# `sub[r]`; `nothing` when a name of `sub` is bound inside `x`.
+function _ssubst(x, sub::Dict{String, Any})
+    x isa AbstractString && return get(sub, x, x)
+    x isa AbstractVector && return (ys = Any[_ssubst(y, sub) for y in x]; any(isnothing, ys) ? nothing : ys)
+    x isa AbstractDict || return x
+    for k in ("ranges", "output_idx")
+        haskey(x, k) || continue
+        bound = k == "ranges" ? keys(x[k]) : x[k]
+        any(n -> n isa AbstractString && haskey(sub, n), bound) && return nothing
+    end
+    y = OrderedDict{String, Any}()
+    for (k, v) in x
+        y[k] = k in ("args", "expr", "filter", "values") ? _ssubst(v, sub) : v
+        y[k] === nothing && v !== nothing && return nothing
+    end
+    return y
+end
+
+# The gather form of a scatter (§9.3): when each column index is a distinct
+# row name shifted by an integer literal, or an integer literal, the column
+# point `j` is the row point `j - c` (a literal pins its dimension), so the
+# term is gathered at every column point, the band's rows renamed onto the
+# columns, without an equality filter. `:scatter`
+# when it does not apply, `nothing` when the term has no point inside the
+# column's extent.
+function _gather_form(b::Band, ci, shape_o, conj, body, bodynames)
+    (isempty(shape_o) || !_has_names(b) || b.guard !== nothing || b.join !== nothing) && return :scatter
+    rown = _row_names(b)
+    sh = Tuple{String, Int}[]       # a shifted row name, or ("", k) at a literal k
+    for e in ci
+        x = e isa IntExpr ? ("", Int(e.value)) : _shift_of(e, rown)
+        (x === nothing || (x[1] != "" && any(((r, _),) -> r == x[1], sh))) && return :scatter
+        push!(sh, x)
+    end
+    box = Dict{String, Tuple{Int, Int}}()
+    for (k, r) in enumerate(b.ridx)
+        r isa String && (box[r] = (b.rows[k][1], b.rows[k][2]))
+    end
+    sub = Dict{String, Any}(r => _sop("-", r, c) for (r, c) in sh if r != "" && c != 0)
+    body2 = isempty(sub) ? body : _ssubst(body, sub)
+    conj2 = Any[]
+    for (c, _) in conj
+        c2 = isempty(sub) ? c : _ssubst(c, sub)
+        c2 === nothing && return :scatter
+        push!(conj2, c2)
+    end
+    body2 === nothing && return :scatter
+    outn = Set{String}(r for (r, _) in sh if r != "")
+    for n in vcat([r for r in b.ridx if r isa String && !(r in outn)], [n for (n, _, _) in b.contracted])
+        n in bodynames || any(((_, ns),) -> n in ns, conj) || return :scatter
+    end
+    ranges = OrderedDict{String, Any}()
+    obox = Tuple{Int, Int}[]
+    for (d, (r, c)) in enumerate(sh)
+        lo, hi = r == "" ? (c, c) : (max(1, box[r][1] + c), min(shape_o[d], box[r][2] + c))
+        (lo > hi || lo < 1 || hi > shape_o[d]) && return nothing
+        r == "" || (ranges[r] = Any[lo, hi])
+        push!(obox, (lo, hi))
+    end
+    for r in b.ridx
+        r isa String && !(r in outn) && (ranges[r] = Any[box[r]...])
+    end
+    for (n, lo, hi) in b.contracted
+        ranges[n] = Any[lo, hi]
+    end
+    f = OrderedDict{String, Any}(
+        "op" => "faq", "args" => Any[], "output_idx" => Any[r == "" ? 1 : r for (r, _) in sh], "ranges" => ranges
+    )
+    isempty(conj2) || (f["filter"] = _sand(conj2))
+    f["expr"] = body2
+    all(d -> obox[d] == (1, shape_o[d]), eachindex(shape_o)) && return f
+    return OrderedDict{String, Any}(
+        "op" => "makearray", "args" => Any[],
+        "regions" => Any[Any[Any[1, n] for n in shape_o], Any[Any[lo, hi] for (lo, hi) in obox]],
+        "values" => Any[0.0, f]
+    )
+end
+
 # One entry's term landing in output variable `out` (shape `shape_o`) at
 # column index `ci`: Σ over the points with `ci == j` of `body`, under the
 # extra filter conjuncts `conj`.
@@ -380,6 +474,8 @@ function _scatter_term(
     # point is a lost gradient
     wrt == :forcing && _ghost_conjuncts(b, out, ci, shape_o, wrt)
     !_has_names(b) && isempty(shape_o) && return _closed_point(b) ? body : nothing
+    g = _gather_form(b, ci, shape_o, conj, body, bodynames)
+    g === :scatter || return g
     j = _jnames(taken, b, coef, length(shape_o))
     eqs = Tuple{Any, Set{String}}[
         (_sop("==", _ser_expr(e), j[d]), push!(Set{String}(free_variables(e)), j[d]))

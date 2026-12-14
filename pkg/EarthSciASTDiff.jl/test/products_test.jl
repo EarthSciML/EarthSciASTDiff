@@ -168,12 +168,20 @@ end
         @test m["variables"][n] == Dict("type" => "unknown", "default" => 0.0, "shape" => ["x"])
     end
     rhs = only(eq["rhs"] for eq in m["equations"] if eq["lhs"] isa AbstractDict && eq["lhs"]["args"] == ["_vjp_u"])
-    # two entries, a left fold of their scatters, each filtered by its column
+    # two entries, a left fold of their terms; each column index is the row
+    # name shifted, so each term is §9.3's gather form: the row box shifted
+    # onto the column, no equality filter
     @test rhs["op"] == "+" && length(rhs["args"]) == 2
-    f = rhs["args"][1]
-    @test f["op"] == "faq" && f["output_idx"] == ["_j1"]
-    @test f["ranges"] == Dict("_j1" => [1, 8], "i" => [2, 7])
-    @test f["filter"]["op"] == "==" && f["filter"]["args"][2] == "_j1"
+    for a in rhs["args"]
+        @test a["op"] == "makearray" && a["values"][1] == 0.0
+        f = a["values"][2]
+        @test f["op"] == "faq" && f["output_idx"] == ["i"] && !haskey(f, "filter")
+        @test a["regions"][2] == [f["ranges"]["i"]]
+        @test f["ranges"]["i"] in ([1, 6], [3, 8])
+    end
+    # a column index that reads a contracted name keeps the scatter
+    co = vjp_document(fixture("contracting_observed.esm"))[1]
+    @test occursin("\"filter\"", stable_json(co))
     # names already taken get `_` appended
     sv = sysview(file, "Adv")
     d2 = EarthSciASTDiff.JSON3.read(read(joinpath(FIXTURES, "adv_interior.esm"), String), Dict{String, Any})

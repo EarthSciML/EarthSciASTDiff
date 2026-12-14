@@ -2496,6 +2496,36 @@ there; until it lands, `VjpEval` documents are correct but quadratic. (At
 the time of writing EarthSciAST.jl's native compiler refuses such a node
 outright, `compiler_refused_rule`, and its interpreter evaluates it.)
 
+**Gather form.** Most bands need no scatter at all: when every column
+index `e_{k,d}` is either a distinct row name `r_d` of the band, alone or
+shifted by an integer literal (`r_d`, `r_d + c`, `c + r_d`, `r_d - c`), or
+an integer literal `c_d`, the band has an index name, no `where` (`ω_k`)
+and no join, and every reduced name (a row name no column index reads,
+a contracted name) occurs in the body or in an extra conjunct (§9.4's
+`G_k`), the column point `j` is the row point with `r_d = j_d - c_d`, and
+the term is written as a gather instead of the filter above:
+
+```
+makearray{ regions: [[1, n_{C,1}], …], [[lo_1, hi_1], …];
+           values:  [0.0, faq{ output_idx: (r_d, or 1 at a literal dimension),
+                               ranges:     r_d ∈ [lo_d, hi_d], the other row
+                                           names over their box, then γ_k,
+                               filter:     and(the extra conjuncts),
+                               expr:       a_k · λ[ρ_k] with r_d ↦ r_d - c_d }] }
+```
+
+with `[lo_d, hi_d]` the band's box of `r_d` shifted by `c_d` and clipped to
+`[1, n_{C,d}]` (`[c_d, c_d]` at a literal dimension, the term dropped when
+`c_d` is outside it, or when a clipped box is empty), the substitution
+simultaneous (`r_d - c_d` the binary `-`; none when `c_d = 0`), the
+`filter` present only when there are extra conjuncts (`and` only for more
+than one), and the `makearray` omitted (the `faq` alone) when every
+`[lo_d, hi_d]` is `C`'s whole extent. A body in which a substituted name is
+bound (a nested `faq`'s `ranges` or `output_idx`) keeps the scatter. It is
+the same sum, cell by cell in the same order, with no equality filter, so
+it costs the row box on any evaluator. Every scatter of §9.3, §9.4 and
+§9.7 takes this form where it applies.
+
 ### 9.4 Second-order contraction (`HvpEval`)
 
 For a pair `[a1, a2]` with `S` stages and no active recurrence on either
