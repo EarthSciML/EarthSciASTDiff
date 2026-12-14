@@ -694,13 +694,21 @@ function _guarded_nodes(list, rev)
 end
 
 # Declare a node's tangent or cotangent (§9.1): an observed `{"type":
-# "unknown"}` with the observed's declared shape when it has one (its
-# definition gives its extents otherwise), defined by a bare-LHS equation.
-function _node!(m, sv::SysView, name::String, o::String, rhs)
+# "unknown"}` with the observed's declared shape when it has one, else, when
+# its extents (read off its definition) are not scalar, the `jcax<size>`
+# axis index sets of those extents (§8.1's naming rule, added to the
+# document's index sets as the hoisted observed's are), defined by a
+# bare-LHS equation.
+function _node!(doc, m, sv::SysView, ctx, name::String, o::String, rhs)
     d = OrderedDict{String, Any}("type" => "unknown")
     var = get(sv.variables, o, nothing)
     shp = var === nothing ? nothing : var.shape
-    shp === nothing || isempty(shp) || (d["shape"] = Any[x for x in shp])
+    if shp !== nothing && !isempty(shp)
+        d["shape"] = Any[x for x in shp]
+    else
+        ext = get(ctx.shapes, o, Int[])
+        isempty(ext) || (get!(OrderedDict{String, Any}, doc, "index_sets"); d["shape"] = Any[_axis_name!(doc, n) for n in ext])
+    end
     m["variables"][name] = d
     push!(m["equations"], OrderedDict{String, Any}("lhs" => name, "rhs" => rhs))
     return
@@ -740,7 +748,7 @@ function _jvp_document(sv::SysView, pp::_ProductPass, forcing; cse::Bool = true,
     axis(en) = _is_node(pp, en.v) ? :states : wrt
     strong(en) = _strong_gather(pp, en)
     for o in pp.nodes
-        _node!(m, sv, vdot[o], o, _gather_sum(list, coefs, get(byrow, o, Int[]), dir, axis, ctx, o, strong))
+        _node!(doc, m, sv, ctx, vdot[o], o, _gather_sum(list, coefs, get(byrow, o, Int[]), dir, axis, ctx, o, strong))
     end
     nr = length(pp.rows)
     _outputs!(
@@ -777,7 +785,7 @@ function _vjp_document(sv::SysView, pp::_ProductPass, forcing; cse::Bool = true,
             t = term(k, :states)
             t === nothing || push!(terms, t)
         end
-        _node!(m, sv, vbar[o], o, isempty(terms) ? _zeros(ctx, o) : _sfold("+", terms))
+        _node!(doc, m, sv, ctx, vbar[o], o, isempty(terms) ? _zeros(ctx, o) : _sfold("+", terms))
     end
     _outputs!(
         m, sv, ctx, out, k -> term(k, wrt),
@@ -933,7 +941,7 @@ function _hvp_reverse(
         dir(en) = node1(en.v) ? vdot[i][en.v] : w[i][en.v]
         axis(en) = node1(en.v) ? :states : a1
         for o in tnodes
-            _node!(m, sv, vdot[i][o], o, _gather_sum(sel, c1s, get(byrow, o, Int[]), dir, axis, ctx, o, strong1))
+            _node!(doc, m, sv, ctx, vdot[i][o], o, _gather_sum(sel, c1s, get(byrow, o, Int[]), dir, axis, ctx, o, strong1))
         end
         for o in cnodes
             terms = Any[]
@@ -943,7 +951,7 @@ function _hvp_reverse(
                 t = _vjp_term_read(en, c1s[k], cr, ctx, :states, taken; strong = en.u in g1)
                 t === nothing || push!(terms, t)
             end
-            _node!(m, sv, vbar[i][o], o, isempty(terms) ? _zeros(ctx, o) : _sfold("+", terms))
+            _node!(doc, m, sv, ctx, vbar[i][o], o, isempty(terms) ? _zeros(ctx, o) : _sfold("+", terms))
         end
     end
     cot(i, en) = _sread(node1(en.u) ? vbar[i][en.u] : mu[i][en.u], _rho(en.band))
@@ -1026,7 +1034,7 @@ function _hvp_reverse(
             t = back_term(k, :states)
             t === nothing || push!(terms, t)
         end
-        _node!(m, sv, hbar[o], o, isempty(terms) ? _zeros(ctx, o) : _sfold("+", terms))
+        _node!(doc, m, sv, ctx, hbar[o], o, isempty(terms) ? _zeros(ctx, o) : _sfold("+", terms))
     end
     owner = vcat(
         Tuple{Int, String}[(k, scat(e2[k])) for k in 1:n2 if !node2(scat(e2[k]))],

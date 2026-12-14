@@ -2373,8 +2373,10 @@ node column takes the `states` ghost rule (§9.1) on every axis. The tangent
 `C` (over every band of the list whose column is `o`, `o`'s extents for
 `C`'s). The extents of `o` are its declared shape, or those §4.6 reads off
 its definition. Each is an observed of the product's model, `{"type":
-"unknown"}` with `o`'s declared `shape` when it has one, defined by a
-bare-LHS equation (zero, §9.1, when it has no term). Their names follow
+"unknown"}` with `o`'s declared `shape` when it has one, else, when `o`'s
+extents are not scalar, a `shape` of the `jcax<size>` axis index sets of
+those extents (§8.1's rule for hoisted observed, each set added to the
+document's `index_sets` when absent), defined by a bare-LHS equation (zero, §9.1, when it has no term). Their names follow
 §9.1's rule (`o`'s `.` made `_`); they are generated after the inputs and
 before the outputs in the order their equations are written, which is also
 the equations' place: after the inputs' `D` equations, before the outputs'.
