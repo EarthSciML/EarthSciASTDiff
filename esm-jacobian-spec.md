@@ -1657,7 +1657,11 @@ right-hand side, and values agree with them. A pass through an active
 recurrence composes the same way, each active recurrence a column (§4.5);
 the first pass of a pair through an active recurrence inlines the observed
 that move with either axis, as before; a time pair (§4.4) takes the inlined
-first-order pass of its second axis.
+first-order pass of its second axis. A product document (§9.1) reads the
+direct bands of a pass, not its composed bands: the composition and the
+named intermediates are the `jacobians` block's, which a consumer scatters
+entry by entry, while a product contracts the direct bands with a vector in
+one sweep through the observed graph.
 
 **Fixtures.** `diamond_chain.esm` (§5): twelve levels of two observed,
 each reading both of the level below, so the inlined right-hand side has
@@ -2232,9 +2236,11 @@ A product document is built like the §8.1 evaluation document: the source
 model's variables, the observed definitions the coefficients read
 (transitively), every source `D(u)` equation replaced by `D(u) = 0`, and the
 coefficients' `expression_templates` expanded (or hoisted as observed, as the
-evaluation document does), and, on the time axis and on a pair whose first
-axis is time, the time companions the coefficients read (§4.2), declared as the evaluation document declares them
-(§8.1). Like the evaluation document it carries the
+evaluation document does), and, through a recurrence (§9.7), the named
+intermediates and time companions the coefficients read (§4.2, §4.6),
+declared as the evaluation document declares them (§8.1). The coefficients
+are those of the product's band list (below), in its order, or §9.7's
+through a recurrence. Like the evaluation document it carries the
 source's `domain` and its data-fed parameters' `data` rules with the
 `data_sources` they name (§8.1), and a flattened source is laid out as its component tree
 (§8.1), refused on the same grounds, with the product's model (`JvpEval`,
@@ -2329,9 +2335,61 @@ written; the goldens' producer does not split otherwise. On the
 that every point of every entry resolves to a cell of its buffer, and MUST
 fail rather than emit a document that would drop one.
 
+**The pass: direct bands and nodes.** Without an active recurrence (§4.5)
+on its axis (for §9.4, on either axis of the pair), a product document is
+built from the DIRECT bands of its axis's pass, never from composed bands,
+their named intermediates (§4.6) or time companions (§4.2); through an
+active recurrence it is §9.7's. The pass of an axis with targets `T` (the
+states; the `columns` of a `parameters` or `forcing` axis; `t` on
+`"time"`) has §4.6's columns: `T` and the **column observed**, every
+observed that moves with `T` except those a column index needs (which stay
+inlined) and the recurrences. Its direct bands are §4.6's: each state
+equation's right-hand side, and each column observed's definition written
+as its row over its shape (§4.6), differentiated once with respect to every
+column it reads by the ordinary calculus (§3, §3.5); a column's bands are
+merged and normalized, columns in code-point order, and on the
+`parameters` and `forcing` axes a target's column indices are closed (§4.3).
+
+The **nodes** of the pass are the column observed its state equations
+reach: each column observed that is the column of a state's direct band,
+and each that is the column of a node's direct band. A node's
+*dependencies* are the nodes its direct bands read, its *readers* the nodes
+with a direct band onto it. **Node order** places, repeatedly, the
+code-point least node whose dependencies are all placed; **reverse node
+order** the code-point least node whose readers are all placed. A cycle
+through observed has neither and is refused. The **band list** is every
+state equation's direct bands in equation order, then each node's own,
+nodes in node order: the entries `k` of §9.2 and §9.3, and the base's
+coefficients in that order.
+
+**Tangents and cotangents.** A node `o` is not an input, and in the terms
+below a column that is a node reads its **tangent** `_vdot_<o>` where a
+target reads the direction input, and a row that is a node reads its
+**cotangent** `_vbar_<o>` at `ρ_k` where a state row reads `_lam_<R>`; a
+node column takes the `states` ghost rule (§9.1) on every axis. The tangent
+`_vdot_<o>` is the right-hand side §9.2 writes for `D(_jvp_R)`, with `o` for
+`R` (over `o`'s own bands, its extents for `R`'s shape); the cotangent
+`_vbar_<o>` is the right-hand side §9.3 writes for `D(_vjp_C)`, with `o` for
+`C` (over every band of the list whose column is `o`, `o`'s extents for
+`C`'s). The extents of `o` are its declared shape, or those §4.6 reads off
+its definition. Each is an observed of the product's model, `{"type":
+"unknown"}` with `o`'s declared `shape` when it has one, defined by a
+bare-LHS equation (zero, §9.1, when it has no term). Their names follow
+§9.1's rule (`o`'s `.` made `_`); they are generated after the inputs and
+before the outputs in the order their equations are written, which is also
+the equations' place: after the inputs' `D` equations, before the outputs'.
+
+This is reverse accumulation (forward accumulation for `Jv`): each node's
+cotangent is formed once, from its readers' bands and cotangents, so the
+document is about the size of the direct bands, a constant multiple of the
+right-hand side, however many targets reach each observed. The composed
+bands (§4.6) repeat each observed's chain for every target column below it,
+and contracting them row by row costs the number of targets times the
+number of observed they pass through.
+
 ### 9.2 `Jv` (`JvpEval`)
 
-For each state `R`,
+For each state `R`, over the bands `k` of the band list whose row is `R`,
 
 ```
 D(_jvp_R) = Σ_{k : R_k = R} makearray( 0 over shape(R),
@@ -2352,11 +2410,14 @@ or the column is a ghost (§9.1), and otherwise emits it unguarded. An array
 keeps the `makearray` but writes the bare term as its region's value, with
 no `faq`. This is
 a gather: every output cell reads its own row point, and no optimization
-beyond what a `faq` already gets is needed.
+beyond what a `faq` already gets is needed. `_v_C_k` is `_vdot_<o>` when
+`C_k` is a node `o` (§9.1); the intermediates are each node's `_vdot_<o>`,
+in node order, so each reads only tangents already defined.
 
 ### 9.3 `Jᵀλ` (`VjpEval`)
 
-For each column variable `C` of the axis, with fresh output-index names
+For each column variable `C` of the axis, over the bands `k` of the band
+list whose column is `C`, with fresh output-index names
 `j = (j_1, …, j_n)` (`n` the rank of `C`, §9.1),
 
 ```
@@ -2376,6 +2437,9 @@ occurs in this body only through the filter, so `expr` takes §9.1's
 term is the filtered sum over the entry's points (on `wrt: "time"`,
 `_vjp_t = Σ_k Σ_rows a_k · λ[row]`). On `wrt: "forcing"` this is §4.3's
 `ḡ_B` scatter-add; on `wrt: "parameters"` it is the parameter cotangent.
+`_lam_R_k` is `_vbar_<o>` when `R_k` is a node `o` (§9.1); the intermediates
+are each node's `_vbar_<o>`, in reverse node order, so each reads only
+cotangents already defined: the reverse sweep through the observed graph.
 
 None of the conjuncts compares a contracted name with the node's own output
 index by `<`, `<=`, `>` or `>=`, so the node is not a scan (esm-spec
@@ -2417,42 +2481,86 @@ outright, `compiler_refused_rule`, and its interpreter evaluates it.)
 
 ### 9.4 Second-order contraction (`HvpEval`)
 
-For a block with `wrt: [a1, a2]` and `S` stages, write
-`M_k(ρ, γ) = Σ_{i=1..S} index(_mu<i>_R_k, ρ_k) · index(_w<i>_C_k, e_k)`
-(each stage's product a binary `*`, the stages a `+` fold; on a time pair,
-`a1 = "time"`, `C_k` is `t` and each `_w<i>` is a scalar read bare). For each column variable `C2` of `a2`, with fresh output names
-`j` as in §9.3,
+For a pair `[a1, a2]` with `S` stages and no active recurrence on either
+axis, the **first pass** is `a1`'s and the **second pass** `a2`'s (§9.1;
+one pass when `a1 = a2`). The contraction `g = ∇_{a2} Σᵢ μᵢᵀ J wᵢ` is
+formed forward-over-reverse through the nodes, never from the pair's
+composed entries (§4.4):
+
+- **Second-order bands.** For each band `k` of the first pass's band list,
+  in order, the bands of its coefficient with respect to every column of
+  the second pass that the coefficient reads (an `a2` target or a
+  second-pass column observed, in code-point order), by §4.4's production
+  rule: differentiated at its sites and broadcast over `k`'s rows (the
+  second pass's column observed that a column index needs inlined into the
+  coefficient first), merged and normalized, and nothing composed. Each is
+  an entry with `k`'s `row`, `col` and `col_idx`, `col2` the second column.
+  An entry's **scatter column** is its `col2` (the `contract` form) or its
+  `col` (the `symmetric` form, a `["states", "states"]` pair only), its
+  **gather column** the other.
+- **Stage sweeps.** Per stage `i`, the first pass's tangent `_vdot<i>_<o>`
+  with directions `_w<i>_<C>` (on a time pair the scalar `_w<i>_t`, read
+  bare) and cotangent `_vbar<i>_<o>` with cotangents `_mu<i>_<R>`, written
+  as §9.1 writes `_vdot_<o>` and `_vbar_<o>`, for the nodes the contraction
+  reads only: a tangent for each first-pass node that is a second-order
+  band's gather column and each node those depend on (transitively), a
+  cotangent for each first-pass node that is a second-order band's row and
+  each node that reads those (transitively). A first-order band is read
+  when its row has a tangent or its column a cotangent.
+- **Second-pass nodes.** The second-pass column observed that is the
+  scatter column of a second-order band, and every column observed their
+  second-pass direct bands reach. Their **back bands** are their own
+  second-pass direct bands, nodes in reverse node order (among themselves,
+  §9.1), each node's in column order.
+
+The base's coefficients (§9.1) are, in this order, the second-order bands',
+the first band list's bands that are read (in list order), and the back
+bands' — except, when the passes are one, a back band already among the
+first list's read bands, which is read from there.
+
+With `cotᵢ(k)` the read at `ρ_k` of `_mu<i>_<R_k>`, or of `_vbar<i>_<o>`
+when the row is a node `o`, and `dirᵢ(X, e)` the read at `e` of `_w<i>_<X>`,
+or of `_vdot<i>_<o>` when `X` is a node `o`, entry `k`'s term is §9.3's
+equality-filter scatter onto its scatter column:
 
 ```
-D(_hvp_C2) = Σ_{k : col2_k = C2} faq{ output_idx: j,
-                                      ranges:     j over C2's extent, rows_k, γ_k,
-                                      filter:     and(ω_k, G_k, col2_idx_k == j),
-                                      expr:       a_k · M_k }
+contract:   filter and(ω_k, G_k, col2_idx_k == j)   expr a_k · M_k,
+            M_k = Σ_{i=1..S} cotᵢ(k) · dirᵢ(C_k, e_k)
+symmetric:  filter and(ω_k, G2_k, e_k == j)        expr Σ_{i=1..S} cotᵢ(k) · a_k · dirᵢ(col2_k, col2_idx_k)
 ```
 
-with `G_k` the first column's in-extent conjunct (§9.1) and `col2_idx_k == j`
-the per-dimension equalities. This is §4.4's `contract` form: the same
-equality-filter scatter as `Jᵀλ`. On a `["states", "states"]` pair the
-producer MAY instead emit the `symmetric` form, which sums over the FIRST
-column and scatters by it: for each state `C`,
+(each stage's product a binary, resp. three-argument, `*` in that order,
+the stages a `+` fold) with `G_k` the gather column's in-extent conjuncts
+(§9.1: `a1`'s rule for a target, `states`'s for a node) and `G2_k` likewise
+for `col2` (`states`'s). A first-pass column observed that is a gather
+column must be a first-pass node; the producer fails otherwise. An entry
+with no index names whose gathered column is a ghost is dropped at build
+time, as in §9.2. A back band `b` of node `o` contributes §9.3's scatter of
+`a_b · _hbar_<o>[ρ_b]` onto its column.
 
-```
-D(_hvp_C) = Σ_{k : C_k = C} faq{ output_idx: j,
-                                 ranges:     j over C's extent, rows_k, γ_k,
-                                 filter:     and(ω_k, G2_k, e_k == j),
-                                 expr:       Σ_i index(_mu<i>_R_k, ρ_k) · a_k
-                                                 · index(_w<i>_col2_k, col2_idx_k) }
-```
+**Second-order cotangents.** Each second-pass node `o` has `_hbar_<o>`, a
+§9.1 intermediate over `o`'s extents: the fold of the second-order terms
+whose scatter column is `o` (in entry order), then of the back-band terms
+whose column is `o` (in back-band order), a node column taking the `states`
+ghost rule. Each output `_hvp_<C2>` (a column variable of `a2`, or a state
+in the symmetric form) is the fold of the second-order terms scattering
+onto it, then of the back-band terms with column `C2` (`a2`'s rule, the
+`states` rule in the symmetric form).
 
-with `G2_k` `col2`'s in-extent conjunct (§9.1's `G_k` for `col2_k` at
-`col2_idx_k`), and each stage's product one three-argument `*` in that
-order. Both forms give the same `g` (§4.4), but their outputs
-gather different entries, so neither may be emitted with the other's
-summation. The document records which form it holds in its model name
-(`HvpEval` or `HvpEvalSymmetric`). Both forms take §9.1's `ifelse` guard
-where their body does not read a reduced name. An entry with no index
-names whose gathered column (`C_k` in the contract form, `col2_k` in the
-symmetric one) is a ghost is dropped at build time, as in §9.2.
+**Names and layout.** After the inputs: per stage `i`, every `_vdot<i>_<o>`
+(node order), then every `_vbar<i>_<o>` (reverse node order), each of the
+nodes above; then every `_hbar_<o>` (reverse node order of the second-pass
+nodes); then the outputs.
+
+This is the contraction of §4.4 in both forms: with `y_r` the columns row
+`r` reads directly, `g = Σ_r Σᵢ cotᵢ(r) · (dy_r/dx₂)ᵀ (∂²r/∂y_r²) (dy_r/dx₁) wᵢ`,
+`cotᵢ(r)` the full adjoint of `r` (the stage sweeps' cotangent), `(dy_r/dx₁) wᵢ`
+the stage sweeps' tangent, `∂²r/∂y_r²` the second-order bands, and `(dy_r/dx₂)ᵀ`
+the back bands' reverse sweep. `∂²r/∂y_r²` is symmetric (§4.4: both
+orientations of a pair of first-pass columns are entries), so either column
+may be scattered on a `["states", "states"]` pair. The document records
+which form it holds in its model name (`HvpEval` or `HvpEvalSymmetric`).
+Through an active recurrence the contraction is §9.7's.
 
 ### 9.5 Matrix storage and scatter plans
 

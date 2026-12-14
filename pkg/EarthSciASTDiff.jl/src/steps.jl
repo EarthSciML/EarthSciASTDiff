@@ -36,6 +36,7 @@ struct _Steps
     scalars::Set{String}
     co::Bool
     composed::Dict{String, Vector{JacEntry}}
+    direct::Dict{String, Vector{JacEntry}}
     busy::Set{String}
     lock::ReentrantLock
 end
@@ -62,7 +63,8 @@ function _steps_setup(
     ctx2 = Ctx(ctx.index_sets, shapes, ctx.params, ctx.refs, ctx.origins, ctx.axes)
     return _Steps(
         letter, taken, Dict{String, Tuple{String, ASTExpr, Int}}(), tset, cols, Dict{String, ASTExpr}(n => obs[n] for n in sub), obs, ctx2,
-        Set{String}(scalars), co, Dict{String, Vector{JacEntry}}(), Set{String}(), ReentrantLock()
+        Set{String}(scalars), co, Dict{String, Vector{JacEntry}}(), Dict{String, Vector{JacEntry}}(),
+        Set{String}(), ReentrantLock()
     )
 end
 
@@ -102,6 +104,36 @@ function _steps_row_locked(st::_Steps, u::String, rhs::ASTExpr, inl, shape_u::Ve
         end
     end
     return out
+end
+
+# The DIRECT bands of one row (`rhs`, rows `u` of shape `shape_u`) onto the
+# pass's columns, targets and column observed alike, nothing composed
+# (§4.6's direct bands): what a product document reads (§9.1), each observed
+# a node of it. Columns in code-point order, each column's bands merged and
+# normalized.
+_steps_direct_row(st::_Steps, u::String, rhs::ASTExpr, inl, shape_u::Vector{Int}) =
+    lock(() -> _steps_direct_row_locked(st, u, rhs, inl, shape_u), st.lock)
+
+function _steps_direct_row_locked(st::_Steps, u::String, rhs::ASTExpr, inl, shape_u::Vector{Int})
+    ctx = st.ctx
+    rhs = _inline_row(rhs, u, inl, ctx; rank_obs = st.obs, scalars = st.scalars)
+    out = JacEntry[]
+    for v in sort!(String[x for x in free_variables(rhs) if x in st.targets || x in st.cols])
+        bs = Band[normalize_band(b) for b in merge_bands(_ref_bands(rhs, v, ctx, shape_u, st.co))]
+        v in st.targets || _check_cell_read(bs, v, ctx)
+        for b in bs
+            push!(out, JacEntry(u, v, b))
+        end
+    end
+    return out
+end
+
+# The direct bands of column observed `o`'s own row, computed once.
+_steps_direct!(st::_Steps, o::String)::Vector{JacEntry} = lock(st.lock) do
+    get!(st.direct, o) do
+        rhs, inl, shape = _steps_obs_row(st, o)
+        _steps_direct_row_locked(st, o, rhs, inl, shape)
+    end
 end
 
 # A kept observed `v` is read with one index per dimension of its shape: a
@@ -191,6 +223,20 @@ function _steps_composed_locked!(st::_Steps, o::String)::Vector{JacEntry}
     hit === nothing || return hit
     o in st.busy && throw(BandError("cyclic observed definition through `$o`"))
     push!(st.busy, o)
+    rhs, inl, shape = _steps_obs_row(st, o)
+    out = try
+        _steps_row(st, o, rhs, inl, shape)
+    finally
+        delete!(st.busy, o)
+    end
+    st.co && (out = _steps_name!(st, o, shape, out))
+    st.composed[o] = out
+    return out
+end
+
+# The row of observed `o` (its definition over its shape, as a companion row
+# is written, §4.2): `(rhs, inlining map, shape)`.
+function _steps_obs_row(st::_Steps, o::String)
     shape = get(st.ctx.shapes, o, Int[])
     def = st.obs[o]
     inl = copy(st.inline)
@@ -213,14 +259,7 @@ function _steps_composed_locked!(st::_Steps, o::String)::Vector{JacEntry}
             )
         end
     end
-    out = try
-        _steps_row(st, o, rhs, inl, shape)
-    finally
-        delete!(st.busy, o)
-    end
-    st.co && (out = _steps_name!(st, o, shape, out))
-    st.composed[o] = out
-    return out
+    return rhs, inl, shape
 end
 
 # ── named intermediates (full mode) ──────────────────────────────────────────
@@ -314,7 +353,8 @@ end
 # ── one pass per (view, axis, forcing set), shared ───────────────────────────
 
 # The axis letter of an intermediate's name.
-const _STEP_LETTER = Dict(:states => "u", :parameters => "p", :forcing => "f")
+# (`t`: the time pass of a product document, §9.1, which names none)
+const _STEP_LETTER = Dict(:states => "u", :parameters => "p", :forcing => "f", :time => "t")
 
 # The named-steps layouts already built, keyed by the view, the axis, the
 # forcing set and the mode, so that the derived documents of a block read the

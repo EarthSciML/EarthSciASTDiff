@@ -7,7 +7,7 @@
 # themselves (`*.jvals.json`, `*.hvals.json`), so no evaluator of this
 # package takes part. Kept in step with scripts/regenerate-goldens.jl.
 
-using EarthSciASTDiff: BandError, _jvp_document, _vjp_document, _hvp_document
+using EarthSciASTDiff: BandError
 
 const _PRODUCT_DIR = joinpath(@__DIR__, "..", "..", "..", "tests", "goldens")
 
@@ -22,6 +22,7 @@ const PRODUCT_AXES = (
     ("array_ifelse", :states),
     ("array_ifelse_cells", :states),
     ("forcing_bracket", :forcing), ("forcing_bracket", :parameters),
+    ("param_chain", :states), ("param_chain", :parameters),
 )
 _axistag(wrt::Symbol) = wrt == :states ? "" : ".$wrt"
 
@@ -61,21 +62,17 @@ _seed(n, a) = [sin(a * k + 0.4) for k in 1:n]
 @testset "product documents: goldens" begin
     for (name, wrt) in PRODUCT_AXES
         file = fixture("$name.esm")
-        sv = sysview(file, first(keys(file.models)))
-        entries = jacobian_bands(sv; wrt = wrt)
-        for (kind, build) in (("jvp", _jvp_document), ("vjp", _vjp_document))
-            doc, _ = build(sv, entries, wrt, nothing)
+        for (kind, build) in (("jvp", jvp_document), ("vjp", vjp_document))
+            doc, _ = build(file; wrt = wrt)
             @test stable_json(doc) ==
                 read(joinpath(_PRODUCT_DIR, "$name$(_axistag(wrt)).$kind.evaldoc.json"), String)
         end
     end
     for (name, wrt) in SECOND_ORDER
         file = fixture("$name.esm")
-        sv = sysview(file, first(keys(file.models)))
-        entries = jacobian_bands2(sv; wrt = wrt)
         forms = wrt == (:states, :states) ? (:contract, :symmetric) : (:contract,)
         for form in forms
-            doc, _ = _hvp_document(sv, entries, wrt, nothing, 2; form = form)
+            doc, _ = hvp_document(file; stages = 2, wrt = wrt, form = form)
             kind = form == :contract ? "hvp" : "hvp-sym"
             @test stable_json(doc) ==
                 read(joinpath(_PRODUCT_DIR, "$name.$(_pairtag(wrt)).$kind.evaldoc.json"), String)
@@ -255,4 +252,76 @@ end
 
 @testset "jac_prototype keeps its docstring" begin
     @test occursin("freshly zeroed sparse prototype", string(@doc jac_prototype))
+end
+
+# The reverse sweep (spec §9.1): `param_chain` has N scalar parameters
+# feeding a scalar observed `s`, which feeds an L-level chain of array
+# observed read by four state rows. Each node's cotangent is formed once, so
+# a product document grows with the size of the right-hand side (each extra
+# parameter adds one term to `s`, each extra level one observed), never with
+# the number of parameters times the levels they reach.
+function _param_chain(N::Int, L::Int)
+    d = EarthSciASTDiff.JSON3.read(read(joinpath(FIXTURES, "param_chain.esm"), String), Dict{String, Any})
+    m = d["models"]["Chain"]
+    V = m["variables"]
+    for k in collect(keys(V))
+        (startswith(k, "k") || (startswith(k, "o") && k != "o")) && delete!(V, k)
+    end
+    for i in 1:N
+        V["k$i"] = Dict{String, Any}("type" => "parameter", "default" => round(0.3 + 0.11 * i; digits = 4))
+    end
+    for l in 1:L
+        V["o$l"] = Dict{String, Any}("type" => "unknown", "shape" => ["x"])
+    end
+    o(op, args...) = Dict{String, Any}("op" => op, "args" => Any[args...])
+    ix(v, i...) = o("index", v, i...)
+    faq(e) = Dict{String, Any}(
+        "op" => "faq", "args" => Any[], "output_idx" => ["i"],
+        "ranges" => Dict("i" => Dict("from" => "x")), "expr" => e
+    )
+    terms = Any[isodd(i) ? o("*", round(1 / i; digits = 6), "k$i", o("exp", o("*", -0.1, "k$i"))) : o("*", "k$i", "k$i") for i in 1:N]
+    push!(terms, o("*", 0.05, "t"))
+    eqs = Any[Dict{String, Any}("lhs" => "s", "rhs" => foldl((a, b) -> o("+", a, b), terms))]
+    push!(eqs, Dict{String, Any}("lhs" => "o1", "rhs" => faq(o("+", o("*", "s", ix("A", "i")), "k1"))))
+    for l in 2:L
+        p = ix("o$(l - 1)", "i")
+        rhs = iseven(l) ? o("+", o("*", p, o("exp", o("*", -0.2, p))), o("*", "s", p)) :
+            o("+", p, o("*", o("*", p, p), "k2"))
+        push!(eqs, Dict{String, Any}("lhs" => "o$l", "rhs" => faq(rhs)))
+    end
+    # the state equations, reading the last two levels and `o2`
+    for eq in m["equations"]
+        eq["lhs"] isa AbstractDict || continue
+        s = stable_json(eq)
+        s = replace(s, "\"o4\"" => "\"o$L\"", "\"o3\"" => "\"o$(L - 1)\"")
+        push!(eqs, EarthSciASTDiff.JSON3.read(s, Dict{String, Any}))
+    end
+    m["equations"] = eqs
+    return EarthSciAST.load_string(EarthSciASTDiff.JSON3.write(d))
+end
+
+@testset "product documents: a reverse sweep, sized by the right-hand side" begin
+    sz(doc) = length(stable_json(doc))
+    builds = (
+        f -> sz(first(vjp_document(f; wrt = :parameters))),
+        f -> sz(first(jvp_document(f; wrt = :parameters))),
+        f -> sz(first(hvp_document(f; stages = 1, wrt = (:states, :parameters)))),
+        f -> sz(first(hvp_document(f; stages = 1, wrt = (:time, :parameters)))),
+    )
+    sizes = Dict((N, L) => [g(_param_chain(N, L)) for g in builds] for N in (4, 16, 64), L in (4, 8))
+    for k in eachindex(builds)
+        # bytes per extra parameter: one term of `s` and its cotangent's
+        # read, the same at either chain length (a composed form adds a
+        # chain of L intermediates per parameter: thousands of bytes, growing
+        # with L)
+        slope(L) = (sizes[(64, L)][k] - sizes[(16, L)][k]) / 48
+        @test slope(4) < 600
+        @test slope(8) <= 1.05 * slope(4) + 10
+        @test (sizes[(16, 4)][k] - sizes[(4, 4)][k]) / 12 <= 1.05 * slope(4) + 10
+    end
+    # each extra level adds a constant amount, whatever the number of parameters
+    for N in (4, 64)
+        s4, s8, s16 = (first(builds)(_param_chain(N, L)) for L in (4, 8, 16))
+        @test (s16 - s8) <= 1.05 * 2 * (s8 - s4) + 100
+    end
 end

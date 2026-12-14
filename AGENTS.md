@@ -90,7 +90,9 @@ Julia source map (`pkg/EarthSciASTDiff.jl/src/`):
 - `structure.jl`    — structure classification from column-index expressions
 - `factorization.jl`— FactorizationPlan interface + block-diagonal LU plan
 - `products.jl`    — product documents (spec §9): `Jv`, `Jᵀλ` and the
-  second-order contraction as derived ESM documents EarthSciAST evaluates
+  second-order contraction as derived ESM documents EarthSciAST evaluates,
+  built from the direct bands of a pass with a tangent / cotangent per
+  observed (a reverse sweep, never the composed named steps)
 
 ## Conventions
 
