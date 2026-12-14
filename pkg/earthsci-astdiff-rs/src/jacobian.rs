@@ -307,9 +307,28 @@ pub fn jacobian_structure_view(
     wrt: Wrt,
     forcing: Option<&[String]>,
 ) -> Result<Vec<StructureEntry>, BandError> {
+    jacobian_structure_view_with(sv, wrt, forcing, StructureOptions::default())
+}
+
+/// Options of the structure-only mode (spec §2.1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StructureOptions {
+    /// Write provably exact affine column offsets canonically before merging
+    /// direct and composed bands (spec §2.1). The points are those of the
+    /// default structure-only mode. Off by default.
+    pub canonical_offsets: bool,
+}
+
+/// [`jacobian_structure_view`] with [`StructureOptions`].
+pub fn jacobian_structure_view_with(
+    sv: &SysView,
+    wrt: Wrt,
+    forcing: Option<&[String]>,
+    opts: StructureOptions,
+) -> Result<Vec<StructureEntry>, BandError> {
     let ctx = ctx_of(sv)?;
     let obs = observed_defs(sv)?;
-    let rows = bands_seeded_in(sv, &ctx, &obs, wrt, forcing, &[], false)?;
+    let rows = bands_seeded_in(sv, &ctx, &obs, wrt, forcing, &[], Some(opts))?;
     Ok(rows.into_iter().map(StructureEntry::from).collect())
 }
 
@@ -348,10 +367,10 @@ pub(crate) fn jacobian_bands_seeded(
     forcing: Option<&[String]>,
     seed: &[String],
 ) -> Result<Vec<JacEntry>, BandError> {
-    bands_seeded_in(sv, ctx, obs, wrt, forcing, seed, true)
+    bands_seeded_in(sv, ctx, obs, wrt, forcing, seed, None)
 }
 
-/// [`jacobian_bands_seeded`], or with `co = false` the structure-only
+/// [`jacobian_bands_seeded`], or with structure options the structure-only
 /// entries (spec §2.1), each with a placeholder coefficient. Where a pass
 /// through an active recurrence runs in full ([`extended_pass_in`]: the time
 /// axis, a pair's first pass), its entries are then merged again on
@@ -364,14 +383,14 @@ fn bands_seeded_in(
     wrt: Wrt,
     forcing: Option<&[String]>,
     seed: &[String],
-    co: bool,
+    structure: Option<StructureOptions>,
 ) -> Result<Vec<JacEntry>, BandError> {
-    let es = bands_seeded_raw(sv, ctx, obs, wrt, forcing, seed, co)?;
+    let es = bands_seeded_raw(sv, ctx, obs, wrt, forcing, seed, structure)?;
     // the contracted indices a band's column does not read, summed into its
     // coefficient (fold.rs), on a single axis's entries; a pair's first
     // pass (`seed`) is differentiated again as it is
     Ok(if seed.is_empty() {
-        crate::fold::fold_entries(es, co, &ctx.shapes)
+        crate::fold::fold_entries(es, structure.is_none(), &ctx.shapes)
     } else {
         es
     })
@@ -384,13 +403,13 @@ fn bands_seeded_raw(
     wrt: Wrt,
     forcing: Option<&[String]>,
     seed: &[String],
-    co: bool,
+    structure: Option<StructureOptions>,
 ) -> Result<Vec<JacEntry>, BandError> {
-    let ext = extended_pass_in(sv, ctx, obs, wrt, forcing, seed, co, seed.is_empty())?;
+    let ext = extended_pass_in(sv, ctx, obs, wrt, forcing, seed, structure, seed.is_empty())?;
     if ext.recurrences.is_empty() {
         return Ok(ext.rows);
     }
-    if co {
+    if structure.is_none() {
         return materialized(ctx, Cow::Owned(ext));
     }
     // A merge group is one column of one row EQUATION, as without a
@@ -512,10 +531,10 @@ pub(crate) fn extended_pass(
     seed: &[String],
     companions: bool,
 ) -> Result<ExtendedBands, BandError> {
-    extended_pass_in(sv, ctx, obs, wrt, forcing, seed, true, companions)
+    extended_pass_in(sv, ctx, obs, wrt, forcing, seed, None, companions)
 }
 
-/// [`extended_pass`], or with `co = false` its structure-only bands (spec
+/// [`extended_pass`], or with structure options its structure-only bands (spec
 /// §2.1), each with a placeholder coefficient. Through an active recurrence
 /// the state, parameter and forcing axes compose through named steps on
 /// structure alone (`rec_steps`: each active recurrence a column, its
@@ -531,7 +550,7 @@ pub(crate) fn extended_pass_in(
     wrt: Wrt,
     forcing: Option<&[String]>,
     seed: &[String],
-    co: bool,
+    structure: Option<StructureOptions>,
     companions: bool,
 ) -> Result<ExtendedBands, BandError> {
     let src_obs = obs;
@@ -560,7 +579,7 @@ pub(crate) fn extended_pass_in(
     // without coefficients except on that inlining path, where the caller
     // drops them.
     let rec_steps = !act.is_empty() && companions && seed.is_empty() && wrt != Wrt::Time;
-    let co = co || (!act.is_empty() && !rec_steps);
+    let co = structure.is_none() || (!act.is_empty() && !rec_steps);
     // A single time axis keeps the chain through the observed that move with
     // `t` as named steps (spec §4.2, companions.rs): each is a column of the
     // pass, composed with its companion `_dt_<o>`, rather than inlined into
@@ -627,6 +646,7 @@ pub(crate) fn extended_pass_in(
         let mut cols = tset.clone();
         cols.extend(act.iter().map(|r| r.name.clone()));
         let mut st = crate::steps::steps_setup(sv, ctx, nr, &cols, &scalars, co, letter)?;
+        st.canonical_offsets = !co && structure.is_some_and(|opts| opts.canonical_offsets);
         let mut entries = Vec::new();
         let mut row_eq = Vec::new();
         for (q, eq) in sv.equations.iter().enumerate() {
@@ -646,12 +666,15 @@ pub(crate) fn extended_pass_in(
         for r in &act {
             let shape_r = ctx.shapes.get(&r.name).cloned().unwrap_or_default();
             let inl = st.inline.clone();
-            rec_rows.extend(crate::steps::steps_row(
+            // Transfer composition uses these as inner bands without the
+            // named-step check for exact integer substitutions.
+            rec_rows.extend(crate::steps::steps_row_in(
                 &mut st,
                 &r.name,
                 &src_obs[&r.name],
                 &inl,
                 &shape_r,
+                false,
             )?);
         }
         for en in rec_rows.iter().filter(|en| en.u == en.v) {

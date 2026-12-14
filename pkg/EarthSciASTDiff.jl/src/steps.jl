@@ -13,8 +13,8 @@
 One pass's named-step layout: `targets` the axis's columns; `cols` the
 observed that move with them and are columns too (those a column index does
 not need inlined); `inline` the pass's inlining map (the observed a column
-index reads); `ctx` the band context with every column's extents; `composed[o]`
-the bands of observed `o` onto the targets once composed (`JacEntry(o, v,
+index reads); `ctx` the band context with every column's extents; `composed`
+the bands of each observed onto the targets, memoized by offset mode (`JacEntry(o, v,
 band)`, `v` a target), each coefficient (full mode) a read of the band's
 named intermediate; `letter` the axis letter of the intermediates' names
 (`u`, `p`, `f`); `inters` every intermediate named so far, name → (observed,
@@ -35,7 +35,8 @@ struct _Steps
     ctx::Ctx
     scalars::Set{String}
     co::Bool
-    composed::Dict{String, Vector{JacEntry}}
+    canonical_offsets::Bool
+    composed::Dict{Tuple{String, Bool}, Vector{JacEntry}}
     direct::Dict{String, Vector{JacEntry}}
     busy::Set{String}
     lock::ReentrantLock
@@ -46,7 +47,7 @@ end
 # observed.
 function _steps_setup(
         sv::SysView, ctx::Ctx, obs::Dict{String, ASTExpr}, targets, scalars, co::Bool;
-        letter::String = "u"
+        letter::String = "u", canonical_offsets::Bool = false
     )
     taken = Set{String}(String(n) for n in keys(sv.variables))
     union!(taken, String(n) for n in keys(sv.index_sets))
@@ -63,8 +64,8 @@ function _steps_setup(
     ctx2 = Ctx(ctx.index_sets, shapes, ctx.params, ctx.refs, ctx.origins, ctx.axes)
     return _Steps(
         letter, taken, Dict{String, Tuple{String, ASTExpr, Int}}(), tset, cols, Dict{String, ASTExpr}(n => obs[n] for n in sub), obs, ctx2,
-        Set{String}(scalars), co, Dict{String, Vector{JacEntry}}(), Dict{String, Vector{JacEntry}}(),
-        Set{String}(), ReentrantLock()
+        Set{String}(scalars), co, canonical_offsets, Dict{Tuple{String, Bool}, Vector{JacEntry}}(),
+        Dict{String, Vector{JacEntry}}(), Set{String}(), ReentrantLock()
     )
 end
 
@@ -73,10 +74,11 @@ end
 # observed column composed with that observed's composed bands. Columns in
 # code-point order; within a column the direct bands, then the composites in
 # the order of the observed they pass through; merged and normalized.
-_steps_row(st::_Steps, u::String, rhs::ASTExpr, inl, shape_u::Vector{Int}) =
-    lock(() -> _steps_row_locked(st, u, rhs, inl, shape_u), st.lock)
+function _steps_row(st::_Steps, u::String, rhs::ASTExpr, inl, shape_u::Vector{Int}; canonical_offsets = st.canonical_offsets)
+    return lock(() -> _steps_row_locked(st, u, rhs, inl, shape_u, canonical_offsets), st.lock)
+end
 
-function _steps_row_locked(st::_Steps, u::String, rhs::ASTExpr, inl, shape_u::Vector{Int})
+function _steps_row_locked(st::_Steps, u::String, rhs::ASTExpr, inl, shape_u::Vector{Int}, canonical_offsets::Bool)
     ctx = st.ctx
     # inlined, and the operands of a whole-array term aligned with `u` by
     # index-set name (`_inline_row`), as on every axis
@@ -89,7 +91,13 @@ function _steps_row_locked(st::_Steps, u::String, rhs::ASTExpr, inl, shape_u::Ve
             continue
         end
         _check_cell_read(bs, v, ctx)
-        inner = _steps_composed!(st, v)
+        # A canonical inner band is equivalent at integer index bindings.
+        # Keep the original spelling if this read can substitute other values.
+        exact = canonical_offsets && all(bs) do b
+            box = _index_box(b)
+            all(c -> _exact_index_magnitude(c, box) !== nothing, b.cidx)
+        end
+        inner = _steps_composed!(st, v; canonical_offsets = exact)
         for w in sort!(unique(String[e.v for e in inner]))
             ib = Band[e.band for e in inner if e.v == w]
             for x in _compose(bs, ib, w, ctx, st.co)
@@ -99,7 +107,15 @@ function _steps_row_locked(st::_Steps, u::String, rhs::ASTExpr, inl, shape_u::Ve
     end
     out = JacEntry[]
     for w in sort!(collect(keys(bycol)))
-        for b in merge_bands(_steps_combine(bycol[w], st.co))
+        bs = bycol[w]
+        # Direct and composed bands must use the same column spelling.
+        if canonical_offsets
+            for (k, b) in enumerate(bs)
+                box = _index_box(b)
+                bs[k] = _rebuild(b; cidx = ASTExpr[_canon_index(c, box) for c in b.cidx])
+            end
+        end
+        for b in merge_bands(_steps_combine(bs, st.co))
             push!(out, JacEntry(u, w, normalize_band(b)))
         end
     end
@@ -215,22 +231,24 @@ end
 # The composed bands of observed `o` onto the targets, computed once: the
 # bands of `o`'s own row (its definition over its shape, as a companion row
 # is written, §4.2) by `_steps_row`.
-_steps_composed!(st::_Steps, o::String)::Vector{JacEntry} =
-    lock(() -> _steps_composed_locked!(st, o), st.lock)
+function _steps_composed!(st::_Steps, o::String; canonical_offsets = st.canonical_offsets)::Vector{JacEntry}
+    return lock(() -> _steps_composed_locked!(st, o, canonical_offsets), st.lock)
+end
 
-function _steps_composed_locked!(st::_Steps, o::String)::Vector{JacEntry}
-    hit = get(st.composed, o, nothing)
+function _steps_composed_locked!(st::_Steps, o::String, canonical_offsets::Bool)::Vector{JacEntry}
+    key = (o, canonical_offsets)
+    hit = get(st.composed, key, nothing)
     hit === nothing || return hit
     o in st.busy && throw(BandError("cyclic observed definition through `$o`"))
     push!(st.busy, o)
     rhs, inl, shape = _steps_obs_row(st, o)
     out = try
-        _steps_row(st, o, rhs, inl, shape)
+        _steps_row_locked(st, o, rhs, inl, shape, canonical_offsets)
     finally
         delete!(st.busy, o)
     end
     st.co && (out = _steps_name!(st, o, shape, out))
-    st.composed[o] = out
+    st.composed[key] = out
     return out
 end
 
@@ -370,14 +388,14 @@ const _STEP_CACHE_SIZE = 8
 # `_extended_pass`, either mode): columns of the pass like the targets.
 function _steps_pass(
         sv::SysView, ctx::Ctx, src_obs, recs, wrt::Symbol, forcing, targets, scalars, co::Bool;
-        columns::Vector{String} = String[]
+        columns::Vector{String} = String[], canonical_offsets::Bool = false
     )
     # the forcing set as `forcing_names` reads it: one name (a string or a
     # symbol) or a collection of names
     fl = forcing === nothing ? nothing :
         forcing isa Union{AbstractString, Symbol} ? [String(forcing)] :
         sort!(String[String(x) for x in forcing])
-    key = (wrt, fl, co, columns)
+    key = (wrt, fl, co, columns, canonical_offsets)
     return lock(_STEP_LOCK) do
         i = findfirst(kv -> kv[1][1] === sv && kv[1][2] == key, _STEP_CACHE)
         if i !== nothing
@@ -391,7 +409,7 @@ function _steps_pass(
         st = _steps_setup(
             sv, ctx, Dict{String, ASTExpr}(k => v for (k, v) in src_obs if !(k in rn)),
             isempty(columns) ? targets : vcat(targets, columns), scalars, co;
-            letter = _STEP_LETTER[wrt]
+            letter = _STEP_LETTER[wrt], canonical_offsets = canonical_offsets
         )
         push!(_STEP_CACHE, (sv, key) => st)
         length(_STEP_CACHE) > _STEP_CACHE_SIZE && popfirst!(_STEP_CACHE)

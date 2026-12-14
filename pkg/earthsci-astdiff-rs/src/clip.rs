@@ -183,6 +183,135 @@ fn sole_name<'a>(e: &Expr, names: &'a [String]) -> Option<&'a str> {
     }
 }
 
+/// [`sole_name`] over the names of `env`, with the name's range: the one
+/// name of `env` that `e` reads, or `None` when it reads none or several.
+/// It borrows `env`'s keys, where [`sole_name`] would need them copied into
+/// a slice once per comparison decided.
+fn sole_env_name<'a>(
+    e: &Expr,
+    env: &'a BTreeMap<String, (i64, i64)>,
+) -> Option<(&'a str, &'a (i64, i64))> {
+    fn walk<'a>(
+        x: &Expr,
+        env: &'a BTreeMap<String, (i64, i64)>,
+        found: &mut Option<(&'a str, &'a (i64, i64))>,
+        ok: &mut bool,
+    ) {
+        if let Expr::Variable(v) = x {
+            if let Some((k, r)) = env.get_key_value(v.as_str()) {
+                match found {
+                    None => *found = Some((k.as_str(), r)),
+                    Some((f, _)) => {
+                        if *f != v.as_str() {
+                            *ok = false;
+                        }
+                    }
+                }
+            }
+        }
+        if let Expr::Operator(n) = x {
+            n.for_each_child(&mut |c: &Expr| walk(c, env, found, ok));
+        }
+    }
+    let mut found = None;
+    let mut ok = true;
+    walk(e, env, &mut found, &mut ok);
+    if ok {
+        found
+    } else {
+        None
+    }
+}
+
+/// [`affine`] of `a - b`, without building the difference.
+fn affine_difference(a: &Expr, b: &Expr, name: &str) -> Option<(i64, i64)> {
+    let (t1a, t1b) = affine(a, name)?;
+    let (t2a, t2b) = affine(b, name)?;
+    Some((t1a - t2a, t1b - t2b))
+}
+
+const EXACT_INDEX_LIMIT: i128 = 1 << 53;
+
+/// Conservatively bound every intermediate in evaluation order. The name
+/// magnitude is at least one, which also bounds the affine coefficients
+/// before collecting terms.
+pub(crate) fn exact_index_magnitude(
+    e: &Expr,
+    bounds: &HashMap<String, (i64, i64)>,
+) -> Option<i128> {
+    match e {
+        Expr::Variable(x) => {
+            let &(lo, hi) = bounds.get(x)?;
+            let mag = 1.max(i128::from(lo).abs()).max(i128::from(hi).abs());
+            (mag <= EXACT_INDEX_LIMIT).then_some(mag)
+        }
+        Expr::Integer(i) => {
+            let mag = i128::from(*i).abs();
+            (mag <= EXACT_INDEX_LIMIT).then_some(mag)
+        }
+        Expr::Number(x) if x.fract() == 0.0 && x.abs() <= EXACT_INDEX_LIMIT as f64 => {
+            Some(x.abs() as i128)
+        }
+        Expr::Operator(n) if matches!(n.op.as_str(), "+" | "-" | "*") => {
+            let product = n.op == "*";
+            let mut mag = if product { 1 } else { 0 };
+            for x in &n.args {
+                let part = exact_index_magnitude(x, bounds)?;
+                mag = if product { mag * part } else { mag + part };
+                if mag > EXACT_INDEX_LIMIT {
+                    return None;
+                }
+            }
+            Some(mag)
+        }
+        _ => None,
+    }
+}
+
+/// Rewrite a closed affine offset only when both spellings evaluate exactly
+/// using the point walk's binary64 bindings over this band's index box.
+pub(crate) fn canon_index(e: &Expr, bounds: &HashMap<String, (i64, i64)>) -> Expr {
+    let Expr::Operator(n) = e else {
+        return e.clone();
+    };
+    if !matches!(n.op.as_str(), "+" | "-" | "*") {
+        return e.clone();
+    }
+    let fv = crate::helpers::free_vars(e);
+    if fv.len() != 1 {
+        return e.clone();
+    }
+    let Some(x) = fv.into_iter().next() else {
+        return e.clone();
+    };
+    let Some(&(lo, hi)) = bounds.get(&x) else {
+        return e.clone();
+    };
+    let mag = 1.max(i128::from(lo).abs()).max(i128::from(hi).abs());
+    if mag > EXACT_INDEX_LIMIT || exact_index_magnitude(e, bounds).is_none() {
+        return e.clone();
+    }
+    let Some((1, k)) = affine(e, &x) else {
+        return e.clone();
+    };
+    if mag + i128::from(k).abs() > EXACT_INDEX_LIMIT {
+        return e.clone();
+    }
+    let written = |o: &str| {
+        n.op == o
+            && n.args.len() == 2
+            && matches!(&n.args[0], Expr::Variable(v) if *v == x)
+            && matches!(&n.args[1], Expr::Integer(m) if *m == k.abs())
+    };
+    match k {
+        0 => Expr::Variable(x),
+        k if k > 0 && written("+") => e.clone(),
+        k if k < 0 && written("-") => e.clone(),
+        k if k > 0 => op("+", vec![Expr::Variable(x), Expr::Integer(k)]),
+        k => op("-", vec![Expr::Variable(x), Expr::Integer(-k)]),
+    }
+}
+
 /// Julia's `fld` (floor division). NOT `div_euclid`, which differs for a
 /// negative divisor (fld(7,-2) = -4, div_euclid = -3) — a reversed
 /// comparison's slope is negative.
@@ -228,10 +357,8 @@ fn breakpoints(bp: &mut BTreeMap<String, BTreeSet<i64>>, e: &Expr, names: &[Stri
 fn uniform(cond: &Expr, env: &BTreeMap<String, (i64, i64)>) -> Option<bool> {
     let Expr::Operator(n) = cond else { return None };
     if CMP_OPS.contains(&n.op.as_str()) && n.args.len() == 2 {
-        let keys: Vec<String> = env.keys().cloned().collect();
-        let nm = sole_name(cond, &keys)?;
-        let (lo, hi) = *env.get(nm)?;
-        let (al, be) = affine(&op("-", vec![n.args[0].clone(), n.args[1].clone()]), nm)?;
+        let (nm, &(lo, hi)) = sole_env_name(cond, env)?;
+        let (al, be) = affine_difference(&n.args[0], &n.args[1], nm)?;
         let (vlo, vhi) = (al * lo + be, al * hi + be);
         let (a, b) = (vlo.min(vhi), vlo.max(vhi));
         let f = |x: i64| match n.op.as_str() {
@@ -671,5 +798,51 @@ pub(crate) fn index_bounds(
             Some((lo, hi, ex && unique, ns))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(x: &str) -> Expr {
+        Expr::Variable(x.to_string())
+    }
+    fn i(k: i64) -> Expr {
+        Expr::Integer(k)
+    }
+
+    #[test]
+    fn canon_index_writes_single_name_offsets_one_way() {
+        let bounds = HashMap::from([("i".to_string(), (1, 10))]);
+        let p = |a, b| op("+", vec![a, b]);
+        let m = |a, b| op("-", vec![a, b]);
+        let cases = [
+            (m(p(p(v("i"), i(1)), i(1)), i(1)), p(v("i"), i(1))),
+            (p(m(v("i"), i(1)), i(1)), v("i")),
+            (p(v("i"), i(-2)), m(v("i"), i(2))),
+            (m(m(v("i"), i(1)), i(2)), m(v("i"), i(3))),
+        ];
+        for (e, want) in cases {
+            assert_eq!(canon_index(&e, &bounds), want, "{e:?}");
+        }
+        // already canonical, or not `x + k` in one name: unchanged
+        for e in [
+            p(v("i"), i(2)),
+            m(v("i"), i(2)),
+            v("i"),
+            i(3),
+            p(v("i"), v("j")),
+            op("*", vec![i(2), v("i")]),
+            m(i(1), v("i")),
+            m(p(v("i"), i(1 << 53)), i(1 << 53)),
+            m(
+                m(p(p(v("i"), i(1 << 62)), i(1 << 62)), i(1 << 62)),
+                i(1 << 62),
+            ),
+            p(v("i"), i(i64::MIN)),
+        ] {
+            assert_eq!(canon_index(&e, &bounds), e);
+        }
     }
 }

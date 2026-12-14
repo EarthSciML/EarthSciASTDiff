@@ -29,6 +29,7 @@ from .bands import (
     normalize_band,
     rename_join,
 )
+from .clip import _exact_index_magnitude, _index_box, canon_index
 from .companions import _faq_over, _obs_extents, _row_names_of, region_array
 from .expr_helpers import is_zero, mul, op, skey, stable_json
 from .inline import InlineError, all_names, subst_free
@@ -48,10 +49,23 @@ class Steps:
     axis's columns; ``cols`` the observed that move with them and are columns
     too (those a column index does not need inlined); ``inline`` the pass's
     inlining map (the observed a column index reads); ``ctx`` the band
-    context with every column's extents; ``composed[o]`` the bands of
-    observed ``o`` onto the targets once composed."""
+    context with every column's extents; ``composed`` the bands of each
+    observed onto the targets, memoized by offset mode."""
 
-    def __init__(self, targets, cols, inline, obs, ctx, scalars, co, letter="u", taken=None):
+    def __init__(
+        self,
+        targets,
+        cols,
+        inline,
+        obs,
+        ctx,
+        scalars,
+        co,
+        letter="u",
+        taken=None,
+        *,
+        canonical_offsets=False,
+    ):
         self.letter = letter
         self.taken = taken if taken is not None else set()
         self.inters: dict = {}
@@ -62,12 +76,23 @@ class Steps:
         self.ctx = ctx
         self.scalars = scalars
         self.co = co
+        self.canonical_offsets = canonical_offsets
         self.composed: dict = {}
         self.direct: dict = {}
         self.busy: set = set()
 
 
-def steps_setup(sv, ctx: Ctx, obs: dict, targets, scalars, co: bool, letter: str = "u") -> Steps:
+def steps_setup(
+    sv,
+    ctx: Ctx,
+    obs: dict,
+    targets,
+    scalars,
+    co: bool,
+    letter: str = "u",
+    *,
+    canonical_offsets: bool = False,
+) -> Steps:
     """The layout of a pass over ``targets``. ``obs`` is every observed
     definition with the recurrences left out; ``scalars`` the declared
     scalars that are not observed."""
@@ -92,10 +117,13 @@ def steps_setup(sv, ctx: Ctx, obs: dict, targets, scalars, co: bool, letter: str
         co,
         letter,
         taken,
+        canonical_offsets=canonical_offsets,
     )
 
 
-def steps_row(st: Steps, u: str, rhs, inl: dict, shape_u: list) -> list:
+def steps_row(
+    st: Steps, u: str, rhs, inl: dict, shape_u: list, *, canonical_offsets: bool | None = None
+) -> list:
     """The bands of one row (``rhs``, rows ``u`` of shape ``shape_u``) onto
     the targets: its direct bands onto each target, and each direct band onto
     an observed column composed with that observed's composed bands. Columns
@@ -105,6 +133,8 @@ def steps_row(st: Steps, u: str, rhs, inl: dict, shape_u: list) -> list:
     from .jacobian import JacEntry, inline_row
 
     ctx = st.ctx
+    if canonical_offsets is None:
+        canonical_offsets = st.canonical_offsets
     # inlined, and the operands of a whole-array term aligned with `u` by
     # index-set name (``inline_row``), as on every axis
     rhs = inline_row(rhs, u, inl, ctx, rank_obs=st.obs, scalars=st.scalars)
@@ -118,17 +148,30 @@ def steps_row(st: Steps, u: str, rhs, inl: dict, shape_u: list) -> list:
             bycol.setdefault(v, []).extend(bs)
             continue
         _check_cell_read(bs, v, ctx)
-        inner = steps_composed(st, v)
+        # A canonical inner band is equivalent at integer index bindings.
+        # Keep the original spelling if this read can substitute other values.
+        exact = canonical_offsets and all(_exact_column_indices(b) for b in bs)
+        inner = steps_composed(st, v, canonical_offsets=exact)
         for w in sorted({e.v for e in inner}):
             ib = [e.band for e in inner if e.v == w]
             bycol.setdefault(w, []).extend(
                 _steps_sum_free(x, st.co) for x in compose(bs, ib, st.co)
             )
     out = []
-    for w in sorted(bycol):
-        for b in merge_bands(_steps_combine(bycol[w], st.co)):
+    for w, bs in sorted(bycol.items()):
+        # Direct and composed bands must use the same column spelling.
+        if canonical_offsets:
+            for k, b in enumerate(bs):
+                box = _index_box(b)
+                bs[k] = replace(b, cidx=[canon_index(c, box) for c in b.cidx])
+        for b in merge_bands(_steps_combine(bs, st.co)):
             out.append(JacEntry(u, w, normalize_band(b)))
     return out
+
+
+def _exact_column_indices(b: Band) -> bool:
+    box = _index_box(b)
+    return all(_exact_index_magnitude(c, box) is not None for c in b.cidx)
 
 
 def _steps_sum_free(b: Band, co: bool) -> Band:
@@ -243,11 +286,12 @@ def steps_direct(st: Steps, o: str) -> list:
     return hit
 
 
-def steps_composed(st: Steps, o: str) -> list:
+def steps_composed(st: Steps, o: str, *, canonical_offsets: bool = False) -> list:
     """The composed bands of observed ``o`` onto the targets, computed once:
     the bands of ``o``'s own row (its definition over its shape, as a
     companion row is written, §4.2) by :func:`steps_row`."""
-    hit = st.composed.get(o)
+    key = (o, canonical_offsets)
+    hit = st.composed.get(key)
     if hit is not None:
         return hit
     if o in st.busy:
@@ -255,12 +299,12 @@ def steps_composed(st: Steps, o: str) -> list:
     st.busy.add(o)
     rhs, inl, shape = _steps_obs_row(st, o)
     try:
-        out = steps_row(st, o, rhs, inl, shape)
+        out = steps_row(st, o, rhs, inl, shape, canonical_offsets=canonical_offsets)
     finally:
         st.busy.discard(o)
     if st.co:
         out = _steps_name(st, o, shape, out)
-    st.composed[o] = out
+    st.composed[key] = out
     return out
 
 

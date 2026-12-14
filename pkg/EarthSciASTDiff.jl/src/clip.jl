@@ -123,6 +123,62 @@ function _affine(e::ASTExpr, name::String)
     return nothing
 end
 
+# ── canonical offsets (structure-only option, spec §2.1) ─────────────────────
+
+const _EXACT_INDEX_LIMIT = min(Int64(1) << 53, typemax(Int))
+
+# A conservative magnitude bound for every intermediate, in evaluation
+# order. Unchanged index names have magnitude at least one in this bound,
+# which also bounds the affine coefficients before collecting terms.
+function _exact_index_magnitude(e::ASTExpr, box)
+    if e isa VarExpr
+        bounds = get(box, e.name, nothing)
+        bounds === nothing && return nothing
+        mag = max(Int128(1), abs(Int128(bounds[1])), abs(Int128(bounds[2])))
+        return mag <= _EXACT_INDEX_LIMIT ? mag : nothing
+    elseif e isa IntExpr
+        mag = abs(Int128(e.value))
+        return mag <= _EXACT_INDEX_LIMIT ? mag : nothing
+    elseif e isa NumExpr
+        v = e.value
+        return isinteger(v) && abs(v) <= _EXACT_INDEX_LIMIT ? Int128(abs(v)) : nothing
+    elseif e isa OpExpr && e.op in ("+", "-", "*")
+        product = e.op == "*"
+        mag = Int128(product ? 1 : 0)
+        for x in e.args
+            part = _exact_index_magnitude(x, box)
+            part === nothing && return nothing
+            mag = product ? mag * part : mag + part
+            mag <= _EXACT_INDEX_LIMIT || return nothing
+        end
+        return mag
+    end
+    return nothing
+end
+
+# Rewrite a closed affine offset only when both spellings evaluate exactly
+# using the point walk's Float64 bindings over this band's index box.
+function _canon_index(e::ASTExpr, box)
+    e isa OpExpr && e.op in ("+", "-", "*") || return e
+    fv = free_variables(e)
+    length(fv) == 1 || return e
+    x = first(fv)
+    bounds = get(box, x, nothing)
+    bounds === nothing && return e
+    mag = max(Int128(1), abs(Int128(bounds[1])), abs(Int128(bounds[2])))
+    mag <= _EXACT_INDEX_LIMIT || return e
+    _exact_index_magnitude(e, box) === nothing && return e
+    t = _affine(e, x)
+    (t === nothing || t[1] != 1) && return e
+    k = t[2]
+    mag + abs(Int128(k)) <= _EXACT_INDEX_LIMIT || return e
+    k == 0 && return VarExpr(x)
+    o = k > 0 ? "+" : "-"
+    written = e.op == o && length(e.args) == 2 && e.args[1] isa VarExpr &&
+        e.args[1].name == x && e.args[2] isa IntExpr && e.args[2].value == abs(k)
+    return written ? e : op(o, VarExpr(x), lit(abs(k)))
+end
+
 # The single row-index name occurring in `e`, if exactly one of `names` does.
 function _sole_name(e::ASTExpr, names)
     found = nothing
