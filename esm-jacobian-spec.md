@@ -2403,6 +2403,23 @@ coefficient holds a guard lands, or a band whose row is such a node,
 decided in reverse node order — has every term read from its cotangent
 (§9.3's `a · λ`, with the cotangent read for `λ`) strong in that read.
 
+**Structural support.** A node cell with no tangent or cotangent path
+contributes zero even when another factor is nonfinite. Track support
+through the same bands as values, observing row boxes, column indices,
+joins, `where` and literal-zero coefficient branches. Each band point
+contributes one when its incoming reads are supported and zero otherwise.
+A tangent or cotangent read whose support is zero gates the entire
+product term with a lazy `ifelse`.
+A coefficient's inactive branch also gates a cotangent term, even when
+the incoming cotangent of that node is nonfinite. A structural support test
+depends on path existence independently of the input values and any cancellation
+between live terms. The reference emits support observed
+`_vdot_support_<o>`, `_vbar_support_<o>` and `_hbar_support_<o>` where
+a single incoming band cannot prove full coverage, in sweep order. The first
+two sets of masks are shared across stages of §9.4. A second-order term
+requires support on both of its first-pass reads, and the second-pass
+support follows the second-order and back bands.
+
 This is reverse accumulation (forward accumulation for `Jv`): each node's
 cotangent is formed once, from its readers' bands and cotangents, so the
 document is about the size of the direct bands, a constant multiple of the
@@ -2524,7 +2541,8 @@ makearray{ regions: [[1, n_{C,1}], …], [[lo_1, hi_1], …];
 with `[lo_d, hi_d]` the band's box of `r_d` shifted by `c_d` and clipped to
 `[1, n_{C,d}]` (`[c_d, c_d]` at a literal dimension, the term dropped when
 `c_d` is outside it, or when a clipped box is empty), the substitution
-simultaneous (`r_d - c_d` the binary `-`; none when `c_d = 0`), the
+simultaneous (`r_d - c_d` the binary `-`; none when `c_d = 0`) and
+includes the arguments in nested operator bindings. The
 `filter` present only when there are extra conjuncts (`and` only for more
 than one), and the `makearray` omitted (the `faq` alone) when every
 `[lo_d, hi_d]` is `C`'s whole extent. A body in which a substituted name is
@@ -2539,7 +2557,9 @@ For a pair `[a1, a2]` with `S` stages and no active recurrence on either
 axis, the **first pass** is `a1`'s and the **second pass** `a2`'s (§9.1;
 one pass when `a1 = a2`). The contraction `g = ∇_{a2} Σᵢ μᵢᵀ J wᵢ` is
 formed forward-over-reverse through the nodes, never from the pair's
-composed entries (§4.4):
+composed entries (§4.4). With distinct axes, the second pass supplies its
+column layout and the nodes reached by the second-order bands. State rows
+are differentiated on the first axis:
 
 - **Second-order bands.** For each band `k` of the first pass's band list,
   in order, the bands of its coefficient with respect to every column of

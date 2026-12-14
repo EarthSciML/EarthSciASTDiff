@@ -511,7 +511,7 @@ _rho(b::Band) = Any[r for r in b.ridx]
 # (§9.1), or a reversed adjoint sweep (§9.7).
 function _vjp_term_read(
         en::JacEntry, coef::ASTExpr, lam, ctx, wrt::Symbol, taken;
-        strong::Bool = false, mask = nothing, support::Bool = false
+        strong::Bool = false, mask = nothing, support::Bool = false, sweep::Bool = false
     )
     b = en.band
     body = if support
@@ -519,7 +519,7 @@ function _vjp_term_read(
     else
         prod = _sop("*", _ser_expr(coef), lam)
         strong && (prod = _strong_zero(deepcopy(lam), prod))
-        _on_support(prod, mask)
+        _on_support(prod, mask, sweep ? _coefficient_support(b.coef) : nothing)
     end
     bodynames = union(_names_of((coef,)), _row_names(b))
     support && union!(bodynames, first.(b.contracted))
@@ -763,9 +763,13 @@ end
 # Explicitly read each bound name when a mask term replaces all the actual
 # reads with constants. The range tests are true on every point of the box.
 function _support_value(b::Band, masks...)
-    checks = Any[_sop("<=", n, hi) for (n, hi) in
-        vcat([(r, b.rows[k][2]) for (k, r) in enumerate(b.ridx) if r isa String],
-        [(n, hi) for (n, _, hi) in b.contracted])]
+    checks = Any[
+        _sop("<=", n, hi) for (n, hi) in
+            vcat(
+                [(r, b.rows[k][2]) for (k, r) in enumerate(b.ridx) if r isa String],
+                [(n, hi) for (n, _, hi) in b.contracted]
+            )
+    ]
     one = isempty(checks) ? 1.0 : _sop("ifelse", _sand(checks), 1.0, 0.0)
     return _on_support(one, masks...)
 end
@@ -950,7 +954,7 @@ function _vjp_document(sv::SysView, pp::_ProductPass, forcing; cse::Bool = true,
     masks = _cotangent_support!(doc, m, sv, ctx, taken, list, pp.rev, bycol)
     term(k, a) = _vjp_term_read(
         list[k], coefs[k], cot(list[k]), ctx, a, taken;
-        strong = list[k].u in gn, mask = _support_read(masks, list[k].u, _rho(list[k].band))
+        strong = list[k].u in gn, mask = _support_read(masks, list[k].u, _rho(list[k].band)), sweep = true
     )
     for o in pp.rev
         terms = Any[]
@@ -1124,7 +1128,7 @@ function _hvp_reverse(
                 en = sel[k]
                 cr = _sread(node1(en.u) ? vbar[i][en.u] : mu[i][en.u], _rho(en.band))
                 mask = _support_read(cmasks, en.u, _rho(en.band))
-                t = _vjp_term_read(en, c1s[k], cr, ctx, :states, taken; strong = en.u in g1, mask)
+                t = _vjp_term_read(en, c1s[k], cr, ctx, :states, taken; strong = en.u in g1, mask, sweep = true)
                 t === nothing || push!(terms, t)
             end
             _node!(doc, m, sv, ctx, vbar[i][o], o, isempty(terms) ? _zeros(ctx, o) : _sfold("+", terms))
@@ -1184,7 +1188,7 @@ function _hvp_reverse(
         end
         return _scatter_term(
             b, coef, outv, sci, get(ctx.shapes, outv, Int[]), sa, g,
-            support ? body : _on_support(body, cmask, tmask), bodynames, taken; ctx = ctx
+            support ? body : _on_support(body, cmask, tmask, _coefficient_support(b.coef)), bodynames, taken; ctx = ctx
         )
     end
     # the second-pass nodes whose second-order cotangent a guard can make
@@ -1211,7 +1215,7 @@ function _hvp_reverse(
         idx = _rho(en.band)
         return _vjp_term_read(
             en, coef, _sread(hbar[en.u], idx), ctx, a, taken;
-            strong = en.u in g2, mask = _support_read(hmasks, en.u, idx), support
+            strong = en.u in g2, mask = _support_read(hmasks, en.u, idx), support, sweep = true
         )
     end
     for o in rev2

@@ -31,6 +31,7 @@ from earthsci_astdiff.emit import _evaluation_document
 from earthsci_astdiff.system import lhs_state
 from test_goldens import AXIS_GOLDENS, GOLDEN_NAMES
 from test_second_order import SECOND_ORDER
+from test_special_functions import needs_esm26
 
 # Every axis with a value golden (spec §9.6).
 PRODUCT_AXES = (
@@ -506,16 +507,22 @@ def test_product_structural_support(valid_dir):
     for form in ("contract", "symmetric"):
         doc, io = hvp_document(file, 1, "Support", form=form)
         mu, w = io["mu"][0], io["w"][0]
-        inputs = {mu["s"]: 1.0, mu["r"]: 1.0, w["u"] + "[1]": 1.0,
-                  w["u"] + "[2]": 1.0, w["v"] + "[2]": 1.0}
+        inputs = {
+            mu["s"]: 1.0,
+            mu["r"]: 1.0,
+            w["u"] + "[1]": 1.0,
+            w["u"] + "[2]": 1.0,
+            w["v"] + "[2]": 1.0,
+        }
         val = _eval_product(doc, io["model"], {}, inputs, 0.0)
         assert [val(io["hvp"]["u"] + f"[{i}]") for i in (1, 2)] == [-0.25, 0.0]
         assert [val(io["hvp"]["v"] + f"[{i}]") for i in (1, 2)] == [0.0, 0.0]
 
 
+@needs_esm26
 def test_mixed_product_does_not_differentiate_unrelated_state_rows(valid_dir):
-    file = ea.load_path(valid_dir / "product_support.esm")
-    doc, io = hvp_document(file, 1, "Mixed", wrt=("states", "parameters"))
+    file = ea.load_path(valid_dir / "product_mixed_gamma.esm")
+    doc, io = hvp_document(file, 1, wrt=("states", "parameters"))
     inputs = {io["mu"][0]["u"]: 1.0, io["w"][0]["u"]: 1.0}
     val = _eval_product(doc, io["model"], {}, inputs, 0.0)
     assert val(io["hvp"]["p"]) == 0.0

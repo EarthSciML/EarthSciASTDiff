@@ -364,7 +364,9 @@ def _term_faq(
 # ── Jv (§9.2) ────────────────────────────────────────────────────────────────
 
 
-def _jvp_term(en: JacEntry, coef, vin: str, ctx, wrt: str, strong: bool = False, *, mask=None, support=False):
+def _jvp_term(
+    en: JacEntry, coef, vin: str, ctx, wrt: str, strong: bool = False, *, mask=None, support=False
+):
     b = en.band
     shape_v = ctx.shapes.get(en.v) or []
     if support:
@@ -450,7 +452,11 @@ def _ssubst(x, sub: dict):
                 return None
             y[k] = bs
         else:
-            y[k] = _ssubst(v, sub) if k in ("args", "expr", "filter", "values", "key", "lower", "upper", "regions") else v
+            y[k] = (
+                _ssubst(v, sub)
+                if k in ("args", "expr", "filter", "values", "key", "lower", "upper", "regions")
+                else v
+            )
         if y[k] is None and v is not None:
             return None
     return y
@@ -570,7 +576,19 @@ def _scatter_term(
     )
 
 
-def _vjp_term_read(en: JacEntry, coef, lam, ctx, wrt: str, taken: set[str], strong: bool = False, *, mask=None, support=False):
+def _vjp_term_read(
+    en: JacEntry,
+    coef,
+    lam,
+    ctx,
+    wrt: str,
+    taken: set[str],
+    strong: bool = False,
+    *,
+    mask=None,
+    support=False,
+    sweep=False,
+):
     # One band's §9.3 term, `coef · λ[row]` scattered onto its column, with
     # the cotangent read at the row point given: an input, a node's
     # cotangent (§9.1), or a reversed adjoint sweep (§9.7).
@@ -583,7 +601,7 @@ def _vjp_term_read(en: JacEntry, coef, lam, ctx, wrt: str, taken: set[str], stro
         body = _sop("*", ser_expr(coef), lam)
         if strong:
             body = _strong_zero(copy.deepcopy(lam), body)
-        body = _on_support(body, mask)
+        body = _on_support(body, mask, _coefficient_support(b.coef) if sweep else None)
     return _scatter_term(
         b,
         coef,
@@ -679,6 +697,7 @@ _CLOSED_AXES = ("parameters", "forcing")
 def _product_steps(sv, wrt, forcing, info):
     from .jacobian import _targets, declared_scalars
     from .steps import steps_setup
+
     ctx, obs, recs = info.ctx, info.obs, info.recs
     targets = _targets(sv, wrt, forcing, obs)
     rn = {r.name for r in recs}
@@ -854,7 +873,9 @@ def _coefficient_support(coef):
         yes, no = map(_coefficient_support, coef.args[1:])
         if yes is None and no is None:
             return None
-        return _sop("ifelse", ser_expr(coef.args[0]), 1.0 if yes is None else yes, 1.0 if no is None else no)
+        return _sop(
+            "ifelse", ser_expr(coef.args[0]), 1.0 if yes is None else yes, 1.0 if no is None else no
+        )
     if coef.op == "*":
         ms = [m for m in map(_coefficient_support, coef.args) if m is not None]
         return _sfold("*", ms) if ms else None
@@ -875,7 +896,9 @@ def _support_value(b, *masks):
 
 def _unguarded_box(b):
     return (
-        b.guard is None and b.join is None and all(lo <= hi for lo, hi in b.rows)
+        b.guard is None
+        and b.join is None
+        and all(lo <= hi for lo, hi in b.rows)
         and all(lo <= hi for _, lo, hi in b.contracted)
     )
 
@@ -892,8 +915,10 @@ def _column_inside(b, ci, shape):
 
 
 def _covers_rows(b, shape):
-    return _unguarded_box(b) and len(b.rows) == len(shape) and all(
-        tuple(box) == (1, n) for box, n in zip(b.rows, shape, strict=True)
+    return (
+        _unguarded_box(b)
+        and len(b.rows) == len(shape)
+        and all(tuple(box) == (1, n) for box, n in zip(b.rows, shape, strict=True))
     )
 
 
@@ -933,10 +958,11 @@ def _tangent_support(doc, m, sv, ctx, taken, lst, nodes, byrow, axis):
     for o in nodes:
         ids = byrow.get(o, ())
 
-        def full(k):
+        def full(k, o=o):
             en = lst[k]
             return (
-                en.v not in masks and not _holds_guard(en.band.coef)
+                en.v not in masks
+                and not _holds_guard(en.band.coef)
                 and _covers_rows(en.band, ctx.shapes.get(o, []))
                 and _column_inside(en.band, en.band.cidx, ctx.shapes.get(en.v, []))
             )
@@ -960,7 +986,8 @@ def _cotangent_support(doc, m, sv, ctx, taken, lst, nodes, bycol):
     for o in nodes:
         ids = bycol.get(o, ())
         if any(
-            lst[k].u not in masks and not _holds_guard(lst[k].band.coef)
+            lst[k].u not in masks
+            and not _holds_guard(lst[k].band.coef)
             and _covers_column(lst[k].band, lst[k].band.cidx, ctx.shapes.get(o, []))
             for k in ids
         ):
@@ -1009,7 +1036,12 @@ def _gather_sum(lst, coefs, ks, dir, axis, ctx, like: str, strong, masks):
     for k in ks:
         en = lst[k]
         t = _jvp_term(
-            en, coefs[k], dir(en), ctx, axis(en), strong(en),
+            en,
+            coefs[k],
+            dir(en),
+            ctx,
+            axis(en),
+            strong(en),
             mask=_column_support(masks, en.v, en.band.cidx),
         )
         if t is not None:
@@ -1056,8 +1088,15 @@ def _jvp_document(
 
     def term(k):
         en = lst[k]
-        return _jvp_term(en, coefs[k], dir(en), ctx, axis(en), strong(en),
-                         mask=_column_support(masks, en.v, en.band.cidx))
+        return _jvp_term(
+            en,
+            coefs[k],
+            dir(en),
+            ctx,
+            axis(en),
+            strong(en),
+            mask=_column_support(masks, en.v, en.band.cidx),
+        )
 
     _outputs(
         m,
@@ -1099,8 +1138,17 @@ def _vjp_document(
 
     def term(k, a):
         en = lst[k]
-        return _vjp_term_read(en, coefs[k], cot(en), ctx, a, taken, en.u in gn,
-                              mask=_support_read(masks, en.u, _rho(en.band)))
+        return _vjp_term_read(
+            en,
+            coefs[k],
+            cot(en),
+            ctx,
+            a,
+            taken,
+            en.u in gn,
+            mask=_support_read(masks, en.u, _rho(en.band)),
+            sweep=True,
+        )
 
     for o in pp.rev:
         terms = []
@@ -1288,7 +1336,9 @@ def _hvp_reverse(
                 en = sel[k]
                 cr = _sread(vbar[i][en.u] if node1(en.u) else mu[i][en.u], _rho(en.band))
                 mask = _support_read(cmasks, en.u, _rho(en.band))
-                t = _vjp_term_read(en, c1s[k], cr, ctx, "states", taken, en.u in g1, mask=mask)
+                t = _vjp_term_read(
+                    en, c1s[k], cr, ctx, "states", taken, en.u in g1, mask=mask, sweep=True
+                )
                 if t is not None:
                     terms.append(t)
             _node(doc, m, sv, ctx, vbar[i][o], o, _scatter_sum(terms, ctx, o))
@@ -1345,7 +1395,10 @@ def _hvp_reverse(
         elif not sym:
             mm = _sfold("+", [stage_p(i, en, ci, gz) for i in range(stages)])
             body = sz(
-                coef, zc(en, en.v), copy.deepcopy(mm) if gz else None, _sop("*", ser_expr(coef), mm),
+                coef,
+                zc(en, en.v),
+                copy.deepcopy(mm) if gz else None,
+                _sop("*", ser_expr(coef), mm),
             )
         else:
             body = _sfold(
@@ -1361,8 +1414,17 @@ def _hvp_reverse(
                 ],
             )
         return _scatter_term(
-            b, coef, outv, sci, ctx.shapes.get(outv) or [], sa, g,
-            body if support else _on_support(body, cmask, tmask), bodynames, taken, ctx=ctx,
+            b,
+            coef,
+            outv,
+            sci,
+            ctx.shapes.get(outv) or [],
+            sa,
+            g,
+            body if support else _on_support(body, cmask, tmask, _coefficient_support(b.coef)),
+            bodynames,
+            taken,
+            ctx=ctx,
         )
 
     # the second-pass nodes whose second-order cotangent a guard can make
@@ -1389,33 +1451,61 @@ def _hvp_reverse(
         en, c = back[k]
         idx = _rho(en.band)
         return _vjp_term_read(
-            en, c, _sread(hbar[en.u], idx), ctx, a, taken, en.u in g2,
-            mask=_support_read(hmasks, en.u, idx), support=support,
+            en,
+            c,
+            _sread(hbar[en.u], idx),
+            ctx,
+            a,
+            taken,
+            en.u in g2,
+            mask=_support_read(hmasks, en.u, idx),
+            support=support,
+            sweep=True,
         )
 
     for o in rev2:
         i2, ib = at2.get(o, []), atback.get(o, [])
         shape = ctx.shapes.get(o, [])
 
-        def full2(k):
+        def full2(k, shape=shape):
             en = e2[k]
             v = gath(en)
             ci, sci = (en.col2_idx, en.col_idx) if sym else (en.col_idx, en.col2_idx)
             return (
-                en.u not in cmasks and v not in tmasks and not _holds_guard(en.band.coef)
+                en.u not in cmasks
+                and v not in tmasks
+                and not _holds_guard(en.band.coef)
                 and _column_inside(en.band, ci, ctx.shapes.get(v, []))
                 and _covers_column(en.band, sci, shape)
             )
 
-        def fullback(k):
+        def fullback(k, shape=shape):
             en = back[k][0]
-            return en.u not in hmasks and not _holds_guard(en.band.coef) and _covers_column(en.band, en.band.cidx, shape)
+            return (
+                en.u not in hmasks
+                and not _holds_guard(en.band.coef)
+                and _covers_column(en.band, en.band.cidx, shape)
+            )
 
         if not any(full2(k) for k in i2) and not any(fullback(k) for k in ib):
-            def maskterm(k):
-                return term2(k, support=True) if k < n2 else back_term(k - n2, "states", support=True)
 
-            _mask_node(hmasks, o, "_hbar_support", maskterm, i2 + [n2 + k for k in ib], doc, m, sv, ctx, taken)
+            def maskterm(k):
+                return (
+                    term2(k, support=True) if k < n2 else back_term(k - n2, "states", support=True)
+                )
+
+            _mask_node(
+                hmasks,
+                o,
+                "_hbar_support",
+                maskterm,
+                i2 + [n2 + k for k in ib],
+                doc,
+                m,
+                sv,
+                ctx,
+                taken,
+            )
         terms = []
         for k in i2:
             t = term2(k)

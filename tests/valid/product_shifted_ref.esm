@@ -1,5 +1,5 @@
 {
-  "esm": "2.6.0",
+  "esm": "2.4.0",
   "metadata": {"name": "ProductShiftedRef"},
   "index_sets": {"cell": {"kind": "interval", "size": 3}},
   "models": {

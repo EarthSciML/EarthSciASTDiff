@@ -696,3 +696,72 @@ fn a_reverse_sweep_sized_by_the_right_hand_side() {
         assert!(s[2] - s[1] <= 1.05 * 2.0 * (s[1] - s[0]) + 100.0, "{s:?}");
     }
 }
+
+#[test]
+fn sweep_preserves_structural_zeros() {
+    let file = load("product_support");
+    let sv = sysview(&file, None).unwrap();
+    let opts = ProductOptions::default();
+    let (doc, io) = jvp_document_view(&sv, Wrt::States, &opts).unwrap();
+    let inputs = HashMap::from([(doc_cell(&io.v, "u[1]"), 1.0)]);
+    let val = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+    assert_eq!(val(&io.jvp["r"]), 0.0);
+    assert_eq!(val(&io.jvp["s"]), 0.5);
+
+    let (doc, io) = vjp_document_view(&sv, Wrt::States, &opts).unwrap();
+    let inputs = HashMap::from([(io.lam["s"].clone(), 1.0), (io.lam["r"].clone(), 1.0)]);
+    let val = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+    assert_eq!(val(&doc_cell(&io.vjp, "u[1]")), 0.5);
+    assert_eq!(val(&doc_cell(&io.vjp, "u[2]")), 0.0);
+
+    for form in [HvpForm::Contract, HvpForm::Symmetric] {
+        let (doc, io) = hvp_document_view(&sv, SS, 1, form, &opts).unwrap();
+        let inputs = HashMap::from([
+            (io.mu[0]["s"].clone(), 1.0),
+            (io.mu[0]["r"].clone(), 1.0),
+            (doc_cell(&io.w[0], "u[1]"), 1.0),
+            (doc_cell(&io.w[0], "u[2]"), 1.0),
+            (doc_cell(&io.w[0], "v[2]"), 1.0),
+        ]);
+        let val = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+        assert_eq!(val(&doc_cell(&io.hvp, "u[1]")), -0.25);
+        for c in ["u[2]", "v[1]", "v[2]"] {
+            assert_eq!(val(&doc_cell(&io.hvp, c)), 0.0, "{c}");
+        }
+    }
+}
+
+#[test]
+fn mixed_sweep_ignores_unrelated_second_axis_derivatives() {
+    let mut version = earthsci_ast::SCHEMA_VERSION.split('.');
+    let major = version.next().and_then(|n| n.parse::<u32>().ok());
+    let minor = version.next().and_then(|n| n.parse::<u32>().ok());
+    if (major, minor) < (Some(2), Some(6)) {
+        return;
+    }
+    let file = load("product_mixed_gamma");
+    let sv = sysview(&file, None).unwrap();
+    let pair = (Wrt::States, Wrt::Parameters);
+    let (doc, io) =
+        hvp_document_view(&sv, pair, 1, HvpForm::Contract, &ProductOptions::default()).unwrap();
+    let inputs = HashMap::from([(io.mu[0]["u"].clone(), 1.0), (io.w[0]["u"].clone(), 1.0)]);
+    let val = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+    assert_eq!(val(&io.hvp["p"]), 0.0);
+}
+
+#[test]
+fn shifted_gather_reindexes_nested_operator_arguments() {
+    let file = load("product_shifted_ref");
+    let sv = sysview(&file, None).unwrap();
+    let opts = ProductOptions {
+        cse: false,
+        ..Default::default()
+    };
+    let (doc, io) = vjp_document_view(&sv, Wrt::States, &opts).unwrap();
+    let cells = ["u[1]", "u[2]", "u[3]"];
+    let inputs = cells.iter().map(|c| (doc_cell(&io.lam, c), 1.0)).collect();
+    let val = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+    for (cell, expected) in cells.into_iter().zip([0.0, 12.0, 27.0]) {
+        assert_eq!(val(&doc_cell(&io.vjp, cell)), expected, "{cell}");
+    }
+}
