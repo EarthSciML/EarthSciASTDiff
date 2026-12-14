@@ -334,3 +334,37 @@ end
         @test (s16 - s8) <= 1.05 * 2 * (s8 - s4) + 100
     end
 end
+
+@testset "product documents preserve structural zeros through sweeps" begin
+    file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "product_support.esm"))
+    doc, io = jvp_document(file; model_name = "Support")
+    val = _eval_product(doc, io.model, Dict(), Dict(io.v["u"] * "[1]" => 1.0), 0.0)
+    @test val(io.jvp["r"]) == 0.0
+    @test val(io.jvp["s"]) == 0.5
+
+    doc, io = vjp_document(file; model_name = "Support")
+    val = _eval_product(doc, io.model, Dict(), Dict(io.lam["s"] => 1.0, io.lam["r"] => 1.0), 0.0)
+    @test [val(io.vjp["u"] * "[$i]") for i in 1:2] == [0.5, 0.0]
+
+    for form in (:contract, :symmetric)
+        doc, io = hvp_document(file; model_name = "Support", stages = 1, form)
+        vals = Dict(
+            io.mu[1]["s"] => 1.0, io.mu[1]["r"] => 1.0, io.w[1]["u"] * "[1]" => 1.0,
+            io.w[1]["u"] * "[2]" => 1.0, io.w[1]["v"] * "[2]" => 1.0
+        )
+        val = _eval_product(doc, io.model, Dict(), vals, 0.0)
+        @test [val(io.hvp["u"] * "[$i]") for i in 1:2] == [-0.25, 0.0]
+        @test [val(io.hvp["v"] * "[$i]") for i in 1:2] == [0.0, 0.0]
+    end
+
+    doc, io = hvp_document(file; model_name = "Mixed", stages = 1, wrt = (:states, :parameters))
+    val = _eval_product(doc, io.model, Dict(), Dict(io.mu[1]["u"] => 1.0, io.w[1]["u"] => 1.0), 0.0)
+    @test val(io.hvp["p"]) == 0.0
+end
+
+@testset "product gather shifts nested operator bindings" begin
+    file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "product_shifted_ref.esm"))
+    doc, io = vjp_document(file; cse = false)
+    val = _eval_product(doc, io.model, Dict(), Dict(io.lam["u"] * "[$i]" => 1.0 for i in 1:3), 0.0)
+    @test [val(io.vjp["u"] * "[$i]") for i in 1:3] == [0.0, 12.0, 27.0]
+end

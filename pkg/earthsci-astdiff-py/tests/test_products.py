@@ -492,6 +492,35 @@ def test_extent_band_with_no_index_names():
 # of parameters times the levels they reach. Mirrors products_test.jl.
 
 
+def test_product_structural_support(valid_dir):
+    file = ea.load_path(valid_dir / "product_support.esm")
+    doc, io = jvp_document(file, "Support")
+    val = _eval_product(doc, io["model"], {}, {io["v"]["u"] + "[1]": 1.0}, 0.0)
+    assert val(io["jvp"]["r"]) == 0.0
+    assert val(io["jvp"]["s"]) == 0.5
+
+    doc, io = vjp_document(file, "Support")
+    val = _eval_product(doc, io["model"], {}, {io["lam"]["s"]: 1.0, io["lam"]["r"]: 1.0}, 0.0)
+    assert [val(io["vjp"]["u"] + f"[{i}]") for i in (1, 2)] == [0.5, 0.0]
+
+    for form in ("contract", "symmetric"):
+        doc, io = hvp_document(file, 1, "Support", form=form)
+        mu, w = io["mu"][0], io["w"][0]
+        inputs = {mu["s"]: 1.0, mu["r"]: 1.0, w["u"] + "[1]": 1.0,
+                  w["u"] + "[2]": 1.0, w["v"] + "[2]": 1.0}
+        val = _eval_product(doc, io["model"], {}, inputs, 0.0)
+        assert [val(io["hvp"]["u"] + f"[{i}]") for i in (1, 2)] == [-0.25, 0.0]
+        assert [val(io["hvp"]["v"] + f"[{i}]") for i in (1, 2)] == [0.0, 0.0]
+
+
+def test_mixed_product_does_not_differentiate_unrelated_state_rows(valid_dir):
+    file = ea.load_path(valid_dir / "product_support.esm")
+    doc, io = hvp_document(file, 1, "Mixed", wrt=("states", "parameters"))
+    inputs = {io["mu"][0]["u"]: 1.0, io["w"][0]["u"]: 1.0}
+    val = _eval_product(doc, io["model"], {}, inputs, 0.0)
+    assert val(io["hvp"]["p"]) == 0.0
+
+
 def _param_chain(valid_dir, n_par: int, n_lev: int):
     d = json.loads((valid_dir / "param_chain.esm").read_text())
     m = d["models"]["Chain"]

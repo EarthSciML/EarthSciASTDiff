@@ -1,0 +1,42 @@
+{
+  "esm": "2.6.0",
+  "metadata": {"name": "ProductSupport"},
+  "index_sets": {"cell": {"kind": "interval", "size": 2}},
+  "models": {
+    "Support": {
+      "variables": {
+        "u": {"type": "unknown", "shape": ["cell"], "default": [1.0, 0.0]},
+        "v": {"type": "unknown", "shape": ["cell"], "default": [1.0, 2.0]},
+        "o": {"type": "unknown", "shape": ["cell"]},
+        "z": {"type": "unknown", "shape": ["cell"]},
+        "s": {"type": "unknown", "default": 0.0},
+        "r": {"type": "unknown", "default": 0.0}
+      },
+      "equations": [
+        {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": 0.0},
+        {"lhs": {"op": "D", "args": ["v"], "wrt": "t"}, "rhs": 0.0},
+        {"lhs": "o", "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+          "ranges": {"i": {"from": "cell"}},
+          "expr": {"op": "sqrt", "args": [{"op": "index", "args": ["u", "i"]}]}}},
+        {"lhs": "z", "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+          "ranges": {"i": {"from": "cell"}},
+          "expr": {"op": "ifelse", "args": [{"op": "==", "args": ["i", 1]},
+            {"op": "index", "args": ["v", "i"]}, 0.0]}}},
+        {"lhs": {"op": "D", "args": ["s"], "wrt": "t"},
+          "rhs": {"op": "index", "args": ["o", 1]}},
+        {"lhs": {"op": "D", "args": ["r"], "wrt": "t"},
+          "rhs": {"op": "sqrt", "args": [{"op": "index", "args": ["z", 2]}]}}
+      ]
+    },
+    "Mixed": {
+      "variables": {
+        "u": {"type": "unknown", "default": 1.0},
+        "p": {"type": "parameter", "default": 2.5}
+      },
+      "equations": [
+        {"lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+          "rhs": {"op": "+", "args": ["u", {"op": "gamma", "args": ["p"]}]}}
+      ]
+    }
+  }
+}
