@@ -10,7 +10,9 @@ indices. Byte-gated by the ``*.{jvp,vjp,hvp,hvp-sym}.evaldoc.json`` goldens.
 
 from __future__ import annotations
 
-from dataclasses import replace
+import bisect
+import copy
+from dataclasses import dataclass, replace
 from functools import reduce
 
 from earthsci_ast.expression import free_variables
@@ -27,9 +29,17 @@ from .emit import (
     foreach_point,
 )
 from .expr_helpers import ser_expr
-from .jacobian import JacEntry, _FirstOrder, jacobian_columns
+from .jacobian import _AXES, JacEntry, _FirstOrder, _targets, jacobian_columns
 from .second_order import JacEntry2, _bands2, axis_pair
-from .system import SysView, ctx_of, sysview, view_states
+from .system import (
+    SysView,
+    ctx_of,
+    is_derivative,
+    lhs_state,
+    observed_defs,
+    sysview,
+    view_states,
+)
 
 
 def _sop(o: str, *args) -> dict:
@@ -113,15 +123,25 @@ def _declare(m: dict, sv: SysView, ctx, name: str, like: str, rhs) -> None:
 
 
 def _product_base(
-    sv: SysView, name: str, entries: list[JacEntry], cse: bool, cse_min_nodes: int, forcing=None
+    sv: SysView,
+    name: str,
+    entries: list[JacEntry],
+    cse: bool,
+    cse_min_nodes: int,
+    forcing=None,
+    ctx=None,
+    intermediates: bool = True,
 ):
     """Base of every product document (§9.1): the evaluation document's base,
     with the observed kept that the coefficients, column indices and
     ``where`` guards read, and the coefficients optionally hoisted. Returns
-    ``(doc, model, ctx, coefficients)``."""
+    ``(doc, model, ctx, coefficients)``. The direct bands of a product pass
+    (§9.1) read no named step and no companion (``intermediates=False``):
+    only the §9.7 sweeps' composed bands do."""
     doc = _base_document(sv, name)
     m = doc["models"][name]
-    ctx = ctx_of(sv)
+    if ctx is None:
+        ctx = ctx_of(sv)
     roots: list = []
     for en in entries:
         roots.append(en.band.coef)
@@ -129,9 +149,9 @@ def _product_base(
         if en.band.guard is not None:
             roots.append(en.band.guard)
     from .companions import add_companions
-    from .steps import intermediates
+    from .steps import intermediates as _intermediates
 
-    comps = intermediates(sv, [en.band for en in entries], forcing)
+    comps = _intermediates(sv, [en.band for en in entries], forcing) if intermediates else []
     roots.extend(c[2] for c in comps)
     _zero_source_derivatives(m, sv, ctx, roots)
     add_companions(m, sv, comps)
@@ -343,10 +363,12 @@ def _term_faq(
 # ── Jv (§9.2) ────────────────────────────────────────────────────────────────
 
 
-def _jvp_term(en: JacEntry, coef, vin: str, ctx, wrt: str):
+def _jvp_term(en: JacEntry, coef, vin: str, ctx, wrt: str, strong: bool = False):
     b = en.band
     shape_v = ctx.shapes.get(en.v) or []
     body = _sop("*", ser_expr(coef), _sread(vin, [ser_expr(e) for e in b.cidx]))
+    if strong:
+        body = _strong_zero(ser_expr(coef), body)
     shape_u = ctx.shapes.get(en.u) or []
     if _has_names(b):
         conj = _where_conj(b) + _ghost_conjuncts(b, en.v, b.cidx, shape_v, wrt)
@@ -406,15 +428,14 @@ def _scatter_term(
     )
 
 
-def _vjp_term(en: JacEntry, coef, lam: str, ctx, wrt: str, taken: set[str]):
-    return _vjp_term_read(en, coef, _sread(lam, _rho(en.band)), ctx, wrt, taken)
-
-
-def _vjp_term_read(en: JacEntry, coef, lam, ctx, wrt: str, taken: set[str]):
-    # `_vjp_term` with the cotangent read at the row point given: a plain
-    # input, or a reversed adjoint sweep (§9.7).
+def _vjp_term_read(en: JacEntry, coef, lam, ctx, wrt: str, taken: set[str], strong: bool = False):
+    # One band's §9.3 term, `coef · λ[row]` scattered onto its column, with
+    # the cotangent read at the row point given: an input, a node's
+    # cotangent (§9.1), or a reversed adjoint sweep (§9.7).
     b = en.band
     body = _sop("*", ser_expr(coef), lam)
+    if strong:
+        body = _strong_zero(copy.deepcopy(lam), body)
     return _scatter_term(
         b,
         coef,
@@ -425,80 +446,6 @@ def _vjp_term_read(en: JacEntry, coef, lam, ctx, wrt: str, taken: set[str]):
         [],
         body,
         _names_of((coef,)) | _row_names(b),
-        taken,
-        ctx=ctx,
-    )
-
-
-# ── second-order contraction (§9.4) ──────────────────────────────────────────
-
-
-def _hvp_term(en: JacEntry2, coef, mu, w, ctx, a1: str, a2: str, taken: set[str]):
-    # `form = "contract"`: scatter by `col2_idx`, M summed over the stages.
-    b = en.band
-    ci, c2 = en.col_idx, en.col2_idx
-    m = _sfold(
-        "+",
-        [
-            _sop("*", _sread(mu[i][en.u], _rho(b)), _sread(w[i][en.v], [ser_expr(e) for e in ci]))
-            for i in range(len(mu))
-        ],
-    )
-    shape1 = ctx.shapes.get(en.v) or []
-    if _has_names(b):
-        g = _ghost_conjuncts(b, en.v, ci, shape1, a1)
-    elif _point_in_extent(b, en.v, ci, shape1, a1):
-        g = []
-    else:
-        return None
-    return _scatter_term(
-        b,
-        coef,
-        en.w,
-        c2,
-        ctx.shapes.get(en.w) or [],
-        a2,
-        g,
-        _sop("*", ser_expr(coef), m),
-        _names_of((coef, *ci)) | _row_names(b),
-        taken,
-        ctx=ctx,
-    )
-
-
-def _hvp_sym_term(en: JacEntry2, coef, mu, w, ctx, taken: set[str]):
-    # `form = "symmetric"` on (states, states): scatter by the FIRST column.
-    b = en.band
-    ci, c2 = en.col_idx, en.col2_idx
-    body = _sfold(
-        "+",
-        [
-            _sop(
-                "*",
-                _sread(mu[i][en.u], _rho(b)),
-                ser_expr(coef),
-                _sread(w[i][en.w], [ser_expr(e) for e in c2]),
-            )
-            for i in range(len(mu))
-        ],
-    )
-    shape2 = ctx.shapes.get(en.w) or []
-    if _has_names(b):
-        g = _ghost_conjuncts(b, en.w, c2, shape2, "states")
-    elif _point_in_extent(b, en.w, c2, shape2, "states"):
-        g = []
-    else:
-        return None
-    return _scatter_term(
-        b,
-        coef,
-        en.v,
-        ci,
-        ctx.shapes.get(en.v) or [],
-        "states",
-        g,
-        body,
-        _names_of((coef, *c2)) | _row_names(b),
         taken,
         ctx=ctx,
     )
@@ -522,54 +469,638 @@ def _outputs(m: dict, sv: SysView, ctx, outs: dict[str, str], term, owner: list)
         _declare(m, sv, ctx, nm, c, _sfold("+", terms) if terms else None)
 
 
+# ── the pass of a product document (§9.1): direct bands and nodes ───────────
+
+
+@dataclass
+class _ProductPass:
+    """One axis's pass as a product document reads it (spec §9.1;
+    products.jl ``_ProductPass``): the named-steps layout ``st`` (§4.6: the
+    axis's targets and its column observed), the DIRECT bands of every state
+    equation (``rows``, equation order) and of every node (``node_rows``),
+    and the nodes (the column observed the states' direct bands reach) in
+    node order (``nodes``, dependencies first) and reverse node order
+    (``rev``, readers first). Nothing is composed: the product's tangents and
+    cotangents run through the nodes instead."""
+
+    wrt: str
+    st: object
+    rows: list
+    nodes: list
+    rev: list
+    node_rows: dict
+
+    def is_node(self, v: str) -> bool:
+        return v in self.node_rows
+
+    def band_list(self) -> list:
+        """The band list (§9.1): the states' direct bands, then each node's,
+        nodes in node order."""
+        return list(self.rows) + [en for o in self.nodes for en in self.node_rows[o]]
+
+
+@dataclass
+class _RecInfo:
+    ctx: object
+    obs: dict
+    recs: list
+
+
+def _rec_info(sv: SysView) -> _RecInfo:
+    from .recurrence import recurrences
+
+    ctx = ctx_of(sv)
+    obs = observed_defs(sv)
+    return _RecInfo(ctx, obs, recurrences(sv, obs, ctx))
+
+
+def _through_recurrence(info: _RecInfo, targets) -> bool:
+    """Whether an active recurrence (§4.5) moves with ``targets``: the
+    product is then the §9.7 sweeps over the extended system."""
+    from .recurrence import active
+
+    if not info.recs:
+        return False
+    return bool(active(info.recs, info.obs, set(targets)))
+
+
+_PASS_LETTER = {"states": "u", "parameters": "p", "forcing": "f", "time": "t"}
+_CLOSED_AXES = ("parameters", "forcing")
+
+
+def _product_pass(sv: SysView, wrt: str, forcing, info: _RecInfo, extra=()) -> _ProductPass:
+    """The pass of axis ``wrt`` (no active recurrence): the state equations'
+    direct bands, then the closure of the nodes they reach, each node's own
+    direct bands computed once."""
+    from .jacobian import _check_closed_columns, _targets, declared_scalars
+    from .steps import steps_direct_row, steps_setup
+
+    ctx, obs, recs = info.ctx, info.obs, info.recs
+    targets = _targets(sv, wrt, forcing, obs)
+    rn = {r.name for r in recs}
+    st = steps_setup(
+        sv,
+        ctx,
+        {k: v for k, v in obs.items() if k not in rn},
+        targets,
+        declared_scalars(sv, obs),
+        True,
+        _PASS_LETTER[wrt],
+    )
+    rows: list = []
+    for eq in sv.equations:
+        u = lhs_state(eq)
+        if u is None:
+            if is_derivative(eq):
+                raise BandError(
+                    f"unsupported derivative LHS {eq.lhs!r} (a state's derivative "
+                    "is `D(u)` or the lifted `faq{D(index(u, i…))}`)"
+                )
+            continue
+        rows.extend(steps_direct_row(st, u, eq.rhs, st.inline, st.ctx.shapes.get(u, [])))
+    node_rows = _node_closure(st, rows, extra)
+    if wrt in _CLOSED_AXES:
+        for en in rows + [x for es in node_rows.values() for x in es]:
+            if en.v in st.targets:
+                _check_closed_columns(en)
+    nodes, rev = _node_orders(node_rows)
+    return _ProductPass(wrt, st, rows, nodes, rev, node_rows)
+
+
+def _node_closure(st, bands, extra=()) -> dict:
+    """The nodes ``bands`` reach (their column observed, ``extra`` too) and
+    every node those nodes' direct bands reach, each with its direct bands."""
+    from .steps import steps_direct
+
+    out: dict = {}
+    work = [x for x in extra if x in st.cols]
+    work += [en.v for en in bands if en.v in st.cols]
+    while work:
+        o = work.pop()
+        if o in out:
+            continue
+        es = steps_direct(st, o)
+        out[o] = es
+        work += [en.v for en in es if en.v in st.cols and en.v not in out]
+    return out
+
+
+def _node_orders(node_rows: dict):
+    """The node order and the reverse node order (§9.1): repeatedly the
+    code-point least node whose dependencies (the nodes its direct bands
+    read) are all placed, resp. whose readers (the nodes with a direct band
+    onto it) are. A cycle through observed is refused."""
+    deps = {o: {en.v for en in es if en.v in node_rows} for o, es in node_rows.items()}
+    readers: dict = {o: set() for o in node_rows}
+    for o, ds in deps.items():
+        for d in ds:
+            readers[d].add(o)
+    return _kahn(deps, readers), _kahn(readers, deps)
+
+
+def _kahn(before: dict, after: dict) -> list:
+    left = {o: len(ds) for o, ds in before.items()}
+    ready = sorted(o for o, n in left.items() if n == 0)
+    out = []
+    while ready:
+        o = ready.pop(0)
+        out.append(o)
+        for r in after[o]:
+            left[r] -= 1
+            if left[r] == 0:
+                bisect.insort(ready, r)
+    if len(out) < len(left):
+        bad = min(o for o, n in left.items() if n > 0)
+        raise BandError(f"cyclic observed definition through `{bad}`")
+    return out
+
+
+def _node_reach(pp: _ProductPass, seeds, down: bool) -> set:
+    """The nodes ``seeds`` reach through the direct bands of the pass,
+    themselves included: along the nodes each one reads (``down``), or along
+    its readers."""
+    nxt: dict = {}
+    for o, es in pp.node_rows.items():
+        for en in es:
+            if not pp.is_node(en.v):
+                continue
+            if down:
+                nxt.setdefault(o, []).append(en.v)
+            else:
+                nxt.setdefault(en.v, []).append(o)
+    out: set = set()
+    work = list(seeds)
+    while work:
+        o = work.pop()
+        if o in out:
+            continue
+        out.add(o)
+        work += nxt.get(o, [])
+    return out
+
+
+def _strong_zero(x, body):
+    """A guard's zero is strong (§9.1, guards): ``ifelse(x == 0, 0, body)``,
+    so ``body`` (a product with factor ``x``) is zero where ``x`` is,
+    whatever its other factor: the guard of a coefficient (§4.5, the
+    composition, step 3) also holds over a node's tangent or cotangent that
+    is not finite there."""
+    return _sop("ifelse", _sop("==", x, 0.0), 0.0, body)
+
+
+def _strong_gather(pp: _ProductPass, en) -> bool:
+    """Whether a band's coefficient holds a guard (§4.5, step 3) and its
+    column is a node: its tangent term is strong in the coefficient (§9.1)."""
+    from .steps import _holds_guard
+
+    return pp.is_node(en.v) and _holds_guard(en.band.coef)
+
+
+def _guarded_nodes(lst, rev) -> set:
+    """The nodes whose cotangent a guard can make zero (§9.1): those a band
+    with a guard lands on, or a band read from such a node, in reverse node
+    order. The terms read from their cotangent are strong in it."""
+    from .steps import _holds_guard
+
+    bycol: dict = {}
+    for en in lst:
+        bycol.setdefault(en.v, []).append(en)
+    out: set = set()
+    for o in rev:
+        if any(_holds_guard(en.band.coef) or en.u in out for en in bycol.get(o, [])):
+            out.add(o)
+    return out
+
+
+def _node(m: dict, sv: SysView, name: str, o: str, rhs) -> None:
+    """Declare a node's tangent or cotangent (§9.1): an observed ``{"type":
+    "unknown"}`` with the observed's declared shape when it has one (its
+    definition gives its extents otherwise), defined by a bare-LHS
+    equation."""
+    d: dict = {"type": "unknown"}
+    var = sv.variables.get(o)
+    shp = None if var is None else getattr(var, "shape", None)
+    if shp:
+        d["shape"] = list(shp)
+    m["variables"][name] = d
+    m["equations"].append({"lhs": name, "rhs": rhs})
+
+
+def _gather_sum(lst, coefs, ks, dir, axis, ctx, like: str, strong):
+    """A tangent ``Σ a_k · dir[col_k]`` over a row's bands ``ks`` (indices
+    into ``lst``, coefficients ``coefs``), written as §9.2 writes an output:
+    ``dir(en)`` the name a column reads (an input or a node's tangent),
+    ``axis(en)`` its ghost rule."""
+    terms = []
+    for k in ks:
+        t = _jvp_term(lst[k], coefs[k], dir(lst[k]), ctx, axis(lst[k]), strong(lst[k]))
+        if t is not None:
+            terms.append(t)
+    return _sfold("+", terms) if terms else _zeros(ctx, like)
+
+
+def _scatter_sum(terms: list, ctx, like: str):
+    return _sfold("+", terms) if terms else _zeros(ctx, like)
+
+
 def _jvp_document(
-    sv: SysView,
-    entries: list[JacEntry],
-    wrt: str,
-    forcing,
-    cse: bool = True,
-    cse_min_nodes: int = 12,
+    sv: SysView, pp: _ProductPass, forcing, cse: bool = True, cse_min_nodes: int = 12
 ):
-    doc, m, ctx, coefs = _product_base(sv, "JvpEval", entries, cse, cse_min_nodes, forcing)
+    """The §9.2 document over a pass without an active recurrence."""
+    wrt = pp.wrt
+    lst = pp.band_list()
+    doc, m, ctx, coefs = _product_base(
+        sv, "JvpEval", lst, cse, cse_min_nodes, ctx=pp.st.ctx, intermediates=False
+    )
     taken = _doc_names(doc)
     vin = {c: _fresh(taken, f"_v_{c}") for c in _column_vars(sv, wrt, forcing)}
+    vdot = {o: _fresh(taken, f"_vdot_{o}") for o in pp.nodes}
     out = {r: _fresh(taken, f"_jvp_{r}") for r in view_states(sv)}
     for c, nm in vin.items():
         _declare(m, sv, ctx, nm, c, None)
+    byrow: dict = {}
+    for k, en in enumerate(lst):
+        byrow.setdefault(en.u, []).append(k)
+
+    def dir(en):
+        return vdot[en.v] if pp.is_node(en.v) else vin[en.v]
+
+    def axis(en):
+        return "states" if pp.is_node(en.v) else wrt
+
+    def strong(en):
+        return _strong_gather(pp, en)
+
+    for o in pp.nodes:
+        _node(
+            m, sv, vdot[o], o, _gather_sum(lst, coefs, byrow.get(o, []), dir, axis, ctx, o, strong)
+        )
     _outputs(
         m,
         sv,
         ctx,
         out,
-        lambda k: _jvp_term(entries[k], coefs[k], vin[entries[k].v], ctx, wrt),
-        [(k, en.u) for k, en in enumerate(entries)],
+        lambda k: _jvp_term(lst[k], coefs[k], dir(lst[k]), ctx, axis(lst[k]), strong(lst[k])),
+        [(k, lst[k].u) for k in range(len(pp.rows))],
     )
     return _finish_derived(doc, sv, "JvpEval"), {"model": "JvpEval", "v": vin, "jvp": out}
 
 
 def _vjp_document(
-    sv: SysView,
-    entries: list[JacEntry],
-    wrt: str,
-    forcing,
-    cse: bool = True,
-    cse_min_nodes: int = 12,
+    sv: SysView, pp: _ProductPass, forcing, cse: bool = True, cse_min_nodes: int = 12
 ):
-    doc, m, ctx, coefs = _product_base(sv, "VjpEval", entries, cse, cse_min_nodes, forcing)
+    """The §9.3 document over a pass without an active recurrence: the
+    reverse sweep through the observed graph."""
+    wrt = pp.wrt
+    lst = pp.band_list()
+    doc, m, ctx, coefs = _product_base(
+        sv, "VjpEval", lst, cse, cse_min_nodes, ctx=pp.st.ctx, intermediates=False
+    )
     taken = _doc_names(doc)
     lam = {r: _fresh(taken, f"_lam_{r}") for r in view_states(sv)}
+    vbar = {o: _fresh(taken, f"_vbar_{o}") for o in pp.rev}
     out = {c: _fresh(taken, f"_vjp_{c}") for c in _column_vars(sv, wrt, forcing)}
     for r, nm in lam.items():
         _declare(m, sv, ctx, nm, r, None)
+
+    def cot(en):
+        return _sread(vbar[en.u] if pp.is_node(en.u) else lam[en.u], _rho(en.band))
+
+    gn = _guarded_nodes(lst, pp.rev)
+
+    def term(k, a):
+        return _vjp_term_read(lst[k], coefs[k], cot(lst[k]), ctx, a, taken, lst[k].u in gn)
+
+    bycol: dict = {}
+    for k, en in enumerate(lst):
+        bycol.setdefault(en.v, []).append(k)
+    for o in pp.rev:
+        terms = []
+        for k in bycol.get(o, []):
+            t = term(k, "states")
+            if t is not None:
+                terms.append(t)
+        _node(m, sv, vbar[o], o, _scatter_sum(terms, ctx, o))
     _outputs(
         m,
         sv,
         ctx,
         out,
-        lambda k: _vjp_term(entries[k], coefs[k], lam[entries[k].u], ctx, wrt, taken),
-        [(k, en.v) for k, en in enumerate(entries)],
+        lambda k: term(k, wrt),
+        [(k, en.v) for k, en in enumerate(lst) if not pp.is_node(en.v)],
     )
     return _finish_derived(doc, sv, "VjpEval"), {"model": "VjpEval", "lam": lam, "vjp": out}
+
+
+# ── second order (§9.4) by forward-over-reverse through the nodes ───────────
+
+
+def _second_direct(p1: _ProductPass, p2: _ProductPass, list1: list, ctx) -> list:
+    """The second-order bands of a pair (§9.4): for each band of the first
+    pass's band list, in order, the bands of its coefficient with respect to
+    every column of the second pass it reads (a target or a column observed
+    of that pass, in code-point order), nothing composed. The second pass's
+    column observed a column index needs are inlined into the coefficient
+    first."""
+    from .bands import merge_bands, normalize_band
+    from .inline import inline_observed
+    from .second_order import _check_closed_col2, _coef_bands
+
+    st2 = p2.st
+    out: list = []
+    for en in list1:
+        b = en.band
+        n = len(b.cidx)
+        coef = b.coef
+        if st2.inline:
+            coef = inline_observed(
+                b.coef, st2.inline, [None], ctx.shapes, st2.obs, st2.scalars, ctx.axes
+            )
+        b0 = b if coef is b.coef else replace(b, coef=coef)
+        for x in sorted(v for v in free_variables(coef) if v in st2.targets or v in st2.cols):
+            for y in merge_bands(_coef_bands(b0, x, ctx)):
+                out.append(JacEntry2(en.u, en.v, x, normalize_band(y), n))
+    if p2.wrt in _CLOSED_AXES:
+        for en in out:
+            if en.w in st2.targets:
+                _check_closed_col2(en)
+    return out
+
+
+def _hvp_reverse(
+    sv: SysView,
+    info: _RecInfo,
+    wrt: tuple[str, str],
+    forcing,
+    stages: int,
+    form: str,
+    model: str,
+    cse: bool,
+    cse_min: int,
+):
+    """The §9.4 contraction without an active recurrence: per stage, the
+    tangent of the stage vector and the cotangent of the stage cotangent
+    through the first pass's nodes; the second-order bands contracted with
+    them, scattered by their second column (the first, symmetric) onto an
+    output or the second-order cotangent ``_hbar_<o>`` of a second-pass
+    node, which that pass's direct bands carry back to its columns."""
+    a1, a2 = wrt
+    p1 = _product_pass(sv, a1, forcing, info)
+    p2 = p1 if a2 == a1 else _product_pass(sv, a2, forcing, info)
+    ctx = replace(p1.st.ctx, shapes={**p1.st.ctx.shapes, **p2.st.ctx.shapes})
+    list1 = p1.band_list()
+    e2 = _second_direct(p1, p2, list1, ctx)
+    sym = form == "symmetric"
+
+    # the column each second-order band scatters by, and the one it gathers
+    def scat(en):
+        return en.v if sym else en.w
+
+    def gath(en):
+        return en.w if sym else en.v
+
+    # the second pass's nodes: those a second-order band scatters onto, and
+    # every node their direct bands reach in that pass
+    seeds = sorted({scat(en) for en in e2 if scat(en) in p2.st.cols})
+    rows2 = _node_closure(p2.st, [], seeds)
+    _, rev2 = _node_orders(rows2)
+    if sym:
+        for en in e2:
+            if en.w in p1.st.cols and not p1.is_node(en.w):
+                raise BandError(
+                    f"second-order band of `{en.u}` reads observed `{en.w}`, which no "
+                    "first-order band reaches (esm-jacobian-spec.md §9.4)"
+                )
+    # Only the tangents and cotangents the contraction reads (§9.4): the
+    # first-pass nodes a second-order band gathers, with every node they
+    # depend on, and the nodes that are a second-order band's row, with every
+    # node that reads them.
+    tanset = _node_reach(p1, [gath(en) for en in e2 if p1.is_node(gath(en))], True)
+    cotset = _node_reach(p1, [en.u for en in e2 if p1.is_node(en.u)], False)
+    tnodes = [o for o in p1.nodes if o in tanset]
+    cnodes = [o for o in p1.rev if o in cotset]
+    # the first list's bands they read: a tangent's own, and those onto a
+    # cotangent's node
+    sel = [en for en in list1 if en.u in tanset or en.v in cotset]
+    pos = {id(en): k for k, en in enumerate(sel)}
+    # the back bands; when the passes are one, a node's bands are the first
+    # pass's, and those already listed are read from the first list
+    back_src: list = []
+    for o in rev2:
+        back_src.extend(p1.node_rows[o] if a2 == a1 and p1.is_node(o) else rows2[o])
+    list2 = [en for en in back_src if id(en) not in pos]
+    n2, ns = len(e2), len(sel)
+    doc, m, _, coefs = _product_base(
+        sv,
+        model,
+        [JacEntry(en.u, en.v, en.band) for en in e2] + sel + list2,
+        cse,
+        cse_min,
+        ctx=ctx,
+        intermediates=False,
+    )
+    c2s = coefs[:n2]
+    c1s = coefs[n2 : n2 + ns]
+    back: list = []
+    k2 = n2 + ns
+    for en in back_src:
+        if id(en) in pos:
+            back.append((en, c1s[pos[id(en)]]))
+        else:
+            back.append((en, coefs[k2]))
+            k2 += 1
+    taken = _doc_names(doc)
+    states = view_states(sv)
+    cols1 = ["t"] if a1 == "time" else states
+    mu: list[dict[str, str]] = []
+    w: list[dict[str, str]] = []
+    for i in range(1, stages + 1):
+        mu.append({r: _fresh(taken, f"_mu{i}_{r}") for r in states})
+        w.append({c: _fresh(taken, f"_w{i}_{c}") for c in cols1})
+    vdot: list[dict[str, str]] = []
+    vbar: list[dict[str, str]] = []
+    for i in range(1, stages + 1):
+        vdot.append({o: _fresh(taken, f"_vdot{i}_{o}") for o in tnodes})
+        vbar.append({o: _fresh(taken, f"_vbar{i}_{o}") for o in cnodes})
+    hbar = {o: _fresh(taken, f"_hbar_{o}") for o in rev2}
+    cols2 = states if sym else _column_vars(sv, a2, forcing)
+    out = {c: _fresh(taken, f"_hvp_{c}") for c in cols2}
+    for i in range(stages):
+        for r, nm in mu[i].items():
+            _declare(m, sv, ctx, nm, r, None)
+        for c, nm in w[i].items():
+            _declare(m, sv, ctx, nm, c, None)
+    byrow: dict = {}
+    bycol: dict = {}
+    for k, en in enumerate(sel):
+        byrow.setdefault(en.u, []).append(k)
+        bycol.setdefault(en.v, []).append(k)
+    node1 = p1.is_node
+
+    def strong1(en):
+        return _strong_gather(p1, en)
+
+    g1 = _guarded_nodes(sel, cnodes)
+    for i in range(stages):
+
+        def dir(en, i=i):
+            return vdot[i][en.v] if node1(en.v) else w[i][en.v]
+
+        def axis(en):
+            return "states" if node1(en.v) else a1
+
+        for o in tnodes:
+            gs = _gather_sum(sel, c1s, byrow.get(o, []), dir, axis, ctx, o, strong1)
+            _node(m, sv, vdot[i][o], o, gs)
+        for o in cnodes:
+            terms = []
+            for k in bycol.get(o, []):
+                en = sel[k]
+                cr = _sread(vbar[i][en.u] if node1(en.u) else mu[i][en.u], _rho(en.band))
+                t = _vjp_term_read(en, c1s[k], cr, ctx, "states", taken, en.u in g1)
+                if t is not None:
+                    terms.append(t)
+            _node(m, sv, vbar[i][o], o, _scatter_sum(terms, ctx, o))
+
+    def cot(i, en):
+        return _sread(vbar[i][en.u] if node1(en.u) else mu[i][en.u], _rho(en.band))
+
+    def dirr(i, v, ci):
+        return _sread(vdot[i][v] if node1(v) else w[i][v], [ser_expr(e) for e in ci])
+
+    def node2(v):
+        return v in rows2
+
+    # guards (§9.1): a second-order coefficient with a guard is strong over
+    # a node's tangent it multiplies, and a cotangent a guard can make zero
+    # is strong over the rest of its product
+    from .steps import _holds_guard
+
+    def sz(c2, z1, x, body):
+        if z1:
+            body = _strong_zero(ser_expr(c2), body)
+        return body if x is None else _strong_zero(x, body)
+
+    def zc(en, v):
+        return _holds_guard(en.band.coef) and node1(v)
+
+    def stage_p(i, en, ci, gz):
+        p = _sop("*", cot(i, en), dirr(i, en.v, ci))
+        return _strong_zero(cot(i, en), p) if gz else p
+
+    def term2(k):
+        en = e2[k]
+        b = en.band
+        coef = c2s[k]
+        ci, c2 = en.col_idx, en.col2_idx
+        bodynames = _names_of((coef, *ci, *c2)) | _row_names(b)
+        gz = en.u in g1
+        if not sym:
+            mm = _sfold("+", [stage_p(i, en, ci, gz) for i in range(stages)])
+            shape1 = ctx.shapes.get(en.v) or []
+            a = "states" if node1(en.v) else a1
+            if _has_names(b):
+                g = _ghost_conjuncts(b, en.v, ci, shape1, a)
+            elif _point_in_extent(b, en.v, ci, shape1, a):
+                g = []
+            else:
+                return None
+            return _scatter_term(
+                b,
+                coef,
+                en.w,
+                c2,
+                ctx.shapes.get(en.w) or [],
+                "states" if node2(en.w) else a2,
+                g,
+                sz(
+                    coef,
+                    zc(en, en.v),
+                    copy.deepcopy(mm) if gz else None,
+                    _sop("*", ser_expr(coef), mm),
+                ),
+                bodynames,
+                taken,
+                ctx=ctx,
+            )
+        body = _sfold(
+            "+",
+            [
+                sz(
+                    coef,
+                    zc(en, en.w),
+                    cot(i, en) if gz else None,
+                    _sop("*", cot(i, en), ser_expr(coef), dirr(i, en.w, c2)),
+                )
+                for i in range(stages)
+            ],
+        )
+        shape2 = ctx.shapes.get(en.w) or []
+        if _has_names(b):
+            g = _ghost_conjuncts(b, en.w, c2, shape2, "states")
+        elif _point_in_extent(b, en.w, c2, shape2, "states"):
+            g = []
+        else:
+            return None
+        return _scatter_term(
+            b,
+            coef,
+            en.v,
+            ci,
+            ctx.shapes.get(en.v) or [],
+            "states",
+            g,
+            body,
+            bodynames,
+            taken,
+            ctx=ctx,
+        )
+
+    # the second-pass nodes whose second-order cotangent a guard can make
+    # zero: a second-order band with a guard or read from a cotangent a guard
+    # can make zero lands on it, or a back band with a guard or read from such
+    # a node; the back terms read from it are strong in it
+    g2: set = set()
+    for o in rev2:
+        hit = any(scat(en) == o and (_holds_guard(en.band.coef) or en.u in g1) for en in e2) or any(
+            en.v == o and (_holds_guard(en.band.coef) or en.u in g2) for en, _ in back
+        )
+        if hit:
+            g2.add(o)
+
+    def back_term(k, a):
+        en, c = back[k]
+        return _vjp_term_read(en, c, _sread(hbar[en.u], _rho(en.band)), ctx, a, taken, en.u in g2)
+
+    for o in rev2:
+        terms = []
+        for k in range(n2):
+            if scat(e2[k]) != o:
+                continue
+            t = term2(k)
+            if t is not None:
+                terms.append(t)
+        for k, (en, _) in enumerate(back):
+            if en.v != o:
+                continue
+            t = back_term(k, "states")
+            if t is not None:
+                terms.append(t)
+        _node(m, sv, hbar[o], o, _scatter_sum(terms, ctx, o))
+    owner = [(k, scat(e2[k])) for k in range(n2) if not node2(scat(e2[k]))]
+    owner += [(n2 + k, en.v) for k, (en, _) in enumerate(back) if not node2(en.v)]
+    a_out = "states" if sym else a2
+    _outputs(m, sv, ctx, out, lambda k: term2(k) if k < n2 else back_term(k - n2, a_out), owner)
+    return _finish_derived(doc, sv, model), {"model": model, "mu": mu, "w": w, "hvp": out}
+
+
+def _check_hvp_args(a1: str, a2: str, form: str, stages: int) -> None:
+    if form not in ("contract", "symmetric"):
+        raise ValueError(f"form must be 'contract' or 'symmetric', got {form!r}")
+    if form == "symmetric" and (a1, a2) != ("states", "states"):
+        raise ValueError(f"form='symmetric' needs a ('states', 'states') pair, got ({a1}, {a2})")
+    if stages < 1:
+        raise ValueError(f"a contraction needs at least one stage, got {stages}")
 
 
 def _hvp_document(
@@ -583,58 +1114,15 @@ def _hvp_document(
     cse_min_nodes: int = 12,
     memo=None,
 ):
+    """The §4.4 contraction through an active recurrence (§9.7): the sweeps
+    over the extended systems of the pair."""
     a1, a2 = wrt
-    if form not in ("contract", "symmetric"):
-        raise ValueError(f"form must be 'contract' or 'symmetric', got {form!r}")
-    if form == "symmetric" and (a1, a2) != ("states", "states"):
-        raise ValueError(f"form='symmetric' needs a ('states', 'states') pair, got ({a1}, {a2})")
-    if stages < 1:
-        raise ValueError(f"a contraction needs at least one stage, got {stages}")
+    _check_hvp_args(a1, a2, form, stages)
     model = "HvpEval" if form == "contract" else "HvpEvalSymmetric"
     pe = _pair_extended(sv, a1, a2, forcing, memo)
-    if pe is not None:
-        return _hvp_sweeps(
-            sv, entries, pe, (a1, a2), forcing, stages, form, model, cse, cse_min_nodes
-        )
-    # the coefficients only: a second-order entry rides through the base and
-    # the hoisting as a first-order one (its `cidx` holds both columns)
-    doc, m, ctx, coefs = _product_base(
-        sv, model, [JacEntry(en.u, en.v, en.band) for en in entries], cse, cse_min_nodes, forcing
-    )
-    taken = _doc_names(doc)
-    states = view_states(sv)
-    cols1 = ["t"] if a1 == "time" else states
-    mu: list[dict[str, str]] = []
-    w: list[dict[str, str]] = []
-    for i in range(1, stages + 1):
-        mu.append({r: _fresh(taken, f"_mu{i}_{r}") for r in states})
-        w.append({c: _fresh(taken, f"_w{i}_{c}") for c in cols1})
-    cols2 = _column_vars(sv, a2, forcing) if form == "contract" else states
-    out = {c: _fresh(taken, f"_hvp_{c}") for c in cols2}
-    for i in range(stages):
-        for r, nm in mu[i].items():
-            _declare(m, sv, ctx, nm, r, None)
-        for c, nm in w[i].items():
-            _declare(m, sv, ctx, nm, c, None)
-    if form == "contract":
-        _outputs(
-            m,
-            sv,
-            ctx,
-            out,
-            lambda k: _hvp_term(entries[k], coefs[k], mu, w, ctx, a1, a2, taken),
-            [(k, en.w) for k, en in enumerate(entries)],
-        )
-    else:
-        _outputs(
-            m,
-            sv,
-            ctx,
-            out,
-            lambda k: _hvp_sym_term(entries[k], coefs[k], mu, w, ctx, taken),
-            [(k, en.v) for k, en in enumerate(entries)],
-        )
-    return _finish_derived(doc, sv, model), {"model": model, "mu": mu, "w": w, "hvp": out}
+    if pe is None:
+        raise ValueError("no active recurrence: the contraction is `_hvp_reverse`'s")
+    return _hvp_sweeps(sv, entries, pe, (a1, a2), forcing, stages, form, model, cse, cse_min_nodes)
 
 
 # ── recurrences: tangent and adjoint sweeps (§9.7) ───────────────────────────
@@ -961,6 +1449,11 @@ def _hvp_sweeps(
     return _finish_derived(doc, sv, model), {"model": model, "mu": mu, "w": w, "hvp": out}
 
 
+def _check_axis(wrt: str) -> None:
+    if wrt not in _AXES:
+        raise ValueError(f"wrt must be states, parameters, forcing or time, got {wrt}")
+
+
 def jvp_document(
     obj,
     model_name: str | None = None,
@@ -985,10 +1478,12 @@ def jvp_document(
     into the evaluator's state slots beside the source states and reads the
     outputs from ``du`` through the evaluator's variable map."""
     sv = sysview(obj, model_name, data_sources, parameters=parameters)
-    ext = _first_pass(sv, wrt, forcing)
-    if ext.recurrences:
-        return _jvp_sweeps(sv, ext, wrt, forcing, cse, cse_min_nodes)
-    return _jvp_document(sv, ext.rows, wrt, forcing, cse=cse, cse_min_nodes=cse_min_nodes)
+    _check_axis(wrt)
+    info = _rec_info(sv)
+    if _through_recurrence(info, _targets(sv, wrt, forcing, info.obs)):
+        return _jvp_sweeps(sv, _first_pass(sv, wrt, forcing), wrt, forcing, cse, cse_min_nodes)
+    pp = _product_pass(sv, wrt, forcing, info)
+    return _jvp_document(sv, pp, forcing, cse=cse, cse_min_nodes=cse_min_nodes)
 
 
 def vjp_document(
@@ -1010,10 +1505,12 @@ def vjp_document(
     under any evaluator, linear-time only under one that implements §9.3's
     equality-filter scatter."""
     sv = sysview(obj, model_name, data_sources, parameters=parameters)
-    ext = _first_pass(sv, wrt, forcing)
-    if ext.recurrences:
-        return _vjp_sweeps(sv, ext, wrt, forcing, cse, cse_min_nodes)
-    return _vjp_document(sv, ext.rows, wrt, forcing, cse=cse, cse_min_nodes=cse_min_nodes)
+    _check_axis(wrt)
+    info = _rec_info(sv)
+    if _through_recurrence(info, _targets(sv, wrt, forcing, info.obs)):
+        return _vjp_sweeps(sv, _first_pass(sv, wrt, forcing), wrt, forcing, cse, cse_min_nodes)
+    pp = _product_pass(sv, wrt, forcing, info)
+    return _vjp_document(sv, pp, forcing, cse=cse, cse_min_nodes=cse_min_nodes)
 
 
 def hvp_document(
@@ -1040,8 +1537,14 @@ def hvp_document(
     scatters by the first column instead (model ``"HvpEvalSymmetric"``);
     both forms give the same ``g``."""
     a1, a2 = axis_pair(wrt)
+    _check_hvp_args(a1, a2, form, stages)
     sv = sysview(obj, model_name, data_sources, parameters=parameters)
     memo = _FirstOrder()  # the first pass, shared with the sweeps' (§9.7)
+    info = _rec_info(sv)
+    t12 = _targets(sv, a1, forcing, info.obs) + _targets(sv, a2, forcing, info.obs)
+    if not _through_recurrence(info, t12):
+        model = "HvpEval" if form == "contract" else "HvpEvalSymmetric"
+        return _hvp_reverse(sv, info, (a1, a2), forcing, stages, form, model, cse, cse_min_nodes)
     _, entries = _bands2(sv, a1, a2, forcing, memo)
     return _hvp_document(
         sv,

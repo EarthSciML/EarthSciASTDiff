@@ -132,7 +132,9 @@ pub fn simplify_jl(e: &Expr) -> Expr {
             if is_lit_val(&args[1], 1.0) {
                 return args[0].clone();
             }
-            if matches!(&args[0], Expr::Number(x) if *x == 0.0) {
+            // 0 / x = 0, an integer zero too (EarthSciAST.jl's `is_lit_val`
+            // compares an `IntExpr` by value)
+            if is_lit_val(&args[0], 0.0) {
                 return Expr::Number(0.0);
             }
             node_e.clone()

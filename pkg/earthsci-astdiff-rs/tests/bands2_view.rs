@@ -100,8 +100,9 @@ fn view_matches_document_entries() {
             )
             .unwrap();
             // The output of each entry's second column reads the entry's
-            // row (μ) and first-column (w) stage inputs: the entry is
-            // contracted, under the view's names.
+            // row (μ) and first-column (w) stage inputs, directly or through
+            // the document's observed: the entry is contracted, under the
+            // view's names.
             let eqs = out["models"][io.model.as_str()]["equations"]
                 .as_array()
                 .unwrap();
@@ -113,6 +114,23 @@ fn view_matches_document_entries() {
                     .unwrap_or_else(|| panic!("{name} {wrt:?}: no equation for `{g}`"));
                 let mut read = HashSet::new();
                 strings(&eq["rhs"], &mut read);
+                // through the observed of the document too: a second column
+                // reached through an observed reads the stage inputs via the
+                // node's tangent, cotangent and second-order cotangent
+                // (spec §9.4)
+                loop {
+                    let n = read.len();
+                    for e in eqs {
+                        if let Some(l) = e["lhs"].as_str() {
+                            if read.contains(l) {
+                                strings(&e["rhs"], &mut read);
+                            }
+                        }
+                    }
+                    if read.len() == n {
+                        break;
+                    }
+                }
                 let mu = &io.mu[0][&en.u];
                 assert!(
                     read.contains(mu.as_str()),

@@ -21,7 +21,6 @@ from earthsci_astdiff import (
     evaluation_document,
     hvp_document,
     jacobian_bands,
-    jacobian_bands2,
     jacobian_columns,
     jvp_document,
     stable_json,
@@ -29,7 +28,6 @@ from earthsci_astdiff import (
     vjp_document,
 )
 from earthsci_astdiff.emit import _evaluation_document
-from earthsci_astdiff.products import _hvp_document
 from earthsci_astdiff.system import lhs_state
 from test_goldens import AXIS_GOLDENS, GOLDEN_NAMES
 from test_second_order import SECOND_ORDER
@@ -57,6 +55,10 @@ PRODUCT_AXES = (
     ("recurrence_sweep", "states"),
     ("recurrence_sweep", "parameters"),
     ("pbl_rank1", "states"),
+    ("param_chain", "states"),
+    ("param_chain", "parameters"),
+    ("gated_column", "states"),
+    ("guarded_quotient", "states"),
 )
 
 
@@ -192,8 +194,7 @@ def _forms(wrt):
 @pytest.mark.parametrize("name,wrt,form", [(n, w, f) for n, w in SECOND_ORDER for f in _forms(w)])
 def test_hvp_goldens(name, wrt, form, valid_dir, golden_dir):
     _, sv = _sv(valid_dir, name)
-    entries = jacobian_bands2(sv, wrt=wrt)
-    doc, _ = _hvp_document(sv, entries, wrt, None, 2, form=form)
+    doc, _ = hvp_document(sv, stages=2, wrt=wrt, form=form)
     kind = "hvp" if form == "contract" else "hvp-sym"
     want = golden_dir / f"{name}.{_pairtag(wrt)}.{kind}.evaldoc.json"
     assert stable_json(doc) == ref_golden(want)
@@ -472,3 +473,101 @@ def test_extent_band_with_no_index_names():
     for wrt in ("states", "parameters", "forcing"):
         with pytest.raises(BandError, match="dimensions"):
             _point_in_extent(two, "c", two.cidx, [4], wrt)
+
+
+# ── product documents: a reverse sweep, sized by the right-hand side ─────────
+#
+# The reverse sweep (spec §9.1): `param_chain` has N scalar parameters feeding
+# a scalar observed `s`, which feeds an L-level chain of array observed read
+# by four state rows. Each node's cotangent is formed once, so a product
+# document grows with the size of the right-hand side (each extra parameter
+# adds one term to `s`, each extra level one observed), never with the number
+# of parameters times the levels they reach. Mirrors products_test.jl.
+
+
+def _param_chain(valid_dir, n_par: int, n_lev: int):
+    d = json.loads((valid_dir / "param_chain.esm").read_text())
+    m = d["models"]["Chain"]
+    V = m["variables"]
+    for k in list(V):
+        if k.startswith("k") or (k.startswith("o") and k != "o"):
+            del V[k]
+    for i in range(1, n_par + 1):
+        V[f"k{i}"] = {"type": "parameter", "default": round(0.3 + 0.11 * i, 4)}
+    for lv in range(1, n_lev + 1):
+        V[f"o{lv}"] = {"type": "unknown", "shape": ["x"]}
+
+    def o(op, *args):
+        return {"op": op, "args": list(args)}
+
+    def ix(v, *i):
+        return o("index", v, *i)
+
+    def faq(e):
+        return {
+            "op": "faq",
+            "args": [],
+            "output_idx": ["i"],
+            "ranges": {"i": {"from": "x"}},
+            "expr": e,
+        }
+
+    terms = [
+        o("*", round(1 / i, 6), f"k{i}", o("exp", o("*", -0.1, f"k{i}")))
+        if i % 2
+        else o("*", f"k{i}", f"k{i}")
+        for i in range(1, n_par + 1)
+    ]
+    terms.append(o("*", 0.05, "t"))
+    s_rhs = terms[0]
+    for t in terms[1:]:
+        s_rhs = o("+", s_rhs, t)
+    eqs = [{"lhs": "s", "rhs": s_rhs}]
+    eqs.append({"lhs": "o1", "rhs": faq(o("+", o("*", "s", ix("A", "i")), "k1"))})
+    for lv in range(2, n_lev + 1):
+        p = ix(f"o{lv - 1}", "i")
+        if lv % 2 == 0:
+            rhs = o("+", o("*", p, o("exp", o("*", -0.2, p))), o("*", "s", p))
+        else:
+            rhs = o("+", p, o("*", o("*", p, p), "k2"))
+        eqs.append({"lhs": f"o{lv}", "rhs": faq(rhs)})
+    # the state equations, reading the last two levels and `o2`
+    for eq in m["equations"]:
+        if not isinstance(eq["lhs"], dict):
+            continue
+        s = json.dumps(eq)
+        s = s.replace('"o4"', f'"o{n_lev}"').replace('"o3"', f'"o{n_lev - 1}"')
+        eqs.append(json.loads(s))
+    m["equations"] = eqs
+    return ea.load_string(json.dumps(d))
+
+
+def test_reverse_sweep_sized_by_the_rhs(valid_dir):
+    def sz(doc):
+        return len(stable_json(doc))
+
+    builds = (
+        lambda f: sz(vjp_document(f, wrt="parameters")[0]),
+        lambda f: sz(jvp_document(f, wrt="parameters")[0]),
+        lambda f: sz(hvp_document(f, stages=1, wrt=("states", "parameters"))[0]),
+        lambda f: sz(hvp_document(f, stages=1, wrt=("time", "parameters"))[0]),
+    )
+    sizes = {}
+    for n in (4, 16, 64):
+        for lv in (4, 8):
+            f = _param_chain(valid_dir, n, lv)
+            sizes[(n, lv)] = [g(f) for g in builds]
+    for k in range(len(builds)):
+        # bytes per extra parameter: one term of `s` and its cotangent's read,
+        # the same at either chain length (a composed form adds a chain of L
+        # intermediates per parameter: thousands of bytes, growing with L)
+        def slope(lv, k=k):
+            return (sizes[(64, lv)][k] - sizes[(16, lv)][k]) / 48
+
+        assert slope(4) < 600
+        assert slope(8) <= 1.05 * slope(4) + 10
+        assert (sizes[(16, 4)][k] - sizes[(4, 4)][k]) / 12 <= 1.05 * slope(4) + 10
+    # each extra level adds a constant amount, whatever the number of parameters
+    for n in (4, 64):
+        s4, s8, s16 = (builds[0](_param_chain(valid_dir, n, lv)) for lv in (4, 8, 16))
+        assert (s16 - s8) <= 1.05 * 2 * (s8 - s4) + 100

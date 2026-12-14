@@ -23,7 +23,7 @@ use common::{load, root};
 const SS: (Wrt, Wrt) = (Wrt::States, Wrt::States);
 
 /// Every axis with a value golden (spec §9.6).
-const PRODUCT_AXES: [(&str, Wrt); 21] = [
+const PRODUCT_AXES: [(&str, Wrt); 25] = [
     ("bd_chem", Wrt::States),
     ("adv_interior", Wrt::States),
     ("contracted_ops", Wrt::States),
@@ -45,9 +45,13 @@ const PRODUCT_AXES: [(&str, Wrt); 21] = [
     ("recurrence_sweep", Wrt::States),
     ("recurrence_sweep", Wrt::Parameters),
     ("pbl_rank1", Wrt::States),
+    ("param_chain", Wrt::States),
+    ("param_chain", Wrt::Parameters),
+    ("gated_column", Wrt::States),
+    ("guarded_quotient", Wrt::States),
 ];
 
-const SECOND_ORDER: [(&str, (Wrt, Wrt)); 19] = [
+const SECOND_ORDER: [(&str, (Wrt, Wrt)); 23] = [
     ("bd_chem", SS),
     ("arrhenius_chem", SS),
     ("arrhenius_chem", (Wrt::States, Wrt::Parameters)),
@@ -67,6 +71,10 @@ const SECOND_ORDER: [(&str, (Wrt, Wrt)); 19] = [
     ("recurrence_sweep", (Wrt::States, Wrt::Parameters)),
     ("tgrad_data_fixed", (Wrt::States, Wrt::Parameters)),
     ("tgrad_data_fixed", (Wrt::Time, Wrt::Parameters)),
+    ("param_chain", SS),
+    ("param_chain", (Wrt::States, Wrt::Parameters)),
+    ("param_chain", (Wrt::Time, Wrt::States)),
+    ("param_chain", (Wrt::Time, Wrt::Parameters)),
 ];
 
 fn axistag(wrt: Wrt) -> String {
@@ -474,4 +482,161 @@ fn product_refusals() {
         ..Default::default()
     };
     assert!(vjp_document(&sv, &entries, Wrt::Parameters, &agree).is_ok());
+}
+
+// ── the reverse sweep (spec §9.1) ───────────────────────────────────────────
+
+/// `param_chain` with `n` scalar parameters feeding the scalar observed `s`,
+/// which feeds an `l`-level chain of array observed read by four state rows
+/// (the reference's `_param_chain`).
+fn param_chain(n: usize, l: usize) -> earthsci_ast::EsmFile {
+    let text = fs::read_to_string(root().join("tests/valid/param_chain.esm")).unwrap();
+    let mut d: Value = serde_json::from_str(&text).unwrap();
+    let m = &mut d["models"]["Chain"];
+    let vars = m["variables"].as_object_mut().unwrap();
+    vars.retain(|k, _| !(k.starts_with('k') || (k.starts_with('o') && k != "o")));
+    for i in 1..=n {
+        let dflt = ((0.3 + 0.11 * i as f64) * 1e4).round() / 1e4;
+        vars.insert(
+            format!("k{i}"),
+            json!({"type": "parameter", "default": dflt}),
+        );
+    }
+    for j in 1..=l {
+        vars.insert(format!("o{j}"), json!({"type": "unknown", "shape": ["x"]}));
+    }
+    let o = |op: &str, args: Vec<Value>| json!({"op": op, "args": args});
+    let ix = |v: Value, i: Value| o("index", vec![v, i]);
+    let faq = |e: Value| {
+        json!({"op": "faq", "args": [], "output_idx": ["i"],
+               "ranges": {"i": {"from": "x"}}, "expr": e})
+    };
+    let mut terms: Vec<Value> = (1..=n)
+        .map(|i| {
+            let k = json!(format!("k{i}"));
+            if i % 2 == 1 {
+                let c = (1e6 / i as f64).round() / 1e6;
+                o(
+                    "*",
+                    vec![
+                        json!(c),
+                        k.clone(),
+                        o("exp", vec![o("*", vec![json!(-0.1), k])]),
+                    ],
+                )
+            } else {
+                o("*", vec![k.clone(), k])
+            }
+        })
+        .collect();
+    terms.push(o("*", vec![json!(0.05), json!("t")]));
+    // one n-ary `+` (the reference folds them left, which nests past
+    // serde_json's parse depth at 64 parameters)
+    let s = o("+", terms);
+    let mut eqs = vec![json!({"lhs": "s", "rhs": s})];
+    eqs.push(json!({"lhs": "o1", "rhs": faq(o("+", vec![
+        o("*", vec![json!("s"), ix(json!("A"), json!("i"))]), json!("k1")]))}));
+    for j in 2..=l {
+        let p = ix(json!(format!("o{}", j - 1)), json!("i"));
+        let rhs = if j % 2 == 0 {
+            o(
+                "+",
+                vec![
+                    o(
+                        "*",
+                        vec![
+                            p.clone(),
+                            o("exp", vec![o("*", vec![json!(-0.2), p.clone()])]),
+                        ],
+                    ),
+                    o("*", vec![json!("s"), p]),
+                ],
+            )
+        } else {
+            o(
+                "+",
+                vec![
+                    p.clone(),
+                    o("*", vec![o("*", vec![p.clone(), p]), json!("k2")]),
+                ],
+            )
+        };
+        eqs.push(json!({"lhs": format!("o{j}"), "rhs": faq(rhs)}));
+    }
+    // the state equations, reading the last two levels and `o2`
+    for eq in m["equations"].as_array().unwrap() {
+        if !eq["lhs"].is_object() {
+            continue;
+        }
+        let t = stable_json(eq)
+            .replace("\"o4\"", &format!("\"o{l}\""))
+            .replace("\"o3\"", &format!("\"o{}\"", l - 1));
+        eqs.push(serde_json::from_str(&t).unwrap());
+    }
+    m["equations"] = Value::Array(eqs);
+    earthsci_ast::load_string(&d.to_string()).expect("variant loads")
+}
+
+/// Each node's cotangent is formed once, so a product document grows with
+/// the size of the right-hand side (each extra parameter adds one term to
+/// `s`, each extra level one observed), never with the number of parameters
+/// times the levels they reach.
+#[test]
+fn a_reverse_sweep_sized_by_the_right_hand_side() {
+    let opts = ProductOptions::default();
+    let sz = |d: Value| stable_json(&d).len() as f64;
+    let build = |k: usize, f: &earthsci_ast::EsmFile| -> f64 {
+        let sv = sysview(f, None).unwrap();
+        match k {
+            0 => sz(vjp_document(&sv, &[], Wrt::Parameters, &opts).unwrap().0),
+            1 => sz(jvp_document(&sv, &[], Wrt::Parameters, &opts).unwrap().0),
+            2 => sz(hvp_document(
+                &sv,
+                &[],
+                (Wrt::States, Wrt::Parameters),
+                1,
+                HvpForm::Contract,
+                &opts,
+            )
+            .unwrap()
+            .0),
+            _ => sz(hvp_document(
+                &sv,
+                &[],
+                (Wrt::Time, Wrt::Parameters),
+                1,
+                HvpForm::Contract,
+                &opts,
+            )
+            .unwrap()
+            .0),
+        }
+    };
+    let mut sizes: HashMap<(usize, usize), Vec<f64>> = HashMap::new();
+    for n in [4, 16, 64] {
+        for l in [4, 8] {
+            let f = param_chain(n, l);
+            sizes.insert((n, l), (0..4).map(|k| build(k, &f)).collect());
+        }
+    }
+    for k in 0..4 {
+        // bytes per extra parameter: one term of `s` and its cotangent's
+        // read, the same at either chain length
+        let slope = |l: usize| (sizes[&(64, l)][k] - sizes[&(16, l)][k]) / 48.0;
+        assert!(slope(4) < 600.0, "build {k}: slope {}", slope(4));
+        assert!(slope(8) <= 1.05 * slope(4) + 10.0, "build {k}");
+        assert!(
+            (sizes[&(16, 4)][k] - sizes[&(4, 4)][k]) / 12.0 <= 1.05 * slope(4) + 10.0,
+            "build {k}"
+        );
+    }
+    // each extra level adds a constant amount, whatever the number of
+    // parameters
+    for n in [4, 64] {
+        let s: Vec<f64> = [4, 8, 16]
+            .iter()
+            .map(|&l| build(0, &param_chain(n, l)))
+            .collect();
+        assert!(s[2] - s[1] <= 1.05 * 2.0 * (s[1] - s[0]) + 100.0, "{s:?}");
+    }
 }

@@ -99,7 +99,7 @@ def simplify_jl(e: Expr) -> Expr:
     if o == "/" and len(args) == 2:
         if _is_lit_val(args[1], 1.0):
             return args[0]
-        if isinstance(args[0], float) and args[0] == 0.0:
+        if _is_lit_val(args[0], 0.0):  # any literal zero, as EarthSciAST.jl
             return 0.0
         return node
     return node

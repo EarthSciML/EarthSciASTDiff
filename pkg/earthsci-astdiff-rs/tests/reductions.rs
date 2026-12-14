@@ -565,7 +565,9 @@ fn column_block_structure() {
 #[test]
 fn unresolvable_column_is_refused() {
     // A column whose variable the layout does not hold at all is refused at
-    // assembly; a cell past a state's extent is a ghost read.
+    // assembly. (The product document reads its own pass's direct bands,
+    // spec §9.1, so a ghost read written into the entries no longer reaches
+    // it.)
     let file = doc(scan(cmp("<=", "j", "i")), Doc::default());
     let env = Env {
         states: HashMap::from([("u".to_string(), json!(U5))]),
@@ -575,24 +577,8 @@ fn unresolvable_column_is_refused() {
     let sv = sysview(&file, None).unwrap();
     let mut entries = jacobian_bands(&file, None, Wrt::States).unwrap();
     let values = |es: &[JacEntry]| doc_jacobian_entries(&sv, es, Wrt::States, None, &env);
-    let n0 = values(&entries).unwrap().len();
-    let mut ghost = entries.clone();
-    ghost[0].band.cidx[0] = op("+", &[json!("j"), json!(10)]).to_expr();
-    assert!(
-        values(&ghost).unwrap().len() < n0,
-        "past the extent: ghost reads"
-    );
+    assert!(!values(&entries).unwrap().is_empty());
     entries[0].v = "V".into();
     let err = values(&entries).unwrap_err();
     assert!(err.0.contains("names no state"), "{}", err.0);
-}
-
-trait ToExpr {
-    fn to_expr(&self) -> earthsci_ast::Expr;
-}
-
-impl ToExpr for Value {
-    fn to_expr(&self) -> earthsci_ast::Expr {
-        serde_json::from_value(self.clone()).unwrap()
-    }
 }

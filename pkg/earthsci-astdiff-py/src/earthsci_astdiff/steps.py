@@ -63,6 +63,7 @@ class Steps:
         self.scalars = scalars
         self.co = co
         self.composed: dict = {}
+        self.direct: dict = {}
         self.busy: set = set()
 
 
@@ -116,17 +117,7 @@ def steps_row(st: Steps, u: str, rhs, inl: dict, shape_u: list) -> list:
         if v in st.targets:
             bycol.setdefault(v, []).extend(bs)
             continue
-        # a kept observed is read with one index per dimension of its shape:
-        # another arity selects no cell, refused as inlining refuses it
-        # (steps.jl ``_check_cell_read``)
-        sh = ctx.shapes.get(v)
-        if sh is not None:
-            for b in bs:
-                if len(b.cidx) != len(sh):
-                    raise InlineError(
-                        f"observed `{v}` of rank {len(sh)} is read at a cell with "
-                        f"{len(b.cidx)} indices"
-                    )
+        _check_cell_read(bs, v, ctx)
         inner = steps_composed(st, v)
         for w in sorted({e.v for e in inner}):
             ib = [e.band for e in inner if e.v == w]
@@ -206,6 +197,52 @@ def _steps_combine(bs: list, co: bool) -> list:
     return out
 
 
+def _check_cell_read(bs: list, v: str, ctx: Ctx) -> None:
+    """A kept observed ``v`` is read with one index per dimension of its
+    shape: a read of another arity selects no cell of it, refused as
+    inlining refuses it (steps.jl ``_check_cell_read``)."""
+    sh = ctx.shapes.get(v)
+    if sh is None:
+        return
+    for b in bs:
+        if len(b.cidx) != len(sh):
+            raise InlineError(
+                f"observed `{v}` of rank {len(sh)} is read at a cell with {len(b.cidx)} indices"
+            )
+
+
+def steps_direct_row(st: Steps, u: str, rhs, inl: dict, shape_u: list) -> list:
+    """The DIRECT bands of one row (``rhs``, rows ``u`` of shape ``shape_u``)
+    onto the pass's columns, targets and column observed alike, nothing
+    composed (§4.6's direct bands): what a product document reads (§9.1),
+    each observed a node of it. Columns in code-point order, each column's
+    bands merged and normalized (steps.jl ``_steps_direct_row``)."""
+    from .jacobian import JacEntry, inline_row
+
+    ctx = st.ctx
+    rhs = inline_row(rhs, u, inl, ctx, rank_obs=st.obs, scalars=st.scalars)
+    out = []
+    for v in sorted(x for x in free_variables(rhs) if x in st.targets or x in st.cols):
+        raw = bands_in(rhs, v, ctx, shape_u, st.co)
+        if not st.co:
+            raw = [replace(b, coef=None) for b in raw]
+        bs = [normalize_band(b) for b in merge_bands(raw)]
+        if v not in st.targets:
+            _check_cell_read(bs, v, ctx)
+        out.extend(JacEntry(u, v, b) for b in bs)
+    return out
+
+
+def steps_direct(st: Steps, o: str) -> list:
+    """The direct bands of column observed ``o``'s own row, computed once
+    (steps.jl ``_steps_direct!``)."""
+    hit = st.direct.get(o)
+    if hit is None:
+        rhs, inl, shape = _steps_obs_row(st, o)
+        hit = st.direct[o] = steps_direct_row(st, o, rhs, inl, shape)
+    return hit
+
+
 def steps_composed(st: Steps, o: str) -> list:
     """The composed bands of observed ``o`` onto the targets, computed once:
     the bands of ``o``'s own row (its definition over its shape, as a
@@ -216,6 +253,20 @@ def steps_composed(st: Steps, o: str) -> list:
     if o in st.busy:
         raise BandError(f"cyclic observed definition through `{o}`")
     st.busy.add(o)
+    rhs, inl, shape = _steps_obs_row(st, o)
+    try:
+        out = steps_row(st, o, rhs, inl, shape)
+    finally:
+        st.busy.discard(o)
+    if st.co:
+        out = _steps_name(st, o, shape, out)
+    st.composed[o] = out
+    return out
+
+
+def _steps_obs_row(st: Steps, o: str):
+    """The row of observed ``o`` (its definition over its shape, as a
+    companion row is written, §4.2): ``(rhs, inlining map, shape)``."""
     shape = st.ctx.shapes.get(o, [])
     d = st.obs[o]
     inl = dict(st.inline)
@@ -235,14 +286,7 @@ def steps_composed(st: Steps, o: str) -> list:
         else:
             names = _row_names_of(d, len(shape))
             rhs = _faq_over(names, shape, op("index", o, *names))
-    try:
-        out = steps_row(st, o, rhs, inl, shape)
-    finally:
-        st.busy.discard(o)
-    if st.co:
-        out = _steps_name(st, o, shape, out)
-    st.composed[o] = out
-    return out
+    return rhs, inl, shape
 
 
 # ── named intermediates (full mode) ──────────────────────────────────────────

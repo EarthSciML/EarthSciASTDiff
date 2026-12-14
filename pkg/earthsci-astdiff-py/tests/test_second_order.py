@@ -44,6 +44,10 @@ SECOND_ORDER = (
     ("recurrence_sweep", ("states", "parameters")),
     ("tgrad_data_fixed", ("states", "parameters")),
     ("tgrad_data_fixed", ("time", "parameters")),
+    ("param_chain", ("states", "states")),
+    ("param_chain", ("states", "parameters")),
+    ("param_chain", ("time", "states")),
+    ("param_chain", ("time", "parameters")),
 )
 
 

@@ -7,23 +7,30 @@
 //! inside its extent, over closed column indices. Byte-gated by the
 //! `*.{jvp,vjp,hvp,hvp-sym}.evaldoc.json` goldens.
 
-use std::collections::{HashMap, HashSet};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use earthsci_ast::{free_variables, Expr};
 use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
 
-use crate::bands::{Band, BandError, Ctx};
+use crate::bands::{merge_bands, normalize_band, Band, BandError, Ctx};
+use crate::branches::SimpMemo;
 use crate::clip::{index_bounds, index_box, RIdx};
 use crate::emit::{base_document, finish_derived, hoist, zero_source_derivatives, zeros};
-use crate::helpers::ser_expr;
-use crate::jacobian::{extended_pass, jacobian_columns, targets, JacEntry, Wrt};
+use crate::helpers::{ser_expr, OccIndex};
+use crate::jacobian::{
+    check_closed_columns, declared_scalars, extended_pass, intern_entries, jacobian_columns,
+    targets, unsupported_derivative, JacEntry, Wrt,
+};
+use crate::operator_refs::{holds_guard, with_layer};
 use crate::points::{all_points, eval_guard};
 use crate::recurrence::{
-    adjoint_sweep, forward_sweep, recurrences, reversed_read, ExtendedBands, Recurrence,
+    active, adjoint_sweep, forward_sweep, recurrences, reversed_read, ExtendedBands, Recurrence,
 };
-use crate::second_order::{axis_pair, JacEntry2};
-use crate::system::{ctx_of, observed_defs, view_states, SysView};
+use crate::second_order::{axis_pair, check_closed_col2, coef_bands, JacEntry2};
+use crate::steps::{steps_direct, steps_direct_row, steps_setup, Steps};
+use crate::system::{ctx_of, is_derivative, lhs_state, observed_defs, view_states, SysView};
 
 type R<T> = Result<T, BandError>;
 
@@ -278,17 +285,49 @@ impl Doc<'_, '_> {
         }
     }
 
+    /// Declare a node's tangent or cotangent (§9.1): an observed `{"type":
+    /// "unknown"}` with observed `o`'s declared shape when it has one (its
+    /// definition gives its extents otherwise), defined by a bare-LHS
+    /// equation.
+    fn node(&mut self, name: &str, o: &str, rhs: Value) {
+        let mut d = Map::new();
+        d.insert("type".into(), json!("unknown"));
+        if let Some(shp) = self.sv.variables.get(o).and_then(|v| v.shape.as_ref()) {
+            if !shp.is_empty() {
+                d.insert("shape".into(), json!(shp));
+            }
+        }
+        if let Some(Value::Object(vars)) = self.model.get_mut("variables") {
+            vars.insert(name.into(), Value::Object(d));
+        }
+        if let Some(Value::Array(eqs)) = self.model.get_mut("equations") {
+            eqs.push(json!({"lhs": name, "rhs": rhs}));
+        }
+    }
+
     /// Each output's equation: the left fold of its entries' terms (§9.1).
     /// `owner[k]` is the output variable entry `k` lands in.
     fn outputs(
         &mut self,
         outs: &IoMap,
         owner: &[&str],
+        term: impl FnMut(usize, &Ctx) -> R<Option<Value>>,
+    ) -> R<()> {
+        let at: Vec<(usize, &str)> = owner.iter().copied().enumerate().collect();
+        self.outputs_at(outs, &at, term)
+    }
+
+    /// [`Doc::outputs`] over the pairs `(k, the output variable entry k
+    /// lands in)`, entries `k` not listed landing in none.
+    fn outputs_at(
+        &mut self,
+        outs: &IoMap,
+        owner: &[(usize, &str)],
         mut term: impl FnMut(usize, &Ctx) -> R<Option<Value>>,
     ) -> R<()> {
         // each output's entries, in entry order: one pass, not one per output
         let mut by_owner: IndexMap<&str, Vec<usize>> = IndexMap::new();
-        for (k, o) in owner.iter().enumerate() {
+        for &(k, o) in owner {
             by_owner.entry(o).or_default().push(k);
         }
         for (c, nm) in outs {
@@ -314,21 +353,35 @@ impl Doc<'_, '_> {
 /// with the observed kept that the coefficients, column indices and `where`
 /// guards read, and the coefficients optionally hoisted. Returns the
 /// document and the coefficients.
+///
+/// `ctx` is the band context of the terms (a product pass's, with its column
+/// observed's extents; the view's when `None`). `inters` reads the named
+/// intermediates and time companions the coefficients read: only the §9.7
+/// sweeps' composed bands do, never a product pass's direct bands (§9.1).
 fn product_base<'s, 'a>(
     sv: &'s SysView<'a>,
     name: &str,
     bands: &[&Band],
     opts: &ProductOptions,
+    ctx: Option<Ctx>,
+    inters: bool,
 ) -> R<(Doc<'s, 'a>, Vec<Expr>)> {
     let (mut doc, mut model) = base_document(sv, name);
-    let ctx = ctx_of(sv)?;
+    let ctx = match ctx {
+        Some(c) => c,
+        None => ctx_of(sv)?,
+    };
     let mut roots: Vec<&Expr> = Vec::new();
     for b in bands {
         roots.push(&b.coef);
         roots.extend(&b.cidx);
         roots.extend(&b.guard);
     }
-    let comps = crate::steps::intermediates(sv, bands, opts.forcing)?;
+    let comps = if inters {
+        crate::steps::intermediates(sv, bands, opts.forcing)?
+    } else {
+        Vec::new()
+    };
     roots.extend(comps.iter().map(|(_, _, d, _)| d));
     zero_source_derivatives(&mut model, sv, &ctx, &roots)?;
     crate::companions::add_companions(&mut model, sv, &comps);
@@ -644,10 +697,21 @@ fn term_faq(
 
 // ── Jv (§9.2) ───────────────────────────────────────────────────────────────
 
-fn jvp_term(en: &JacEntry, coef: &Expr, vin: &str, ctx: &Ctx, wrt: Wrt) -> R<Option<Value>> {
+/// `strong`: the term is strong in the coefficient (§9.1, guards).
+fn jvp_term(
+    en: &JacEntry,
+    coef: &Expr,
+    vin: &str,
+    ctx: &Ctx,
+    wrt: Wrt,
+    strong: bool,
+) -> R<Option<Value>> {
     let b = &en.band;
     let shape_v = shape_of(ctx, &en.v);
-    let body = sop("*", vec![ser_expr(coef), sread(vin, ser_all(&b.cidx))]);
+    let mut body = sop("*", vec![ser_expr(coef), sread(vin, ser_all(&b.cidx))]);
+    if strong {
+        body = strong_zero(ser_expr(coef), body);
+    }
     let shape_u = shape_of(ctx, &en.u);
     let val = if has_names(b) {
         let mut conj = where_conj(b);
@@ -728,19 +792,11 @@ fn scatter_term(
     term_faq(b, output_idx, &outranges, all, body, bodynames, ctx).map(Some)
 }
 
-fn vjp_term(
-    en: &JacEntry,
-    coef: &Expr,
-    lam: &str,
-    ctx: &Ctx,
-    wrt: Wrt,
-    taken: &HashSet<String>,
-) -> R<Option<Value>> {
-    vjp_term_read(en, coef, sread(lam, rho(&en.band)), ctx, wrt, taken)
-}
-
-/// [`vjp_term`] with the cotangent read at the row point given: a plain
-/// input, or a reversed adjoint sweep (§9.7).
+/// One band's §9.3 term, `coef · λ[row]` scattered onto its column, with
+/// the cotangent read at the row point given: an input, a node's cotangent
+/// (§9.1), or a reversed adjoint sweep (§9.7).
+///
+/// `strong`: the term is strong in the cotangent read (§9.1, guards).
 fn vjp_term_read(
     en: &JacEntry,
     coef: &Expr,
@@ -748,9 +804,13 @@ fn vjp_term_read(
     ctx: &Ctx,
     wrt: Wrt,
     taken: &HashSet<String>,
+    strong: bool,
 ) -> R<Option<Value>> {
     let b = &en.band;
-    let body = sop("*", vec![ser_expr(coef), lam]);
+    let mut body = sop("*", vec![ser_expr(coef), lam.clone()]);
+    if strong {
+        body = strong_zero(lam, body);
+    }
     let mut bodynames = free_variables(coef);
     bodynames.extend(row_names(b));
     scatter_term(
@@ -768,136 +828,368 @@ fn vjp_term_read(
     )
 }
 
-// ── second-order contraction (§9.4) ─────────────────────────────────────────
+// ── the pass of a product document (§9.1): direct bands and nodes ──────────
 
-/// The stage inputs of a contraction.
-struct Stages<'a> {
-    mu: &'a [IoMap],
-    w: &'a [IoMap],
+/// The view's recurrence analysis (recurrence.jl `_rec_info`): its observed,
+/// band context and recurrences.
+struct RecInfo {
+    obs: HashMap<String, Expr>,
+    ctx: Ctx,
+    recs: Vec<Recurrence>,
 }
 
-/// `form = Contract`: scatter by `col2_idx`, M summed over the stages.
-fn hvp_term(
-    en: &JacEntry2,
-    coef: &Expr,
-    st: &Stages,
-    ctx: &Ctx,
-    (a1, a2): (Wrt, Wrt),
-    taken: &HashSet<String>,
-) -> R<Option<Value>> {
-    let b = &en.band;
-    let (ci, c2) = (en.col_idx(), en.col2_idx());
-    let m = sfold(
-        "+",
-        st.mu
+fn rec_info(sv: &SysView) -> R<RecInfo> {
+    let ctx = ctx_of(sv)?;
+    let obs = observed_defs(sv)?;
+    let recs = recurrences(sv, &obs, &ctx)?;
+    Ok(RecInfo { obs, ctx, recs })
+}
+
+/// Whether an active recurrence (§4.5) moves with `targets`: the product is
+/// then the §9.7 sweeps over the extended system.
+fn through_recurrence(info: &RecInfo, targets: &[String]) -> bool {
+    if info.recs.is_empty() {
+        return false;
+    }
+    let seeds: HashSet<String> = targets.iter().cloned().collect();
+    !active(&info.recs, &info.obs, &seeds).is_empty()
+}
+
+/// One axis's pass as a product document reads it (spec §9.1; products.jl
+/// `_ProductPass`): the named-steps layout `st` (§4.6: the axis's targets
+/// and its column observed), the DIRECT bands of every state equation
+/// (`rows`, equation order) and of every node (`node_rows`), and the nodes —
+/// the column observed the states' direct bands reach — in node order
+/// (`nodes`, dependencies first) and reverse node order (`rev`, readers
+/// first). Nothing is composed: the product's tangents and cotangents run
+/// through the nodes instead.
+struct ProductPass {
+    wrt: Wrt,
+    st: Steps,
+    rows: Vec<JacEntry>,
+    nodes: Vec<String>,
+    rev: Vec<String>,
+    node_rows: HashMap<String, Vec<JacEntry>>,
+}
+
+impl ProductPass {
+    fn is_node(&self, v: &str) -> bool {
+        self.node_rows.contains_key(v)
+    }
+
+    /// The band list (§9.1): the states' direct bands, then each node's,
+    /// nodes in node order.
+    fn band_list(&self) -> Vec<&JacEntry> {
+        self.rows
             .iter()
-            .zip(st.w)
-            .map(|(mu, w)| {
-                Ok(sop(
-                    "*",
-                    vec![
-                        sread(io_name(mu, &en.u)?, rho(b)),
-                        sread(io_name(w, &en.v)?, ser_all(ci)),
-                    ],
-                ))
-            })
-            .collect::<R<_>>()?,
-    );
-    let shape1 = shape_of(ctx, &en.v);
-    let g = if has_names(b) {
-        ghost_conjuncts(b, &en.v, ci, &shape1, a1)?
-    } else if point_in_extent(b, &en.v, ci, &shape1, a1)? {
-        Vec::new()
-    } else {
-        return Ok(None);
+            .chain(self.nodes.iter().flat_map(|o| &self.node_rows[o]))
+            .collect()
+    }
+}
+
+/// The pass of axis `wrt` (no active recurrence): the state equations'
+/// direct bands, then the closure of the nodes they reach, each node's own
+/// direct bands computed once.
+fn product_pass(
+    sv: &SysView,
+    wrt: Wrt,
+    forcing: Option<&[String]>,
+    info: &RecInfo,
+) -> R<ProductPass> {
+    let tgts = targets(sv, wrt, forcing, &info.obs)?;
+    let tset: HashSet<String> = tgts.into_iter().collect();
+    let mut nr = info.obs.clone();
+    for r in &info.recs {
+        nr.remove(&r.name);
+    }
+    let scalars = declared_scalars(sv, &info.obs);
+    let letter = match wrt {
+        Wrt::States => "u",
+        Wrt::Parameters => "p",
+        Wrt::Forcing => "f",
+        Wrt::Time => "t",
     };
-    let mut bodynames = names_of(std::iter::once(coef).chain(ci));
-    bodynames.extend(row_names(b));
-    scatter_term(
-        b,
-        coef,
-        &en.w,
-        c2,
-        &shape_of(ctx, &en.w),
-        a2,
-        g,
-        sop("*", vec![ser_expr(coef), m]),
-        &bodynames,
-        taken,
-        Some(ctx),
+    let mut st = steps_setup(sv, &info.ctx, nr, &tset, &scalars, true, letter)?;
+    let mut rows = Vec::new();
+    for eq in sv.equations.iter() {
+        let Some(u) = lhs_state(eq) else {
+            if is_derivative(eq) {
+                return Err(unsupported_derivative(eq));
+            }
+            continue;
+        };
+        let shape_u = shape_of(&st.ctx, &u);
+        rows.extend(steps_direct_row(&st, &u, &eq.rhs, &st.inline, &shape_u)?);
+    }
+    let mut node_rows = node_closure(&mut st, &rows, &[])?;
+    if wrt.has_columns() {
+        for en in rows.iter().chain(node_rows.values().flatten()) {
+            if st.targets.contains(&en.v) {
+                check_closed_columns(en)?;
+            }
+        }
+    }
+    let mut keys: Vec<String> = node_rows.keys().cloned().collect();
+    keys.sort();
+    {
+        let mut all: Vec<&mut Band> = rows.iter_mut().map(|en| &mut en.band).collect();
+        let mut by: HashMap<&String, &mut Vec<JacEntry>> = node_rows.iter_mut().collect();
+        for k in &keys {
+            if let Some(es) = by.remove(k) {
+                all.extend(es.iter_mut().map(|en| &mut en.band));
+            }
+        }
+        intern_entries(all.into_iter());
+    }
+    let (nodes, rev) = node_orders(&node_rows)?;
+    Ok(ProductPass {
+        wrt,
+        st,
+        rows,
+        nodes,
+        rev,
+        node_rows,
+    })
+}
+
+/// The nodes `bands` reach (their column observed, `extra` too) and every
+/// node those nodes' direct bands reach, each with its direct bands.
+fn node_closure(
+    st: &mut Steps,
+    bands: &[JacEntry],
+    extra: &[String],
+) -> R<HashMap<String, Vec<JacEntry>>> {
+    let mut out: HashMap<String, Vec<JacEntry>> = HashMap::new();
+    let mut work: Vec<String> = extra
+        .iter()
+        .filter(|x| st.cols.contains(*x))
+        .cloned()
+        .collect();
+    for en in bands {
+        if st.cols.contains(&en.v) {
+            work.push(en.v.clone());
+        }
+    }
+    while let Some(o) = work.pop() {
+        if out.contains_key(&o) {
+            continue;
+        }
+        let es = steps_direct(st, &o)?;
+        for en in &es {
+            if st.cols.contains(&en.v) && !out.contains_key(&en.v) {
+                work.push(en.v.clone());
+            }
+        }
+        out.insert(o, es);
+    }
+    Ok(out)
+}
+
+/// The node order and the reverse node order (§9.1): repeatedly the
+/// code-point least node whose dependencies (the nodes its direct bands
+/// read) are all placed, resp. whose readers (the nodes with a direct band
+/// onto it) are. A cycle through observed is refused.
+fn node_orders(node_rows: &HashMap<String, Vec<JacEntry>>) -> R<(Vec<String>, Vec<String>)> {
+    let deps: HashMap<String, HashSet<String>> = node_rows
+        .iter()
+        .map(|(o, es)| {
+            let ds = es
+                .iter()
+                .filter(|en| node_rows.contains_key(&en.v))
+                .map(|en| en.v.clone())
+                .collect();
+            (o.clone(), ds)
+        })
+        .collect();
+    let mut readers: HashMap<String, HashSet<String>> = node_rows
+        .keys()
+        .map(|o| (o.clone(), HashSet::new()))
+        .collect();
+    for (o, ds) in &deps {
+        for d in ds {
+            readers.get_mut(d).unwrap().insert(o.clone());
+        }
+    }
+    Ok((kahn(&deps, &readers)?, kahn(&readers, &deps)?))
+}
+
+fn kahn(
+    before: &HashMap<String, HashSet<String>>,
+    after: &HashMap<String, HashSet<String>>,
+) -> R<Vec<String>> {
+    let mut left: HashMap<&str, usize> = before
+        .iter()
+        .map(|(o, ds)| (o.as_str(), ds.len()))
+        .collect();
+    let mut ready: BTreeSet<&str> = left
+        .iter()
+        .filter(|(_, n)| **n == 0)
+        .map(|(o, _)| *o)
+        .collect();
+    let mut out: Vec<String> = Vec::new();
+    while let Some(o) = ready.pop_first() {
+        out.push(o.to_string());
+        for r in &after[o] {
+            let n = left.get_mut(r.as_str()).unwrap();
+            *n -= 1;
+            if *n == 0 {
+                ready.insert(r.as_str());
+            }
+        }
+    }
+    if out.len() < left.len() {
+        let bad = left
+            .iter()
+            .filter(|(_, n)| **n > 0)
+            .map(|(o, _)| *o)
+            .min()
+            .unwrap();
+        return Err(BandError(format!(
+            "cyclic observed definition through `{bad}`"
+        )));
+    }
+    Ok(out)
+}
+
+/// A guard's zero is strong (§9.1, guards): `ifelse(x == 0, 0, body)`, so
+/// `body` (a product with factor `x`) is zero where `x` is, whatever its
+/// other factor — the guard of a coefficient (§4.5, the composition, step 3)
+/// also holds over a node's tangent or cotangent that is not finite there.
+fn strong_zero(x: Value, body: Value) -> Value {
+    sop(
+        "ifelse",
+        vec![sop("==", vec![x, json!(0.0)]), json!(0.0), body],
     )
 }
 
-/// `form = Symmetric` on (states, states): scatter by the FIRST column.
-fn hvp_sym_term(
-    en: &JacEntry2,
-    coef: &Expr,
-    st: &Stages,
-    ctx: &Ctx,
-    taken: &HashSet<String>,
-) -> R<Option<Value>> {
-    let b = &en.band;
-    let (ci, c2) = (en.col_idx(), en.col2_idx());
-    let body = sfold(
-        "+",
-        st.mu
-            .iter()
-            .zip(st.w)
-            .map(|(mu, w)| {
-                Ok(sop(
-                    "*",
-                    vec![
-                        sread(io_name(mu, &en.u)?, rho(b)),
-                        ser_expr(coef),
-                        sread(io_name(w, &en.w)?, ser_all(c2)),
-                    ],
-                ))
-            })
-            .collect::<R<_>>()?,
-    );
-    let shape2 = shape_of(ctx, &en.w);
-    let g = if has_names(b) {
-        ghost_conjuncts(b, &en.w, c2, &shape2, Wrt::States)?
-    } else if point_in_extent(b, &en.w, c2, &shape2, Wrt::States)? {
-        Vec::new()
+/// Whether a band's coefficient holds a guard (§4.5, step 3) and its column
+/// is a node: its tangent term is strong in the coefficient (§9.1).
+fn strong_gather(pp: &ProductPass, en: &JacEntry) -> bool {
+    pp.is_node(&en.v) && holds_guard(&en.band.coef)
+}
+
+/// The nodes whose cotangent a guard can make zero (§9.1): those a band
+/// with a guard lands on, or a band read from such a node, in reverse node
+/// order (`rev`). The terms read from their cotangent are strong in it.
+fn guarded_nodes<S: AsRef<str>>(list: &[&JacEntry], rev: &[S]) -> HashSet<String> {
+    let mut bycol: HashMap<&str, Vec<&JacEntry>> = HashMap::new();
+    for en in list {
+        bycol.entry(en.v.as_str()).or_default().push(en);
+    }
+    let mut out: HashSet<String> = HashSet::new();
+    for o in rev {
+        let o = o.as_ref();
+        let hit = bycol.get(o).is_some_and(|es| {
+            es.iter()
+                .any(|en| holds_guard(&en.band.coef) || out.contains(&en.u))
+        });
+        if hit {
+            out.insert(o.to_string());
+        }
+    }
+    out
+}
+
+/// The nodes `seeds` reach through the direct bands of the pass, themselves
+/// included: `down` along the nodes each one reads, else along its readers.
+fn node_reach(pp: &ProductPass, seeds: Vec<String>, down: bool) -> HashSet<String> {
+    let mut nxt: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (o, es) in &pp.node_rows {
+        for en in es {
+            if !pp.is_node(&en.v) {
+                continue;
+            }
+            if down {
+                nxt.entry(o.as_str()).or_default().push(en.v.as_str());
+            } else {
+                nxt.entry(en.v.as_str()).or_default().push(o.as_str());
+            }
+        }
+    }
+    let mut out: HashSet<String> = HashSet::new();
+    let mut work = seeds;
+    while let Some(o) = work.pop() {
+        if out.contains(&o) {
+            continue;
+        }
+        if let Some(ns) = nxt.get(o.as_str()) {
+            work.extend(ns.iter().map(|x| x.to_string()));
+        }
+        out.insert(o);
+    }
+    out
+}
+
+/// The document variable a band list's column reads: a node's tangent, or
+/// an input of the axis.
+fn lookup<'m>(nodes: &'m IoMap, inputs: &'m IoMap, is_node: bool, v: &str) -> R<&'m str> {
+    if is_node {
+        io_name(nodes, v)
     } else {
-        return Ok(None);
-    };
-    let mut bodynames = names_of(std::iter::once(coef).chain(c2));
-    bodynames.extend(row_names(b));
-    scatter_term(
-        b,
-        coef,
-        &en.v,
-        ci,
-        &shape_of(ctx, &en.v),
-        Wrt::States,
-        g,
-        body,
-        &bodynames,
-        taken,
-        Some(ctx),
-    )
+        io_name(inputs, v)
+    }
+}
+
+/// A tangent `Σ a_k · dir[col_k]` over a row's bands `ks` (indices into
+/// `list`, coefficients `coefs`), written as §9.2 writes an output: `dir`
+/// the name a column reads (an input or a node's tangent) with its ghost
+/// rule's axis.
+fn gather_sum(
+    list: &[&JacEntry],
+    coefs: &[Expr],
+    ks: &[usize],
+    dir: impl Fn(&JacEntry) -> R<(String, Wrt)>,
+    ctx: &Ctx,
+    like: &str,
+    strong: impl Fn(&JacEntry) -> bool,
+) -> R<Value> {
+    let mut terms = Vec::new();
+    for &k in ks {
+        let (nm, axis) = dir(list[k])?;
+        if let Some(t) = jvp_term(list[k], &coefs[k], &nm, ctx, axis, strong(list[k]))? {
+            terms.push(t);
+        }
+    }
+    Ok(if terms.is_empty() {
+        zeros(&shape_of(ctx, like))
+    } else {
+        sfold("+", terms)
+    })
+}
+
+/// The entries' columns of a product document without an active recurrence:
+/// only the forcing-set check reads them (bands of another forcing set name
+/// columns no pass of this one has).
+fn check_entries(sv: &SysView, entries: &[JacEntry], wrt: Wrt, opts: &ProductOptions) -> R<()> {
+    let pre: IoMap = column_vars(sv, wrt, opts.forcing)?
+        .into_iter()
+        .map(|c| (c.clone(), c))
+        .collect();
+    check_columns(&pre, entries.iter().map(|en| en.v.as_str()), wrt)
 }
 
 // ── the documents ───────────────────────────────────────────────────────────
 
-/// The `J v` product document of spec §9.2 for the first-order `entries` on
-/// axis `wrt` (as [`crate::jacobian_bands_view`] gives them): a derived ESM
+/// The `J v` product document of spec §9.2 on axis `wrt`: a derived ESM
 /// document (model `"JvpEval"`) whose right-hand side, evaluated by an
 /// unmodified EarthSciAST evaluator at `(u, inputs, p, t)`, leaves `J v` in
 /// the derivative slots of its outputs. The consumer writes the inputs
 /// ([`JvpIo::v`]) into the evaluator's state slots beside the source states
 /// and reads the outputs ([`JvpIo::jvp`]) from `du`.
 ///
-/// `entries` must be built under the same forcing set as `opts.forcing`
-/// (`None` on both sides infers it): the document's columns come from
-/// `wrt` and `opts.forcing`, and an entry reading a variable outside them is
-/// refused. A column of that set the entries never read comes out zero.
+/// Without an active recurrence the document is built from the DIRECT bands
+/// of the axis's pass (§9.1), which this function computes itself: one
+/// tangent `_vdot_<o>` per observed the state rows reach, in dependency
+/// order. `entries` (the first-order entries, as
+/// [`crate::jacobian_bands_view`] gives them) are then no longer read for
+/// bands: they serve only the forcing-set check. They must be built under
+/// the same forcing set as `opts.forcing` (`None` on both sides infers it):
+/// the document's columns come from `wrt` and `opts.forcing`, and an entry
+/// reading a variable outside them is refused.
 ///
 /// Through an active recurrence (spec §4.5) the document is §9.7's tangent
-/// sweep over the extended system, which this function builds itself:
-/// `entries` then only serve that forcing-set check. Pass the extended
+/// sweep over the extended system, which this function also builds itself:
+/// `entries` again only serve that forcing-set check. Pass the extended
 /// system's rows ([`crate::extended_bands`]`(sv, wrt, forcing,
 /// None)?.rows`, whose columns may also be a recurrence) rather than the
 /// materialized bands, so the transfer recurrence is never composed.
@@ -907,21 +1199,51 @@ pub fn jvp_document(
     wrt: Wrt,
     opts: &ProductOptions,
 ) -> R<(Value, JvpIo)> {
-    let model = "JvpEval";
-    let ext = extended_for(sv, wrt, opts.forcing)?;
-    if !ext.recurrences.is_empty() {
+    let info = rec_info(sv)?;
+    if through_recurrence(&info, &targets(sv, wrt, opts.forcing, &info.obs)?) {
+        let ext = extended_for(sv, wrt, opts.forcing)?;
         check_sweep_columns(sv, &ext, entries, wrt, opts)?;
         return jvp_sweeps(sv, &ext, wrt, opts);
     }
-    // the entries' columns first: bands of another forcing set name
-    // intermediates no pass of this one has
-    let pre: IoMap = column_vars(sv, wrt, opts.forcing)?
-        .into_iter()
-        .map(|c| (c.clone(), c))
-        .collect();
-    check_columns(&pre, entries.iter().map(|en| en.v.as_str()), wrt)?;
-    let bands: Vec<&Band> = entries.iter().map(|en| &en.band).collect();
-    let (mut d, coefs) = product_base(sv, model, &bands, opts)?;
+    check_entries(sv, entries, wrt, opts)?;
+    let pp = product_pass(sv, wrt, opts.forcing, &info)?;
+    jvp_pass(sv, &pp, opts)
+}
+
+/// The `Jᵀ λ` product document of spec §9.3 (model `"VjpEval"`): as
+/// [`jvp_document`], with the cotangent inputs [`VjpIo::lam`] and the
+/// outputs [`VjpIo::vjp`]; without an active recurrence, one cotangent
+/// `_vbar_<o>` per observed the state rows reach, in reverse dependency
+/// order (the reverse sweep through the observed graph). An
+/// equality-filtered `faq` scatter: correct under any evaluator,
+/// linear-time only under one that implements §9.3's equality-filter
+/// scatter. `entries` serve only the forcing-set check and must agree with
+/// `opts.forcing`, as for [`jvp_document`], which also says what to pass
+/// through a recurrence.
+pub fn vjp_document(
+    sv: &SysView,
+    entries: &[JacEntry],
+    wrt: Wrt,
+    opts: &ProductOptions,
+) -> R<(Value, VjpIo)> {
+    let info = rec_info(sv)?;
+    if through_recurrence(&info, &targets(sv, wrt, opts.forcing, &info.obs)?) {
+        let ext = extended_for(sv, wrt, opts.forcing)?;
+        check_sweep_columns(sv, &ext, entries, wrt, opts)?;
+        return vjp_sweeps(sv, &ext, wrt, opts);
+    }
+    check_entries(sv, entries, wrt, opts)?;
+    let pp = product_pass(sv, wrt, opts.forcing, &info)?;
+    vjp_pass(sv, &pp, opts)
+}
+
+/// §9.2 over a pass without an active recurrence.
+fn jvp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, JvpIo)> {
+    let model = "JvpEval";
+    let wrt = pp.wrt;
+    let list = pp.band_list();
+    let bands: Vec<&Band> = list.iter().map(|en| &en.band).collect();
+    let (mut d, coefs) = product_base(sv, model, &bands, opts, Some(pp.st.ctx.clone()), false)?;
     let mut taken = doc_names(&d.doc, &d.model);
     let vin: IoMap = column_vars(sv, wrt, opts.forcing)?
         .into_iter()
@@ -930,6 +1252,11 @@ pub fn jvp_document(
             (c, nm)
         })
         .collect();
+    let vdot: IoMap = pp
+        .nodes
+        .iter()
+        .map(|o| (o.clone(), fresh(&mut taken, &format!("_vdot_{o}"))))
+        .collect();
     let out: IoMap = view_states(sv, &observed_defs(sv)?)
         .into_iter()
         .map(|r| {
@@ -937,18 +1264,35 @@ pub fn jvp_document(
             (r, nm)
         })
         .collect();
-    check_columns(&vin, entries.iter().map(|en| en.v.as_str()), wrt)?;
     for (c, nm) in &vin {
         d.declare(nm, c, None);
     }
-    let owner: Vec<&str> = entries.iter().map(|en| en.u.as_str()).collect();
+    let mut byrow: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (k, en) in list.iter().enumerate() {
+        byrow.entry(en.u.as_str()).or_default().push(k);
+    }
+    let dir = |en: &JacEntry| -> R<(String, Wrt)> {
+        let node = pp.is_node(&en.v);
+        let nm = lookup(&vdot, &vin, node, &en.v)?.to_string();
+        Ok((nm, if node { Wrt::States } else { wrt }))
+    };
+    for o in &pp.nodes {
+        let ks = byrow.get(o.as_str()).map_or(&[][..], Vec::as_slice);
+        let rhs = gather_sum(&list, &coefs, ks, dir, &d.ctx, o, |en| {
+            strong_gather(pp, en)
+        })?;
+        d.node(&vdot[o], o, rhs);
+    }
+    let owner: Vec<&str> = pp.rows.iter().map(|en| en.u.as_str()).collect();
     d.outputs(&out, &owner, |k, ctx| {
+        let (nm, axis) = dir(list[k])?;
         jvp_term(
-            &entries[k],
+            list[k],
             &coefs[k],
-            io_name(&vin, &entries[k].v)?,
+            &nm,
             ctx,
-            wrt,
+            axis,
+            strong_gather(pp, list[k]),
         )
     })?;
     let io = JvpIo {
@@ -959,33 +1303,13 @@ pub fn jvp_document(
     Ok((d.finish(model)?, io))
 }
 
-/// The `Jᵀ λ` product document of spec §9.3 (model `"VjpEval"`): as
-/// [`jvp_document`], with the cotangent inputs [`VjpIo::lam`] and the
-/// outputs [`VjpIo::vjp`]. An equality-filtered `faq` scatter: correct under
-/// any evaluator, linear-time only under one that implements §9.3's
-/// equality-filter scatter. `entries` and `opts.forcing` must agree, as for
-/// [`jvp_document`], which also says what to pass through a recurrence.
-pub fn vjp_document(
-    sv: &SysView,
-    entries: &[JacEntry],
-    wrt: Wrt,
-    opts: &ProductOptions,
-) -> R<(Value, VjpIo)> {
+/// §9.3 over a pass without an active recurrence.
+fn vjp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, VjpIo)> {
     let model = "VjpEval";
-    let ext = extended_for(sv, wrt, opts.forcing)?;
-    if !ext.recurrences.is_empty() {
-        check_sweep_columns(sv, &ext, entries, wrt, opts)?;
-        return vjp_sweeps(sv, &ext, wrt, opts);
-    }
-    // the entries' columns first: bands of another forcing set name
-    // intermediates no pass of this one has
-    let pre: IoMap = column_vars(sv, wrt, opts.forcing)?
-        .into_iter()
-        .map(|c| (c.clone(), c))
-        .collect();
-    check_columns(&pre, entries.iter().map(|en| en.v.as_str()), wrt)?;
-    let bands: Vec<&Band> = entries.iter().map(|en| &en.band).collect();
-    let (mut d, coefs) = product_base(sv, model, &bands, opts)?;
+    let wrt = pp.wrt;
+    let list = pp.band_list();
+    let bands: Vec<&Band> = list.iter().map(|en| &en.band).collect();
+    let (mut d, coefs) = product_base(sv, model, &bands, opts, Some(pp.st.ctx.clone()), false)?;
     let mut taken = doc_names(&d.doc, &d.model);
     let lam: IoMap = view_states(sv, &observed_defs(sv)?)
         .into_iter()
@@ -994,6 +1318,11 @@ pub fn vjp_document(
             (r, nm)
         })
         .collect();
+    let vbar: IoMap = pp
+        .rev
+        .iter()
+        .map(|o| (o.clone(), fresh(&mut taken, &format!("_vbar_{o}"))))
+        .collect();
     let out: IoMap = column_vars(sv, wrt, opts.forcing)?
         .into_iter()
         .map(|c| {
@@ -1001,21 +1330,43 @@ pub fn vjp_document(
             (c, nm)
         })
         .collect();
-    check_columns(&out, entries.iter().map(|en| en.v.as_str()), wrt)?;
     for (r, nm) in &lam {
         d.declare(nm, r, None);
     }
-    let owner: Vec<&str> = entries.iter().map(|en| en.v.as_str()).collect();
-    d.outputs(&out, &owner, |k, ctx| {
-        vjp_term(
-            &entries[k],
-            &coefs[k],
-            io_name(&lam, &entries[k].u)?,
-            ctx,
-            wrt,
-            &taken,
-        )
-    })?;
+    let gn = guarded_nodes(&list, &pp.rev);
+    let term = |k: usize, a: Wrt, ctx: &Ctx| -> R<Option<Value>> {
+        let en = list[k];
+        let cot = sread(
+            lookup(&vbar, &lam, pp.is_node(&en.u), &en.u)?,
+            rho(&en.band),
+        );
+        vjp_term_read(en, &coefs[k], cot, ctx, a, &taken, gn.contains(&en.u))
+    };
+    let mut bycol: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (k, en) in list.iter().enumerate() {
+        bycol.entry(en.v.as_str()).or_default().push(k);
+    }
+    for o in &pp.rev {
+        let mut terms = Vec::new();
+        for &k in bycol.get(o.as_str()).map_or(&[][..], Vec::as_slice) {
+            if let Some(t) = term(k, Wrt::States, &d.ctx)? {
+                terms.push(t);
+            }
+        }
+        let rhs = if terms.is_empty() {
+            zeros(&shape_of(&d.ctx, o))
+        } else {
+            sfold("+", terms)
+        };
+        d.node(&vbar[o], o, rhs);
+    }
+    let owner: Vec<(usize, &str)> = list
+        .iter()
+        .enumerate()
+        .filter(|(_, en)| !pp.is_node(&en.v))
+        .map(|(k, en)| (k, en.v.as_str()))
+        .collect();
+    d.outputs_at(&out, &owner, |k, ctx| term(k, wrt, ctx))?;
     let io = VjpIo {
         model: model.into(),
         lam,
@@ -1024,13 +1375,80 @@ pub fn vjp_document(
     Ok((d.finish(model)?, io))
 }
 
-/// The second-order product document of spec §9.4 for the axis pair `wrt`,
-/// the second-order `entries` (as [`crate::jacobian_bands2`] gives them) and
-/// `stages` stage pairs: its right-hand side leaves `g = ∇_{a2} Σᵢ μᵢᵀ J(u)
-/// wᵢ` (`∇_{a2} (Σᵢ wᵢ μᵢ)ᵀ f_t` on a time pair) in the derivative slots of
-/// its outputs. [`HvpForm::Symmetric`] (a `(states, states)` pair only)
-/// scatters by the first column instead (model `"HvpEvalSymmetric"`).
-/// `entries` and `opts.forcing` must agree, as for [`jvp_document`].
+// ── second order (§9.4) by forward-over-reverse through the nodes ──────────
+
+/// The second-order bands of a pair (§9.4): for each band of the first
+/// pass's band list, in order, the bands of its coefficient with respect to
+/// every column of the second pass it reads (a target or a column observed
+/// of that pass, in code-point order), nothing composed. The second pass's
+/// column observed a column index needs are inlined into the coefficient
+/// first.
+fn second_direct(p2: &ProductPass, list1: &[&JacEntry], ctx: &Ctx) -> R<Vec<JacEntry2>> {
+    let st2 = &p2.st;
+    let mut out = Vec::new();
+    for en in list1 {
+        let b = &en.band;
+        let n = b.cidx.len();
+        let b0 = if st2.inline.is_empty() {
+            b.clone()
+        } else {
+            let coef = with_layer(&ctx.refs, || {
+                crate::inline::inline_observed_aligned(
+                    &b.coef,
+                    &st2.inline,
+                    &mut None,
+                    &ctx.shapes,
+                    &st2.obs,
+                    &st2.scalars,
+                    &ctx.axes,
+                )
+            })
+            .map_err(|e| BandError(e.0))?;
+            Band { coef, ..b.clone() }
+        };
+        let mut xs: Vec<String> = free_variables(&b0.coef)
+            .into_iter()
+            .filter(|v| st2.targets.contains(v) || st2.cols.contains(v))
+            .collect();
+        xs.sort();
+        for x in &xs {
+            let occ = RefCell::new(OccIndex::new(x));
+            let mut sm = SimpMemo::default();
+            for y in merge_bands(coef_bands(&b0, x, ctx, &occ, &mut sm)?) {
+                out.push(JacEntry2 {
+                    u: en.u.clone(),
+                    v: en.v.clone(),
+                    w: x.clone(),
+                    band: normalize_band(&y),
+                    ncol: n,
+                });
+            }
+        }
+    }
+    if p2.wrt.has_columns() {
+        for en in &out {
+            if st2.targets.contains(&en.w) {
+                check_closed_col2(en)?;
+            }
+        }
+    }
+    intern_entries(out.iter_mut().map(|en| &mut en.band));
+    Ok(out)
+}
+
+/// The second-order product document of spec §9.4 for the axis pair `wrt`
+/// and `stages` stage pairs: its right-hand side leaves `g = ∇_{a2} Σᵢ μᵢᵀ
+/// J(u) wᵢ` (`∇_{a2} (Σᵢ wᵢ μᵢ)ᵀ f_t` on a time pair) in the derivative
+/// slots of its outputs. [`HvpForm::Symmetric`] (a `(states, states)` pair
+/// only) scatters by the first column instead (model `"HvpEvalSymmetric"`).
+///
+/// Without an active recurrence on either axis the contraction is formed
+/// forward-over-reverse through the observed graph from the direct bands of
+/// the two passes (§9.4), which this function computes itself: `entries`
+/// (the second-order entries, as [`crate::jacobian_bands2`] gives them) are
+/// then not read at all. Through an active recurrence the document is
+/// §9.7's sweeps, which read `entries`; they and `opts.forcing` must agree,
+/// as for [`jvp_document`].
 pub fn hvp_document(
     sv: &SysView,
     entries: &[JacEntry2],
@@ -1056,14 +1474,169 @@ pub fn hvp_document(
         HvpForm::Contract => "HvpEval",
         HvpForm::Symmetric => "HvpEvalSymmetric",
     };
-    if let Some((e1, e2)) = pair_extended(sv, (a1, a2), opts.forcing)? {
-        let e2 = e2.as_ref().unwrap_or(&e1);
-        return hvp_sweeps(sv, entries, (&e1, e2), (a1, a2), stages, form, model, opts);
+    let info = rec_info(sv)?;
+    let mut t12 = targets(sv, a1, opts.forcing, &info.obs)?;
+    t12.extend(targets(sv, a2, opts.forcing, &info.obs)?);
+    if !through_recurrence(&info, &t12) {
+        return hvp_reverse(sv, &info, (a1, a2), stages, form, model, opts);
     }
-    // the bands only, borrowed: a second-order band rides through the base
-    // and the hoisting as a first-order one (its `cidx` holds both columns)
-    let bands: Vec<&Band> = entries.iter().map(|en| &en.band).collect();
-    let (mut d, coefs) = product_base(sv, model, &bands, opts)?;
+    let Some((e1, e2)) = pair_extended(sv, (a1, a2), opts.forcing)? else {
+        return Err(BandError(
+            "no active recurrence on the pair: the contraction is the reverse sweep's".into(),
+        ));
+    };
+    let e2 = e2.as_ref().unwrap_or(&e1);
+    hvp_sweeps(sv, entries, (&e1, e2), (a1, a2), stages, form, model, opts)
+}
+
+/// The §9.4 contraction without an active recurrence: per stage, the
+/// tangent of the stage vector and the cotangent of the stage cotangent
+/// through the first pass's nodes; the second-order bands contracted with
+/// them, scattered by their second column (the first, `Symmetric`) onto an
+/// output or the second-order cotangent `_hbar_<o>` of a second-pass node,
+/// which that pass's direct bands carry back to its columns.
+fn hvp_reverse(
+    sv: &SysView,
+    info: &RecInfo,
+    (a1, a2): (Wrt, Wrt),
+    stages: usize,
+    form: HvpForm,
+    model: &str,
+    opts: &ProductOptions,
+) -> R<(Value, HvpIo)> {
+    let same = a1 == a2;
+    let mut p1 = product_pass(sv, a1, opts.forcing, info)?;
+    let mut p2o = if same {
+        None
+    } else {
+        Some(product_pass(sv, a2, opts.forcing, info)?)
+    };
+    let mut ctx = p1.st.ctx.clone();
+    if let Some(p2) = &p2o {
+        for (k, v) in &p2.st.ctx.shapes {
+            ctx.shapes.insert(k.clone(), v.clone());
+        }
+    }
+    let sym = form == HvpForm::Symmetric;
+    // the column each second-order band scatters by, and the one it gathers
+    let scat = |en: &JacEntry2| -> String {
+        if sym {
+            en.v.clone()
+        } else {
+            en.w.clone()
+        }
+    };
+    let gath = |en: &JacEntry2| -> String {
+        if sym {
+            en.w.clone()
+        } else {
+            en.v.clone()
+        }
+    };
+    let e2 = {
+        let list1 = p1.band_list();
+        second_direct(p2o.as_ref().unwrap_or(&p1), &list1, &ctx)?
+    };
+    // the second pass's nodes: those a second-order band scatters onto, and
+    // every node their direct bands reach in that pass
+    let rows2 = {
+        let st2 = match &mut p2o {
+            Some(p2) => &mut p2.st,
+            None => &mut p1.st,
+        };
+        let mut seeds: Vec<String> = e2
+            .iter()
+            .map(scat)
+            .filter(|c| st2.cols.contains(c))
+            .collect();
+        seeds.sort();
+        seeds.dedup();
+        node_closure(st2, &[], &seeds)?
+    };
+    let (_, rev2) = node_orders(&rows2)?;
+    let p1 = &p1;
+    let list1 = p1.band_list();
+    if sym {
+        for en in &e2 {
+            if p1.st.cols.contains(&en.w) && !p1.is_node(&en.w) {
+                return Err(BandError(format!(
+                    "second-order band of `{}` reads observed `{}`, which no first-order band \
+                     reaches (esm-jacobian-spec.md §9.4)",
+                    en.u, en.w
+                )));
+            }
+        }
+    }
+    // Only the tangents and cotangents the contraction reads (§9.4): the
+    // first-pass nodes a second-order band gathers, with every node they
+    // depend on, and the nodes that are a second-order band's row, with
+    // every node that reads them.
+    let tanset = node_reach(
+        p1,
+        e2.iter().map(gath).filter(|g| p1.is_node(g)).collect(),
+        true,
+    );
+    let cotset = node_reach(
+        p1,
+        e2.iter()
+            .filter(|en| p1.is_node(&en.u))
+            .map(|en| en.u.clone())
+            .collect(),
+        false,
+    );
+    let tnodes: Vec<&String> = p1.nodes.iter().filter(|o| tanset.contains(*o)).collect();
+    let cnodes: Vec<&String> = p1.rev.iter().filter(|o| cotset.contains(*o)).collect();
+    // the first list's bands they read: a tangent's own, and those onto a
+    // cotangent's node (indices into `list1`)
+    let sel: Vec<usize> = (0..list1.len())
+        .filter(|&k| tanset.contains(&list1[k].u) || cotset.contains(&list1[k].v))
+        .collect();
+    let pos: HashMap<usize, usize> = sel.iter().enumerate().map(|(i, &k)| (k, i)).collect();
+    // where each first-pass node's own bands start in `list1`
+    let mut start: HashMap<&str, usize> = HashMap::new();
+    let mut at = p1.rows.len();
+    for o in &p1.nodes {
+        start.insert(o.as_str(), at);
+        at += p1.node_rows[o].len();
+    }
+    // the back bands; when the passes are one, a node's bands are the first
+    // pass's, and those already listed are read from the first list
+    let mut back_src: Vec<(Option<usize>, &JacEntry)> = Vec::new();
+    for o in &rev2 {
+        if same && p1.is_node(o) {
+            let s0 = start[o.as_str()];
+            for j in 0..p1.node_rows[o].len() {
+                back_src.push((Some(s0 + j), list1[s0 + j]));
+            }
+        } else {
+            back_src.extend(rows2[o].iter().map(|en| (None, en)));
+        }
+    }
+    let in_sel = |k: &Option<usize>| k.is_some_and(|k| pos.contains_key(&k));
+    let n2 = e2.len();
+    let ns = sel.len();
+    let mut bands: Vec<&Band> = e2.iter().map(|en| &en.band).collect();
+    bands.extend(sel.iter().map(|&k| &list1[k].band));
+    bands.extend(
+        back_src
+            .iter()
+            .filter(|(k, _)| !in_sel(k))
+            .map(|(_, en)| &en.band),
+    );
+    let (mut d, coefs) = product_base(sv, model, &bands, opts, Some(ctx), false)?;
+    let c2s = &coefs[..n2];
+    let c1s = &coefs[n2..n2 + ns];
+    let mut back: Vec<(&JacEntry, &Expr)> = Vec::new();
+    let mut k2 = n2 + ns;
+    for (k, en) in &back_src {
+        match k.and_then(|k| pos.get(&k)) {
+            Some(&i) => back.push((en, &c1s[i])),
+            None => {
+                back.push((en, &coefs[k2]));
+                k2 += 1;
+            }
+        }
+    }
     let mut taken = doc_names(&d.doc, &d.model);
     let states = view_states(sv, &observed_defs(sv)?);
     let cols1 = if a1 == Wrt::Time {
@@ -1082,6 +1655,21 @@ pub fn hvp_document(
         mu.push(alloc(&states, "mu"));
         w.push(alloc(&cols1, "w"));
     }
+    let mut vdot: Vec<IoMap> = Vec::new();
+    let mut vbar: Vec<IoMap> = Vec::new();
+    for i in 1..=stages {
+        let mut alloc = |os: &[&String], tag: &str| -> IoMap {
+            os.iter()
+                .map(|o| ((*o).clone(), fresh(&mut taken, &format!("_{tag}{i}_{o}"))))
+                .collect()
+        };
+        vdot.push(alloc(&tnodes, "vdot"));
+        vbar.push(alloc(&cnodes, "vbar"));
+    }
+    let hbar: IoMap = rev2
+        .iter()
+        .map(|o| (o.clone(), fresh(&mut taken, &format!("_hbar_{o}"))))
+        .collect();
     let cols2 = match form {
         HvpForm::Contract => column_vars(sv, a2, opts.forcing)?,
         HvpForm::Symmetric => states,
@@ -1093,9 +1681,6 @@ pub fn hvp_document(
             (c, nm)
         })
         .collect();
-    if form == HvpForm::Contract {
-        check_columns(&out, entries.iter().map(|en| en.w.as_str()), a2)?;
-    }
     for (mi, wi) in mu.iter().zip(&w) {
         for (r, nm) in mi {
             d.declare(nm, r, None);
@@ -1104,21 +1689,228 @@ pub fn hvp_document(
             d.declare(nm, c, None);
         }
     }
-    let st = Stages { mu: &mu, w: &w };
-    match form {
-        HvpForm::Contract => {
-            let owner: Vec<&str> = entries.iter().map(|en| en.w.as_str()).collect();
-            d.outputs(&out, &owner, |k, ctx| {
-                hvp_term(&entries[k], &coefs[k], &st, ctx, (a1, a2), &taken)
-            })?;
+    let sel_e: Vec<&JacEntry> = sel.iter().map(|&k| list1[k]).collect();
+    let mut byrow: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut bycol: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (k, en) in sel_e.iter().enumerate() {
+        byrow.entry(en.u.as_str()).or_default().push(k);
+        bycol.entry(en.v.as_str()).or_default().push(k);
+    }
+    let node1 = |v: &str| p1.is_node(v);
+    // per stage, the cotangent at a row and the direction at a column
+    let cot = |i: usize, en: &JacEntry| -> R<Value> {
+        Ok(sread(
+            lookup(&vbar[i], &mu[i], node1(&en.u), &en.u)?,
+            rho(&en.band),
+        ))
+    };
+    let cot2 = |i: usize, en: &JacEntry2| -> R<Value> {
+        Ok(sread(
+            lookup(&vbar[i], &mu[i], node1(&en.u), &en.u)?,
+            rho(&en.band),
+        ))
+    };
+    let dirr = |i: usize, v: &str, ci: &[Expr]| -> R<Value> {
+        Ok(sread(lookup(&vdot[i], &w[i], node1(v), v)?, ser_all(ci)))
+    };
+    let strong1 = |en: &JacEntry| strong_gather(p1, en);
+    let g1 = guarded_nodes(&sel_e, &cnodes);
+    for i in 0..stages {
+        let dir = |en: &JacEntry| -> R<(String, Wrt)> {
+            let node = node1(&en.v);
+            let nm = lookup(&vdot[i], &w[i], node, &en.v)?.to_string();
+            Ok((nm, if node { Wrt::States } else { a1 }))
+        };
+        for o in &tnodes {
+            let ks = byrow.get(o.as_str()).map_or(&[][..], Vec::as_slice);
+            let rhs = gather_sum(&sel_e, c1s, ks, dir, &d.ctx, o, strong1)?;
+            d.node(&vdot[i][o.as_str()], o, rhs);
         }
-        HvpForm::Symmetric => {
-            let owner: Vec<&str> = entries.iter().map(|en| en.v.as_str()).collect();
-            d.outputs(&out, &owner, |k, ctx| {
-                hvp_sym_term(&entries[k], &coefs[k], &st, ctx, &taken)
-            })?;
+        for o in &cnodes {
+            let mut terms = Vec::new();
+            for &k in bycol.get(o.as_str()).map_or(&[][..], Vec::as_slice) {
+                let en = sel_e[k];
+                let strong = g1.contains(&en.u);
+                if let Some(t) = vjp_term_read(
+                    en,
+                    &c1s[k],
+                    cot(i, en)?,
+                    &d.ctx,
+                    Wrt::States,
+                    &taken,
+                    strong,
+                )? {
+                    terms.push(t);
+                }
+            }
+            let rhs = if terms.is_empty() {
+                zeros(&shape_of(&d.ctx, o))
+            } else {
+                sfold("+", terms)
+            };
+            d.node(&vbar[i][o.as_str()], o, rhs);
         }
     }
+    let node2 = |v: &str| rows2.contains_key(v);
+    // guards (§9.1): a second-order coefficient with a guard is strong over
+    // a node's tangent it multiplies, and a cotangent a guard can make zero
+    // is strong over the rest of its product
+    let sz = |c2: &Expr, z1: bool, x: Option<Value>, mut body: Value| -> Value {
+        if z1 {
+            body = strong_zero(ser_expr(c2), body);
+        }
+        match x {
+            None => body,
+            Some(x) => strong_zero(x, body),
+        }
+    };
+    let zc = |en: &JacEntry2, v: &str| holds_guard(&en.band.coef) && node1(v);
+    let term2 = |k: usize, ctx: &Ctx| -> R<Option<Value>> {
+        let en = &e2[k];
+        let b = &en.band;
+        let coef = &c2s[k];
+        let (ci, c2) = (en.col_idx(), en.col2_idx());
+        let mut bodynames = names_of(std::iter::once(coef).chain(ci).chain(c2));
+        bodynames.extend(row_names(b));
+        let gz = g1.contains(&en.u);
+        if !sym {
+            let mm = sfold(
+                "+",
+                (0..stages)
+                    .map(|i| {
+                        let p = sop("*", vec![cot2(i, en)?, dirr(i, &en.v, ci)?]);
+                        Ok(if gz { strong_zero(cot2(i, en)?, p) } else { p })
+                    })
+                    .collect::<R<_>>()?,
+            );
+            let shape1 = shape_of(ctx, &en.v);
+            let a = if node1(&en.v) { Wrt::States } else { a1 };
+            let g = if has_names(b) {
+                ghost_conjuncts(b, &en.v, ci, &shape1, a)?
+            } else if point_in_extent(b, &en.v, ci, &shape1, a)? {
+                Vec::new()
+            } else {
+                return Ok(None);
+            };
+            return scatter_term(
+                b,
+                coef,
+                &en.w,
+                c2,
+                &shape_of(ctx, &en.w),
+                if node2(&en.w) { Wrt::States } else { a2 },
+                g,
+                sz(
+                    coef,
+                    zc(en, &en.v),
+                    gz.then(|| mm.clone()),
+                    sop("*", vec![ser_expr(coef), mm.clone()]),
+                ),
+                &bodynames,
+                &taken,
+                Some(ctx),
+            );
+        }
+        let body = sfold(
+            "+",
+            (0..stages)
+                .map(|i| {
+                    let p = sop("*", vec![cot2(i, en)?, ser_expr(coef), dirr(i, &en.w, c2)?]);
+                    let x = if gz { Some(cot2(i, en)?) } else { None };
+                    Ok(sz(coef, zc(en, &en.w), x, p))
+                })
+                .collect::<R<_>>()?,
+        );
+        let shape2 = shape_of(ctx, &en.w);
+        let g = if has_names(b) {
+            ghost_conjuncts(b, &en.w, c2, &shape2, Wrt::States)?
+        } else if point_in_extent(b, &en.w, c2, &shape2, Wrt::States)? {
+            Vec::new()
+        } else {
+            return Ok(None);
+        };
+        scatter_term(
+            b,
+            coef,
+            &en.v,
+            ci,
+            &shape_of(ctx, &en.v),
+            Wrt::States,
+            g,
+            body,
+            &bodynames,
+            &taken,
+            Some(ctx),
+        )
+    };
+    // the second-pass nodes whose second-order cotangent a guard can make
+    // zero: a second-order band with a guard or read from a cotangent a
+    // guard can make zero lands on it, or a back band with a guard or read
+    // from such a node; the back terms read from it are strong in it
+    let mut g2: HashSet<String> = HashSet::new();
+    for o in &rev2 {
+        let hit = e2
+            .iter()
+            .any(|en| scat(en) == *o && (holds_guard(&en.band.coef) || g1.contains(&en.u)))
+            || back
+                .iter()
+                .any(|(en, _)| en.v == *o && (holds_guard(&en.band.coef) || g2.contains(&en.u)));
+        if hit {
+            g2.insert(o.clone());
+        }
+    }
+    let back_term = |k: usize, a: Wrt, ctx: &Ctx| -> R<Option<Value>> {
+        let (en, coef) = back[k];
+        let l = sread(io_name(&hbar, &en.u)?, rho(&en.band));
+        vjp_term_read(en, coef, l, ctx, a, &taken, g2.contains(&en.u))
+    };
+    let ctx = d.ctx.clone();
+    for o in &rev2 {
+        let mut terms = Vec::new();
+        for (k, en) in e2.iter().enumerate() {
+            if scat(en) != *o {
+                continue;
+            }
+            if let Some(t) = term2(k, &ctx)? {
+                terms.push(t);
+            }
+        }
+        for (k, (en, _)) in back.iter().enumerate() {
+            if en.v != *o {
+                continue;
+            }
+            if let Some(t) = back_term(k, Wrt::States, &ctx)? {
+                terms.push(t);
+            }
+        }
+        let rhs = if terms.is_empty() {
+            zeros(&shape_of(&ctx, o))
+        } else {
+            sfold("+", terms)
+        };
+        d.node(&hbar[o], o, rhs);
+    }
+    let scats: Vec<String> = e2.iter().map(scat).collect();
+    let mut owner: Vec<(usize, &str)> = scats
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| !node2(c))
+        .map(|(k, c)| (k, c.as_str()))
+        .collect();
+    owner.extend(
+        back.iter()
+            .enumerate()
+            .filter(|(_, (en, _))| !node2(&en.v))
+            .map(|(k, (en, _))| (n2 + k, en.v.as_str())),
+    );
+    let a_back = if sym { Wrt::States } else { a2 };
+    d.outputs_at(&out, &owner, |k, ctx| {
+        if k < n2 {
+            term2(k, ctx)
+        } else {
+            back_term(k - n2, a_back, ctx)
+        }
+    })?;
     let io = HvpIo {
         model: model.into(),
         mu,
@@ -1343,7 +2135,7 @@ fn cot_source(
             continue;
         }
         let l = cot_read(&en.band, &en.u, lam, rev, ext)?;
-        if let Some(t) = vjp_term_read(en, c, l, ctx, Wrt::States, taken)? {
+        if let Some(t) = vjp_term_read(en, c, l, ctx, Wrt::States, taken, false)? {
             terms.push(t);
         }
     }
@@ -1371,7 +2163,7 @@ fn jvp_sweeps(
     let model = "JvpEval";
     let all: Vec<&JacEntry> = ext.rows.iter().chain(&ext.rec_rows).collect();
     let bands: Vec<&Band> = all.iter().map(|en| &en.band).collect();
-    let (mut d, coefs) = product_base(sv, model, &bands, opts)?;
+    let (mut d, coefs) = product_base(sv, model, &bands, opts, None, true)?;
     let mut taken = doc_names(&d.doc, &d.model);
     let vin: IoMap = column_vars(sv, wrt, opts.forcing)?
         .into_iter()
@@ -1409,8 +2201,8 @@ fn jvp_sweeps(
     d.outputs(&out, &owner, |k, ctx| {
         let en = &ext.rows[k];
         match vdot.get(&en.v) {
-            Some(nm) => jvp_term(en, &coefs[k], nm, ctx, Wrt::States),
-            None => jvp_term(en, &coefs[k], io_name(&vin, &en.v)?, ctx, wrt),
+            Some(nm) => jvp_term(en, &coefs[k], nm, ctx, Wrt::States, false),
+            None => jvp_term(en, &coefs[k], io_name(&vin, &en.v)?, ctx, wrt, false),
         }
     })?;
     let io = JvpIo {
@@ -1430,7 +2222,7 @@ fn vjp_sweeps(
     let model = "VjpEval";
     let all: Vec<&JacEntry> = ext.rows.iter().chain(&ext.rec_rows).collect();
     let bands: Vec<&Band> = all.iter().map(|en| &en.band).collect();
-    let (mut d, coefs) = product_base(sv, model, &bands, opts)?;
+    let (mut d, coefs) = product_base(sv, model, &bands, opts, None, true)?;
     let mut taken = doc_names(&d.doc, &d.model);
     let lam: IoMap = view_states(sv, &observed_defs(sv)?)
         .into_iter()
@@ -1463,7 +2255,7 @@ fn vjp_sweeps(
     d.outputs(&out, &owner, |k, ctx| {
         let en = all[k];
         let l = cot_read(&en.band, &en.u, &lam, &vrev, ext)?;
-        vjp_term_read(en, &coefs[k], l, ctx, wrt, &taken)
+        vjp_term_read(en, &coefs[k], l, ctx, wrt, &taken, false)
     })?;
     let io = VjpIo {
         model: model.into(),
@@ -1506,7 +2298,7 @@ fn hvp_sweeps(
     if !shared {
         bands.extend(back.iter().map(|en| &en.band));
     }
-    let (mut d, coefs) = product_base(sv, model, &bands, opts)?;
+    let (mut d, coefs) = product_base(sv, model, &bands, opts, None, true)?;
     let n2 = entries.len();
     let c2s = &coefs[..n2];
     let c1s = &coefs[n2..n2 + first.len()];
@@ -1689,7 +2481,7 @@ fn hvp_sweeps(
     let back_term = |k: usize, ctx: &Ctx| -> R<Option<Value>> {
         let en = back[k];
         let l = cot_read(&en.band, &en.u, &IoMap::new(), &hrev, e2)?;
-        vjp_term_read(en, &cbs[k], l, ctx, axis(&en.v, a2), &taken)
+        vjp_term_read(en, &cbs[k], l, ctx, axis(&en.v, a2), &taken, false)
     };
     for rec in &e1.recurrences {
         let v = &rec.name;

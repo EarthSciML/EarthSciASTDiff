@@ -1652,7 +1652,7 @@ fn is_guard(e: &Expr) -> bool {
 /// it: `e` is a guard, a sum, difference, negation or product with such a
 /// term or factor, a quotient with such a numerator, or an `ifelse` with
 /// such a branch.
-fn holds_guard(e: &Expr) -> bool {
+pub(crate) fn holds_guard(e: &Expr) -> bool {
     if is_guard(e) {
         return true;
     }
