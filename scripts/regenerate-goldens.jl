@@ -301,6 +301,10 @@ for (name, wrt) in (
         ("pre_operator", (:states, :states)),
         ("recurrence_sweep", (:states, :states)),
         ("recurrence_sweep", (:states, :parameters)),
+        ("param_chain", (:states, :states)),
+        ("param_chain", (:states, :parameters)),
+        ("param_chain", (:time, :states)),
+        ("param_chain", (:time, :parameters)),
     )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     mname = first(keys(file.models))
@@ -329,7 +333,8 @@ for (name, wrt) in (
         ("array_ifelse_cells", :states),
         ("forcing_bracket", :forcing), ("forcing_bracket", :parameters),
         ("recurrence_sweep", :states), ("recurrence_sweep", :parameters),
-        ("pbl_rank1", :states),
+        ("pbl_rank1", :states), ("param_chain", :states), ("param_chain", :parameters),
+        ("gated_column", :states), ("guarded_quotient", :states),
     )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     tag = wrt == :states ? "" : ".$wrt"
@@ -360,6 +365,10 @@ for (name, wrt) in (
         ("recurrence_sweep", (:states, :parameters)),
         ("tgrad_data_fixed", (:states, :parameters)),
         ("tgrad_data_fixed", (:time, :parameters)),
+        ("param_chain", (:states, :states)),
+        ("param_chain", (:states, :parameters)),
+        ("param_chain", (:time, :states)),
+        ("param_chain", (:time, :parameters)),
     )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     forms = wrt == (:states, :states) ? (:contract, :symmetric) : (:contract,)

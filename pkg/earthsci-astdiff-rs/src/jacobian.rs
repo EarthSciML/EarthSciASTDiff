@@ -888,7 +888,7 @@ fn row_bands(
 /// is refused rather than emitted.
 /// The second column of a pair ([`crate::second_order`]) is held to the
 /// same rule.
-fn check_closed_columns(en: &JacEntry) -> Result<(), BandError> {
+pub(crate) fn check_closed_columns(en: &JacEntry) -> Result<(), BandError> {
     check_closed(&en.band, &en.band.cidx, |c| {
         format!(
             "column index {} of `{}` in the equation for `{}`",

@@ -127,7 +127,9 @@ Julia source map (`pkg/EarthSciASTDiff.jl/src/`):
   each observed differentiated once and its composed bands memoized; in
   full mode each band's coefficient is a named intermediate
   `_d<u|p|f>_<o>_<k>` over the names it reads (`_intermediates` finds
-  those a band list reads, time companions included). Never inline the
+  those a band list reads, time companions included). `_steps_direct_row`
+  / `_steps_direct!` give the DIRECT bands (nothing composed) that the
+  product documents read. Never inline the
   observed of these axes into rows again (Rust `steps.rs`, Python
   `steps.py`)
 - `recurrence.jl`   — causal recurrences (spec §4.5): recognition, the
@@ -143,7 +145,12 @@ Julia source map (`pkg/EarthSciASTDiff.jl/src/`):
 - `factorization.jl`— FactorizationPlan interface + block-diagonal LU plan
 - `products.jl`    — product documents (spec §9): `Jv`, `Jᵀλ` and the
   second-order contraction as derived ESM documents EarthSciAST evaluates
-  (`jvp_document` / `vjp_document` / `hvp_document`)
+  (`jvp_document` / `vjp_document` / `hvp_document`). Built from the DIRECT
+  bands of a pass (`_steps_direct_row`, never the composed named steps):
+  each column observed is a node with a tangent `_vdot_`, a cotangent
+  `_vbar_` (reverse sweep) and, second order, `_hbar_` (forward over
+  reverse), so a product stays the size of the right-hand side. Through an
+  active recurrence the §9.7 sweeps over the extended system instead
 - `scatter.jl`     — scatter plans (spec §8): band fields → lane blocks,
   sparse lane blocks, column bands, CSR; `bind_plan` checks one against a
   source (executing it is the consumer's)

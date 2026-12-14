@@ -1,0 +1,16 @@
+{
+  "esm": "2.6.0",
+  "metadata": {"name": "ProductMixedGamma"},
+  "models": {
+    "Mixed": {
+      "variables": {
+        "u": {"type": "unknown", "default": 1.0},
+        "p": {"type": "parameter", "default": 2.5}
+      },
+      "equations": [
+        {"lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+          "rhs": {"op": "+", "args": ["u", {"op": "gamma", "args": ["p"]}]}}
+      ]
+    }
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "esm": "2.4.0",
+  "metadata": {"name": "ProductShiftedRef"},
+  "index_sets": {"cell": {"kind": "interval", "size": 3}},
+  "models": {
+    "Stencil": {
+      "variables": {
+        "u": {"type": "unknown", "shape": ["cell"], "default": [1.0, 2.0, 3.0]}
+      },
+      "operators": {
+        "Identity": {"params": ["x"], "body": "x"},
+        "Cube": {"params": ["x"], "body": {"op": "*", "args": ["x", "x", "x"]}}
+      },
+      "equations": [
+        {"lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+          "rhs": {"op": "makearray", "args": [], "regions": [[[1, 2]], [[3, 3]]],
+            "values": [
+              {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": [1, 2]},
+                "expr": {"op": "apply_operator", "args": [], "name": "Cube", "bindings": {
+                  "x": {"op": "apply_operator", "args": [], "name": "Identity", "bindings": {
+                    "x": {"op": "index", "args": ["u", {"op": "+", "args": ["i", 1]}]}
+                  }}
+                }}},
+              0.0
+            ]}}
+      ]
+    }
+  }
+}

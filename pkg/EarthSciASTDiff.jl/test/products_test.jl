@@ -7,7 +7,7 @@
 # themselves (`*.jvals.json`, `*.hvals.json`), so no evaluator of this
 # package takes part. Kept in step with scripts/regenerate-goldens.jl.
 
-using EarthSciASTDiff: BandError, _jvp_document, _vjp_document, _hvp_document
+using EarthSciASTDiff: BandError
 
 const _PRODUCT_DIR = joinpath(@__DIR__, "..", "..", "..", "tests", "goldens")
 
@@ -22,6 +22,8 @@ const PRODUCT_AXES = (
     ("array_ifelse", :states),
     ("array_ifelse_cells", :states),
     ("forcing_bracket", :forcing), ("forcing_bracket", :parameters),
+    ("param_chain", :states), ("param_chain", :parameters),
+    ("gated_column", :states), ("guarded_quotient", :states),
 )
 _axistag(wrt::Symbol) = wrt == :states ? "" : ".$wrt"
 
@@ -61,21 +63,17 @@ _seed(n, a) = [sin(a * k + 0.4) for k in 1:n]
 @testset "product documents: goldens" begin
     for (name, wrt) in PRODUCT_AXES
         file = fixture("$name.esm")
-        sv = sysview(file, first(keys(file.models)))
-        entries = jacobian_bands(sv; wrt = wrt)
-        for (kind, build) in (("jvp", _jvp_document), ("vjp", _vjp_document))
-            doc, _ = build(sv, entries, wrt, nothing)
+        for (kind, build) in (("jvp", jvp_document), ("vjp", vjp_document))
+            doc, _ = build(file; wrt = wrt)
             @test stable_json(doc) ==
                 read(joinpath(_PRODUCT_DIR, "$name$(_axistag(wrt)).$kind.evaldoc.json"), String)
         end
     end
     for (name, wrt) in SECOND_ORDER
         file = fixture("$name.esm")
-        sv = sysview(file, first(keys(file.models)))
-        entries = jacobian_bands2(sv; wrt = wrt)
         forms = wrt == (:states, :states) ? (:contract, :symmetric) : (:contract,)
         for form in forms
-            doc, _ = _hvp_document(sv, entries, wrt, nothing, 2; form = form)
+            doc, _ = hvp_document(file; stages = 2, wrt = wrt, form = form)
             kind = form == :contract ? "hvp" : "hvp-sym"
             @test stable_json(doc) ==
                 read(joinpath(_PRODUCT_DIR, "$name.$(_pairtag(wrt)).$kind.evaldoc.json"), String)
@@ -170,12 +168,20 @@ end
         @test m["variables"][n] == Dict("type" => "unknown", "default" => 0.0, "shape" => ["x"])
     end
     rhs = only(eq["rhs"] for eq in m["equations"] if eq["lhs"] isa AbstractDict && eq["lhs"]["args"] == ["_vjp_u"])
-    # two entries, a left fold of their scatters, each filtered by its column
+    # two entries, a left fold of their terms; each column index is the row
+    # name shifted, so each term is §9.3's gather form: the row box shifted
+    # onto the column, no equality filter
     @test rhs["op"] == "+" && length(rhs["args"]) == 2
-    f = rhs["args"][1]
-    @test f["op"] == "faq" && f["output_idx"] == ["_j1"]
-    @test f["ranges"] == Dict("_j1" => [1, 8], "i" => [2, 7])
-    @test f["filter"]["op"] == "==" && f["filter"]["args"][2] == "_j1"
+    for a in rhs["args"]
+        @test a["op"] == "makearray" && a["values"][1] == 0.0
+        f = a["values"][2]
+        @test f["op"] == "faq" && f["output_idx"] == ["i"] && !haskey(f, "filter")
+        @test a["regions"][2] == [f["ranges"]["i"]]
+        @test f["ranges"]["i"] in ([1, 6], [3, 8])
+    end
+    # a column index that reads a contracted name keeps the scatter
+    co = vjp_document(fixture("contracting_observed.esm"))[1]
+    @test occursin("\"filter\"", stable_json(co))
     # names already taken get `_` appended
     sv = sysview(file, "Adv")
     d2 = EarthSciASTDiff.JSON3.read(read(joinpath(FIXTURES, "adv_interior.esm"), String), Dict{String, Any})
@@ -255,4 +261,118 @@ end
 
 @testset "jac_prototype keeps its docstring" begin
     @test occursin("freshly zeroed sparse prototype", string(@doc jac_prototype))
+end
+
+# The reverse sweep (spec §9.1): `param_chain` has N scalar parameters
+# feeding a scalar observed `s`, which feeds an L-level chain of array
+# observed read by four state rows. Each node's cotangent is formed once, so
+# a product document grows with the size of the right-hand side (each extra
+# parameter adds one term to `s`, each extra level one observed), never with
+# the number of parameters times the levels they reach.
+function _param_chain(N::Int, L::Int)
+    d = EarthSciASTDiff.JSON3.read(read(joinpath(FIXTURES, "param_chain.esm"), String), Dict{String, Any})
+    m = d["models"]["Chain"]
+    V = m["variables"]
+    for k in collect(keys(V))
+        (startswith(k, "k") || (startswith(k, "o") && k != "o")) && delete!(V, k)
+    end
+    for i in 1:N
+        V["k$i"] = Dict{String, Any}("type" => "parameter", "default" => round(0.3 + 0.11 * i; digits = 4))
+    end
+    for l in 1:L
+        V["o$l"] = Dict{String, Any}("type" => "unknown", "shape" => ["x"])
+    end
+    o(op, args...) = Dict{String, Any}("op" => op, "args" => Any[args...])
+    ix(v, i...) = o("index", v, i...)
+    faq(e) = Dict{String, Any}(
+        "op" => "faq", "args" => Any[], "output_idx" => ["i"],
+        "ranges" => Dict("i" => Dict("from" => "x")), "expr" => e
+    )
+    terms = Any[isodd(i) ? o("*", round(1 / i; digits = 6), "k$i", o("exp", o("*", -0.1, "k$i"))) : o("*", "k$i", "k$i") for i in 1:N]
+    push!(terms, o("*", 0.05, "t"))
+    eqs = Any[Dict{String, Any}("lhs" => "s", "rhs" => foldl((a, b) -> o("+", a, b), terms))]
+    push!(eqs, Dict{String, Any}("lhs" => "o1", "rhs" => faq(o("+", o("*", "s", ix("A", "i")), "k1"))))
+    for l in 2:L
+        p = ix("o$(l - 1)", "i")
+        rhs = iseven(l) ? o("+", o("*", p, o("exp", o("*", -0.2, p))), o("*", "s", p)) :
+            o("+", p, o("*", o("*", p, p), "k2"))
+        push!(eqs, Dict{String, Any}("lhs" => "o$l", "rhs" => faq(rhs)))
+    end
+    # the state equations, reading the last two levels and `o2`
+    for eq in m["equations"]
+        eq["lhs"] isa AbstractDict || continue
+        s = stable_json(eq)
+        s = replace(s, "\"o4\"" => "\"o$L\"", "\"o3\"" => "\"o$(L - 1)\"")
+        push!(eqs, EarthSciASTDiff.JSON3.read(s, Dict{String, Any}))
+    end
+    m["equations"] = eqs
+    return EarthSciAST.load_string(EarthSciASTDiff.JSON3.write(d))
+end
+
+@testset "product documents: a reverse sweep, sized by the right-hand side" begin
+    sz(doc) = length(stable_json(doc))
+    builds = (
+        f -> sz(first(vjp_document(f; wrt = :parameters))),
+        f -> sz(first(jvp_document(f; wrt = :parameters))),
+        f -> sz(first(hvp_document(f; stages = 1, wrt = (:states, :parameters)))),
+        f -> sz(first(hvp_document(f; stages = 1, wrt = (:time, :parameters)))),
+    )
+    sizes = Dict((N, L) => [g(_param_chain(N, L)) for g in builds] for N in (4, 16, 64), L in (4, 8))
+    for k in eachindex(builds)
+        # bytes per extra parameter: one term of `s` and its cotangent's
+        # read, the same at either chain length (a composed form adds a
+        # chain of L intermediates per parameter: thousands of bytes, growing
+        # with L)
+        slope(L) = (sizes[(64, L)][k] - sizes[(16, L)][k]) / 48
+        @test slope(4) < 600
+        @test slope(8) <= 1.05 * slope(4) + 10
+        @test (sizes[(16, 4)][k] - sizes[(4, 4)][k]) / 12 <= 1.05 * slope(4) + 10
+    end
+    # each extra level adds a constant amount, whatever the number of parameters
+    for N in (4, 64)
+        s4, s8, s16 = (first(builds)(_param_chain(N, L)) for L in (4, 8, 16))
+        @test (s16 - s8) <= 1.05 * 2 * (s8 - s4) + 100
+    end
+end
+
+@testset "product documents preserve structural zeros through sweeps" begin
+    file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "product_support.esm"))
+    doc, io = jvp_document(file; model_name = "Support")
+    val = _eval_product(doc, io.model, Dict(), Dict(io.v["u"] * "[1]" => 1.0), 0.0)
+    @test val(io.jvp["r"]) == 0.0
+    @test val(io.jvp["s"]) == 0.5
+
+    doc, io = vjp_document(file; model_name = "Support")
+    val = _eval_product(doc, io.model, Dict(), Dict(io.lam["s"] => 1.0, io.lam["r"] => 1.0), 0.0)
+    @test [val(io.vjp["u"] * "[$i]") for i in 1:2] == [0.5, 0.0]
+
+    for form in (:contract, :symmetric)
+        doc, io = hvp_document(file; model_name = "Support", stages = 1, form)
+        vals = Dict(
+            io.mu[1]["s"] => 1.0, io.mu[1]["r"] => 1.0, io.w[1]["u"] * "[1]" => 1.0,
+            io.w[1]["u"] * "[2]" => 1.0, io.w[1]["v"] * "[2]" => 1.0
+        )
+        val = _eval_product(doc, io.model, Dict(), vals, 0.0)
+        @test [val(io.hvp["u"] * "[$i]") for i in 1:2] == [-0.25, 0.0]
+        @test [val(io.hvp["v"] * "[$i]") for i in 1:2] == [0.0, 0.0]
+    end
+
+end
+
+@testset "mixed products differentiate only relevant second-axis rows" begin
+    if pkgversion(EarthSciAST) < v"0.17"
+        @test_skip "gamma needs esm 2.6.0"
+    else
+        file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "product_mixed_gamma.esm"))
+        doc, io = hvp_document(file; stages = 1, wrt = (:states, :parameters))
+        val = _eval_product(doc, io.model, Dict(), Dict(io.mu[1]["u"] => 1.0, io.w[1]["u"] => 1.0), 0.0)
+        @test val(io.hvp["p"]) == 0.0
+    end
+end
+
+@testset "product gather shifts nested operator bindings" begin
+    file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "product_shifted_ref.esm"))
+    doc, io = vjp_document(file; cse = false)
+    val = _eval_product(doc, io.model, Dict(), Dict(io.lam["u"] * "[$i]" => 1.0 for i in 1:3), 0.0)
+    @test [val(io.vjp["u"] * "[$i]") for i in 1:3] == [0.0, 12.0, 27.0]
 end

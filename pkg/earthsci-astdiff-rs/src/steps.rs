@@ -45,11 +45,12 @@ pub(crate) struct Steps {
     pub(crate) targets: HashSet<String>,
     pub(crate) cols: HashSet<String>,
     pub(crate) inline: HashMap<String, Expr>,
-    obs: HashMap<String, Expr>,
+    pub(crate) obs: HashMap<String, Expr>,
     pub(crate) ctx: Ctx,
     pub(crate) scalars: HashSet<String>,
     co: bool,
     composed: HashMap<String, Vec<JacEntry>>,
+    direct: HashMap<String, Vec<JacEntry>>,
     busy: HashSet<String>,
 }
 
@@ -96,6 +97,7 @@ pub(crate) fn steps_setup(
         scalars: scalars.clone(),
         co,
         composed: HashMap::new(),
+        direct: HashMap::new(),
         busy: HashSet::new(),
     })
 }
@@ -137,18 +139,7 @@ pub(crate) fn steps_row(
             bycol.entry(v.clone()).or_default().extend(bs);
             continue;
         }
-        // a kept observed is read with one index per dimension of its
-        // shape: another arity selects no cell, refused as inlining refuses
-        // it (steps.jl `_check_cell_read`)
-        if let Some(sh) = st.ctx.shapes.get(v) {
-            if let Some(b) = bs.iter().find(|b| b.cidx.len() != sh.len()) {
-                return Err(BandError(format!(
-                    "observed `{v}` of rank {} is read at a cell with {} indices",
-                    sh.len(),
-                    b.cidx.len()
-                )));
-            }
-        }
+        check_cell_read(&bs, v, &st.ctx)?;
         let inner = steps_composed(st, v)?;
         let mut ws: Vec<String> = inner.iter().map(|e| e.v.clone()).collect();
         ws.sort();
@@ -179,19 +170,76 @@ pub(crate) fn steps_row(
     Ok(out)
 }
 
-/// The composed bands of observed `o` onto the targets, computed once: the
-/// bands of `o`'s own row (its definition over its shape, as a companion
-/// row is written, §4.2) by [`steps_row`].
-pub(crate) fn steps_composed(st: &mut Steps, o: &str) -> R<Vec<JacEntry>> {
-    if let Some(hit) = st.composed.get(o) {
+/// A kept observed is read with one index per dimension of its shape:
+/// another arity selects no cell, refused as inlining refuses it (steps.jl
+/// `_check_cell_read`).
+fn check_cell_read(bs: &[Band], v: &str, ctx: &Ctx) -> R<()> {
+    if let Some(sh) = ctx.shapes.get(v) {
+        if let Some(b) = bs.iter().find(|b| b.cidx.len() != sh.len()) {
+            return Err(BandError(format!(
+                "observed `{v}` of rank {} is read at a cell with {} indices",
+                sh.len(),
+                b.cidx.len()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The DIRECT bands of one row (`rhs`, rows `u` of shape `shape_u`) onto
+/// the pass's columns, targets and column observed alike, nothing composed
+/// (§4.6's direct bands): what a product document reads (§9.1), each
+/// observed a node of it. Columns in code-point order, each column's bands
+/// merged and normalized (steps.jl `_steps_direct_row`).
+pub(crate) fn steps_direct_row(
+    st: &Steps,
+    u: &str,
+    rhs: &Expr,
+    inl: &HashMap<String, Expr>,
+    shape_u: &[i64],
+) -> R<Vec<JacEntry>> {
+    let mut obs_names = None;
+    let rhs =
+        crate::jacobian::inline_row(rhs, u, inl, &mut obs_names, &st.ctx, &st.obs, &st.scalars)?;
+    let mut hits: Vec<String> = free_variables(&rhs)
+        .into_iter()
+        .filter(|v| st.targets.contains(v) || st.cols.contains(v))
+        .collect();
+    hits.sort();
+    let mut out = Vec::new();
+    for v in &hits {
+        let bs: Vec<Band> = merge_bands(ref_bands(&rhs, v, &st.ctx, shape_u, st.co)?)
+            .iter()
+            .map(normalize_band)
+            .collect();
+        if !st.targets.contains(v) {
+            check_cell_read(&bs, v, &st.ctx)?;
+        }
+        out.extend(bs.into_iter().map(|band| JacEntry {
+            u: u.to_string(),
+            v: v.clone(),
+            band,
+        }));
+    }
+    Ok(out)
+}
+
+/// The direct bands of column observed `o`'s own row, computed once
+/// (steps.jl `_steps_direct!`).
+pub(crate) fn steps_direct(st: &mut Steps, o: &str) -> R<Vec<JacEntry>> {
+    if let Some(hit) = st.direct.get(o) {
         return Ok(hit.clone());
     }
-    if st.busy.contains(o) {
-        return Err(BandError(format!(
-            "cyclic observed definition through `{o}`"
-        )));
-    }
-    st.busy.insert(o.to_string());
+    let (rhs, inl, shape) = steps_obs_row(st, o);
+    let out = steps_direct_row(st, o, &rhs, &inl, &shape)?;
+    st.direct.insert(o.to_string(), out.clone());
+    Ok(out)
+}
+
+/// The row of observed `o` (its definition over its shape, as a companion
+/// row is written, §4.2): `(rhs, inlining map, shape)` (steps.jl
+/// `_steps_obs_row`).
+fn steps_obs_row(st: &Steps, o: &str) -> (Expr, HashMap<String, Expr>, Vec<i64>) {
     let shape = st.ctx.shapes.get(o).cloned().unwrap_or_default();
     let def = st.obs[o].clone();
     let mut inl = st.inline.clone();
@@ -223,6 +271,23 @@ pub(crate) fn steps_composed(st: &mut Steps, o: &str) -> R<Vec<JacEntry>> {
             rhs
         }
     };
+    (rhs, inl, shape)
+}
+
+/// The composed bands of observed `o` onto the targets, computed once: the
+/// bands of `o`'s own row (its definition over its shape, as a companion
+/// row is written, §4.2) by [`steps_row`].
+pub(crate) fn steps_composed(st: &mut Steps, o: &str) -> R<Vec<JacEntry>> {
+    if let Some(hit) = st.composed.get(o) {
+        return Ok(hit.clone());
+    }
+    if st.busy.contains(o) {
+        return Err(BandError(format!(
+            "cyclic observed definition through `{o}`"
+        )));
+    }
+    st.busy.insert(o.to_string());
+    let (rhs, inl, shape) = steps_obs_row(st, o);
     let out = steps_row(st, o, &rhs, &inl, &shape);
     st.busy.remove(o);
     let mut out = out?;

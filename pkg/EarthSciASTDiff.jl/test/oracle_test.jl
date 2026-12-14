@@ -178,13 +178,13 @@ end
     nopre(doc) = !occursin("\"Pre\"", stable_json(doc))
     entries = jacobian_bands(sv)
     @test nopre(first(EarthSciASTDiff._evaluation_document(sv, entries)))
-    @test nopre(first(EarthSciASTDiff._jvp_document(sv, entries, :states, nothing)))
-    @test nopre(first(EarthSciASTDiff._vjp_document(sv, entries, :states, nothing)))
+    @test nopre(first(jvp_document(file)))
+    @test nopre(first(vjp_document(file)))
     e2 = jacobian_bands2(sv; wrt = (:states, :states))
     @test !isempty(e2)
     @test nopre(Any[EarthSciASTDiff.serialize_band(en) for en in e2])
     for form in (:contract, :symmetric)
-        @test nopre(first(EarthSciASTDiff._hvp_document(sv, e2, (:states, :states), nothing, 2; form = form)))
+        @test nopre(first(hvp_document(file; stages = 2, wrt = (:states, :states), form = form)))
     end
     # the inliner lowers `Pre` with no observed to inline, nested and under
     # an `index`
