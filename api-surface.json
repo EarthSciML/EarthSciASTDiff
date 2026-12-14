@@ -142,7 +142,8 @@
         "julia": "hvp_document",
         "python": "hvp_document",
         "rust": "hvp_document"
-      }
+      },
+      "notes": "Rust also exposes `hvp_document_view` to build the second-order contraction directly from the view. `hvp_document` consumes caller-supplied bands, with the recurrence rules described in its API documentation."
     },
     {
       "name": "jac_entry",
@@ -249,7 +250,8 @@
         "julia": "jvp_document",
         "python": "jvp_document",
         "rust": "jvp_document"
-      }
+      },
+      "notes": "Rust also exposes `jvp_document_view` to build the tangent product directly from the view. `jvp_document` consumes caller-supplied bands, with the recurrence rules described in its API documentation."
     },
     {
       "name": "lu_fill",
@@ -428,7 +430,8 @@
         "julia": "vjp_document",
         "python": "vjp_document",
         "rust": "vjp_document"
-      }
+      },
+      "notes": "Rust also exposes `vjp_document_view` to build the transpose product directly from the view. `vjp_document` consumes caller-supplied bands, with the recurrence rules described in its API documentation."
     }
   ]
 }

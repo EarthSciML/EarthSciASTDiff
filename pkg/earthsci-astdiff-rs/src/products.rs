@@ -376,7 +376,8 @@ impl Doc<'_, '_> {
 /// `ctx` is the band context of the terms (a product pass's, with its column
 /// observed's extents; the view's when `None`). `inters` reads the named
 /// intermediates and time companions the coefficients read: only the §9.7
-/// sweeps' composed bands do, never a product pass's direct bands (§9.1).
+/// sweeps' composed bands and supplied entries do, never a product pass's
+/// direct bands (§9.1).
 fn product_base<'s, 'a>(
     sv: &'s SysView<'a>,
     name: &str,
@@ -1037,6 +1038,26 @@ fn scatter_term(
     taken: &HashSet<String>,
     ctx: Option<&Ctx>,
 ) -> R<Option<Value>> {
+    scatter_term_with_gather(
+        b, coef, out, ci, shape_o, wrt, conj, body, bodynames, taken, ctx, true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scatter_term_with_gather(
+    b: &Band,
+    coef: &Expr,
+    out: &str,
+    ci: &[Expr],
+    shape_o: &[i64],
+    wrt: Wrt,
+    conj: Vec<Conj>,
+    body: Value,
+    bodynames: &HashSet<String>,
+    taken: &HashSet<String>,
+    ctx: Option<&Ctx>,
+    prefer_gather: bool,
+) -> R<Option<Value>> {
     // the equality drops every ghost, but on the forcing axis a dropped
     // point is a lost gradient
     if wrt == Wrt::Forcing {
@@ -1045,10 +1066,12 @@ fn scatter_term(
     if !has_names(b) && shape_o.is_empty() {
         return Ok(closed_point(b)?.then_some(body));
     }
-    match gather_form(b, ci, shape_o, &conj, &body, bodynames) {
-        Gather::Scatter => {}
-        Gather::Empty => return Ok(None),
-        Gather::Form(g) => return Ok(Some(g)),
+    if prefer_gather {
+        match gather_form(b, ci, shape_o, &conj, &body, bodynames) {
+            Gather::Scatter => {}
+            Gather::Empty => return Ok(None),
+            Gather::Form(g) => return Ok(Some(g)),
+        }
     }
     let j = jnames(taken, b, coef, shape_o.len());
     let mut all = where_conj(b);
@@ -1685,82 +1708,72 @@ fn gather_sum(
     })
 }
 
-/// The entries' columns of a product document without an active recurrence:
-/// only the forcing-set check reads them (bands of another forcing set name
-/// columns no pass of this one has).
-fn check_entries(sv: &SysView, entries: &[JacEntry], wrt: Wrt, opts: &ProductOptions) -> R<()> {
-    let pre: IoMap = column_vars(sv, wrt, opts.forcing)?
-        .into_iter()
-        .map(|c| (c.clone(), c))
-        .collect();
-    check_columns(&pre, entries.iter().map(|en| en.v.as_str()), wrt)
-}
-
 // ── the documents ───────────────────────────────────────────────────────────
 
-/// The `J v` product document of spec §9.2 on axis `wrt`: a derived ESM
-/// document (model `"JvpEval"`) whose right-hand side, evaluated by an
-/// unmodified EarthSciAST evaluator at `(u, inputs, p, t)`, leaves `J v` in
-/// the derivative slots of its outputs. The consumer writes the inputs
-/// ([`JvpIo::v`]) into the evaluator's state slots beside the source states
-/// and reads the outputs ([`JvpIo::jvp`]) from `du`.
+/// The `J v` product document of spec §9.2 for the supplied first-order
+/// `entries` on axis `wrt`. A column that the entries never read comes out
+/// zero. Build the entries with the same forcing set as `opts.forcing`.
 ///
-/// Without an active recurrence the document is built from the DIRECT bands
-/// of the axis's pass (§9.1), which this function computes itself: one
-/// tangent `_vdot_<o>` per observed the state rows reach, in dependency
-/// order. `entries` (the first-order entries, as
-/// [`crate::jacobian_bands_view`] gives them) are then no longer read for
-/// bands: they serve only the forcing-set check. They must be built under
-/// the same forcing set as `opts.forcing` (`None` on both sides infers it):
-/// the document's columns come from `wrt` and `opts.forcing`, and an entry
-/// reading a variable outside them is refused.
-///
-/// Through an active recurrence (spec §4.5) the document is §9.7's tangent
-/// sweep over the extended system, which this function also builds itself:
-/// `entries` again only serve that forcing-set check. Pass the extended
-/// system's rows ([`crate::extended_bands`]`(sv, wrt, forcing,
-/// None)?.rows`, whose columns may also be a recurrence) rather than the
-/// materialized bands, so the transfer recurrence is never composed.
+/// Through an active recurrence the document uses the extended system's
+/// tangent sweep; the entries are checked for agreement with its columns.
+/// Use [`jvp_document_view`] to build the product without supplying entries.
 pub fn jvp_document(
     sv: &SysView,
     entries: &[JacEntry],
     wrt: Wrt,
     opts: &ProductOptions,
 ) -> R<(Value, JvpIo)> {
+    let ext = extended_for(sv, wrt, opts.forcing)?;
+    check_sweep_columns(sv, &ext, entries, wrt, opts)?;
+    let rows = if ext.recurrences.is_empty() {
+        entries
+    } else {
+        &ext.rows
+    };
+    jvp_sweeps(sv, &ext, rows, wrt, opts)
+}
+
+/// The `J v` product document of spec §9.2, computed from a system view.
+/// It builds the direct bands and sweeps the observed graph. For a recurrence
+/// it builds the extended system and runs the tangent sweep.
+pub fn jvp_document_view(sv: &SysView, wrt: Wrt, opts: &ProductOptions) -> R<(Value, JvpIo)> {
     let info = rec_info(sv)?;
     if through_recurrence(&info, &targets(sv, wrt, opts.forcing, &info.obs)?) {
         let ext = extended_for(sv, wrt, opts.forcing)?;
-        check_sweep_columns(sv, &ext, entries, wrt, opts)?;
-        return jvp_sweeps(sv, &ext, wrt, opts);
+        return jvp_sweeps(sv, &ext, &ext.rows, wrt, opts);
     }
-    check_entries(sv, entries, wrt, opts)?;
     let pp = product_pass(sv, wrt, opts.forcing, &info)?;
     jvp_pass(sv, &pp, opts)
 }
 
-/// The `Jᵀ λ` product document of spec §9.3 (model `"VjpEval"`): as
-/// [`jvp_document`], with the cotangent inputs [`VjpIo::lam`] and the
-/// outputs [`VjpIo::vjp`]; without an active recurrence, one cotangent
-/// `_vbar_<o>` per observed the state rows reach, in reverse dependency
-/// order (the reverse sweep through the observed graph). An
-/// equality-filtered `faq` scatter: correct under any evaluator,
-/// linear-time only under one that implements §9.3's equality-filter
-/// scatter. `entries` serve only the forcing-set check and must agree with
-/// `opts.forcing`, as for [`jvp_document`], which also says what to pass
-/// through a recurrence.
+/// The `Jᵀ λ` product document of spec §9.3 for the supplied first-order
+/// entries, with the same forcing-set and recurrence rules as [`jvp_document`].
+/// Use [`vjp_document_view`] to build the product without supplying entries.
 pub fn vjp_document(
     sv: &SysView,
     entries: &[JacEntry],
     wrt: Wrt,
     opts: &ProductOptions,
 ) -> R<(Value, VjpIo)> {
+    let ext = extended_for(sv, wrt, opts.forcing)?;
+    check_sweep_columns(sv, &ext, entries, wrt, opts)?;
+    let rows = if ext.recurrences.is_empty() {
+        entries
+    } else {
+        &ext.rows
+    };
+    vjp_sweeps(sv, &ext, rows, wrt, opts)
+}
+
+/// The `Jᵀ λ` product document of spec §9.3, computed from a system view.
+/// It builds the direct bands and sweeps the observed graph in reverse order.
+/// For a recurrence it builds the extended system and runs the adjoint sweep.
+pub fn vjp_document_view(sv: &SysView, wrt: Wrt, opts: &ProductOptions) -> R<(Value, VjpIo)> {
     let info = rec_info(sv)?;
     if through_recurrence(&info, &targets(sv, wrt, opts.forcing, &info.obs)?) {
         let ext = extended_for(sv, wrt, opts.forcing)?;
-        check_sweep_columns(sv, &ext, entries, wrt, opts)?;
-        return vjp_sweeps(sv, &ext, wrt, opts);
+        return vjp_sweeps(sv, &ext, &ext.rows, wrt, opts);
     }
-    check_entries(sv, entries, wrt, opts)?;
     let pp = product_pass(sv, wrt, opts.forcing, &info)?;
     vjp_pass(sv, &pp, opts)
 }
@@ -1969,22 +1982,40 @@ fn second_direct(st2: &Steps, a2: Wrt, list1: &[&JacEntry], ctx: &Ctx) -> R<Vec<
     Ok(out)
 }
 
-/// The second-order product document of spec §9.4 for the axis pair `wrt`
-/// and `stages` stage pairs: its right-hand side leaves `g = ∇_{a2} Σᵢ μᵢᵀ
-/// J(u) wᵢ` (`∇_{a2} (Σᵢ wᵢ μᵢ)ᵀ f_t` on a time pair) in the derivative
-/// slots of its outputs. [`HvpForm::Symmetric`] (a `(states, states)` pair
-/// only) scatters by the first column instead (model `"HvpEvalSymmetric"`).
-///
-/// Without an active recurrence on either axis the contraction is formed
-/// forward-over-reverse through the observed graph from the direct bands of
-/// the two passes (§9.4), which this function computes itself: `entries`
-/// (the second-order entries, as [`crate::jacobian_bands2`] gives them) are
-/// then not read at all. Through an active recurrence the document is
-/// §9.7's sweeps, which read `entries`; they and `opts.forcing` must agree,
-/// as for [`jvp_document`].
+/// The second-order product document of spec §9.4 for the supplied
+/// `entries`, evaluated on `stages` stage pairs. Build the entries with
+/// [`crate::jacobian_bands2_view`] on the same view and forcing set, or pass
+/// a subset to restrict the contraction. [`HvpForm::Symmetric`] scatters by
+/// the first column and requires a `(states, states)` pair.
+/// Use [`hvp_document_view`] to build the product without supplying entries.
 pub fn hvp_document(
     sv: &SysView,
     entries: &[JacEntry2],
+    wrt: (Wrt, Wrt),
+    stages: usize,
+    form: HvpForm,
+    opts: &ProductOptions,
+) -> R<(Value, HvpIo)> {
+    build_hvp_document(sv, Some(entries), wrt, stages, form, opts)
+}
+
+/// The second-order product document of spec §9.4, computed from a system
+/// view. It contracts the direct bands forward-over-reverse through the
+/// observed graph. For an active recurrence it builds the second-order bands
+/// and uses the extended system's sweeps.
+pub fn hvp_document_view(
+    sv: &SysView,
+    wrt: (Wrt, Wrt),
+    stages: usize,
+    form: HvpForm,
+    opts: &ProductOptions,
+) -> R<(Value, HvpIo)> {
+    build_hvp_document(sv, None, wrt, stages, form, opts)
+}
+
+fn build_hvp_document(
+    sv: &SysView,
+    entries: Option<&[JacEntry2]>,
     wrt: (Wrt, Wrt),
     stages: usize,
     form: HvpForm,
@@ -2007,19 +2038,34 @@ pub fn hvp_document(
         HvpForm::Contract => "HvpEval",
         HvpForm::Symmetric => "HvpEvalSymmetric",
     };
+    let pair = (a1, a2);
     let info = rec_info(sv)?;
     let mut t12 = targets(sv, a1, opts.forcing, &info.obs)?;
     t12.extend(targets(sv, a2, opts.forcing, &info.obs)?);
     if !through_recurrence(&info, &t12) {
-        return hvp_reverse(sv, &info, (a1, a2), stages, form, model, opts);
+        return match entries {
+            Some(entries) => {
+                let ext = ExtendedBands::default();
+                hvp_sweeps(sv, entries, (&ext, &ext), pair, stages, form, model, opts)
+            }
+            None => hvp_reverse(sv, &info, pair, stages, form, model, opts),
+        };
     }
-    let Some((e1, e2)) = pair_extended(sv, (a1, a2), opts.forcing)? else {
+    let Some((e1, e2)) = pair_extended(sv, pair, opts.forcing)? else {
         return Err(BandError(
             "no active recurrence on the pair: the contraction is the reverse sweep's".into(),
         ));
     };
     let e2 = e2.as_ref().unwrap_or(&e1);
-    hvp_sweeps(sv, entries, (&e1, e2), (a1, a2), stages, form, model, opts)
+    let computed;
+    let entries = match entries {
+        Some(entries) => entries,
+        None => {
+            computed = crate::jacobian_bands2_view(sv, pair, opts.forcing)?;
+            &computed
+        }
+    };
+    hvp_sweeps(sv, entries, (&e1, e2), pair, stages, form, model, opts)
 }
 
 /// The §9.4 contraction without an active recurrence: per stage, the
@@ -2714,11 +2760,12 @@ fn rec_names(taken: &mut HashSet<String>, ext: &ExtendedBands, tag: &str) -> IoM
 fn jvp_sweeps(
     sv: &SysView,
     ext: &ExtendedBands,
+    rows: &[JacEntry],
     wrt: Wrt,
     opts: &ProductOptions,
 ) -> R<(Value, JvpIo)> {
     let model = "JvpEval";
-    let all: Vec<&JacEntry> = ext.rows.iter().chain(&ext.rec_rows).collect();
+    let all: Vec<&JacEntry> = rows.iter().chain(&ext.rec_rows).collect();
     let bands: Vec<&Band> = all.iter().map(|en| &en.band).collect();
     let (mut d, coefs) = product_base(sv, model, &bands, opts, None, true)?;
     let mut taken = doc_names(&d.doc, &d.model);
@@ -2740,7 +2787,7 @@ fn jvp_sweeps(
     for (c, nm) in &vin {
         d.declare(nm, c, None);
     }
-    let nrow = ext.rows.len();
+    let nrow = rows.len();
     for rec in &ext.recurrences {
         let e = tangent(
             rec,
@@ -2754,9 +2801,9 @@ fn jvp_sweeps(
         )?;
         d.observe(&vdot[&rec.name], &rec.name, e);
     }
-    let owner: Vec<&str> = ext.rows.iter().map(|en| en.u.as_str()).collect();
+    let owner: Vec<&str> = rows.iter().map(|en| en.u.as_str()).collect();
     d.outputs(&out, &owner, |k, ctx| {
-        let en = &ext.rows[k];
+        let en = &rows[k];
         match vdot.get(&en.v) {
             Some(nm) => jvp_term(en, &coefs[k], nm, ctx, Wrt::States, false),
             None => jvp_term(en, &coefs[k], io_name(&vin, &en.v)?, ctx, wrt, false),
@@ -2773,11 +2820,12 @@ fn jvp_sweeps(
 fn vjp_sweeps(
     sv: &SysView,
     ext: &ExtendedBands,
+    rows: &[JacEntry],
     wrt: Wrt,
     opts: &ProductOptions,
 ) -> R<(Value, VjpIo)> {
     let model = "VjpEval";
-    let all: Vec<&JacEntry> = ext.rows.iter().chain(&ext.rec_rows).collect();
+    let all: Vec<&JacEntry> = rows.iter().chain(&ext.rec_rows).collect();
     let bands: Vec<&Band> = all.iter().map(|en| &en.band).collect();
     let (mut d, coefs) = product_base(sv, model, &bands, opts, None, true)?;
     let mut taken = doc_names(&d.doc, &d.model);
@@ -2800,7 +2848,7 @@ fn vjp_sweeps(
     for (r, nm) in &lam {
         d.declare(nm, r, None);
     }
-    let nrow = ext.rows.len();
+    let nrow = rows.len();
     for rec in &ext.recurrences {
         let v = &rec.name;
         let src = cot_source(v, &all, &coefs, &lam, &vrev, ext, &d.ctx, &taken)?;
@@ -2812,6 +2860,28 @@ fn vjp_sweeps(
     d.outputs(&out, &owner, |k, ctx| {
         let en = all[k];
         let l = cot_read(&en.band, &en.u, &lam, &vrev, ext)?;
+        if ext.recurrences.is_empty() {
+            // The supplied-band API keeps the equality scatter used by
+            // existing evaluators of these documents.
+            let coef = &coefs[k];
+            let b = &en.band;
+            let mut bodynames = free_variables(coef);
+            bodynames.extend(row_names(b));
+            return scatter_term_with_gather(
+                b,
+                coef,
+                &en.v,
+                &b.cidx,
+                &shape_of(ctx, &en.v),
+                wrt,
+                Vec::new(),
+                sop("*", vec![ser_expr(coef), l]),
+                &bodynames,
+                &taken,
+                Some(ctx),
+                false,
+            );
+        }
         vjp_term_read(en, &coefs[k], l, ctx, wrt, &taken, false)
     })?;
     let io = VjpIo {
@@ -2977,7 +3047,7 @@ fn hvp_sweeps(
                 } else {
                     return Ok(None);
                 };
-                scatter_term(
+                scatter_term_with_gather(
                     b,
                     coef,
                     &en.w,
@@ -2989,6 +3059,7 @@ fn hvp_sweeps(
                     &bodynames,
                     &taken,
                     Some(ctx),
+                    !e1.recurrences.is_empty(),
                 )
             }
             HvpForm::Symmetric => {
@@ -3011,7 +3082,7 @@ fn hvp_sweeps(
                 } else {
                     return Ok(None);
                 };
-                scatter_term(
+                scatter_term_with_gather(
                     b,
                     coef,
                     &en.v,
@@ -3023,6 +3094,7 @@ fn hvp_sweeps(
                     &bodynames,
                     &taken,
                     Some(ctx),
+                    !e1.recurrences.is_empty(),
                 )
             }
         }

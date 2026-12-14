@@ -12,8 +12,9 @@ use std::fs;
 
 use earthsci_ast::{esm_problem, rhs_program, Compiler, ProblemOptions};
 use earthsci_astdiff::{
-    column_names, hvp_document, jacobian_bands2, jacobian_bands_view, jacobian_columns,
-    jvp_document, stable_json, sysview, vjp_document, HvpForm, IoMap, ProductOptions, Wrt,
+    column_names, hvp_document, hvp_document_view, jacobian_bands2, jacobian_bands_view,
+    jacobian_columns, jvp_document, jvp_document_view, stable_json, sysview, vjp_document,
+    vjp_document_view, HvpForm, IoMap, ProductOptions, Wrt,
 };
 use serde_json::{json, Value};
 
@@ -107,12 +108,11 @@ fn product_goldens() {
     for (name, wrt) in PRODUCT_AXES {
         let file = load(name);
         let sv = sysview(&file, None).unwrap();
-        let entries = jacobian_bands_view(&sv, wrt, None).unwrap();
-        let (doc, _) = jvp_document(&sv, &entries, wrt, &opts).unwrap();
+        let (doc, _) = jvp_document_view(&sv, wrt, &opts).unwrap();
         let tag = axistag(wrt);
         let want = golden(&format!("{name}{tag}.jvp.evaldoc.json"));
         assert_eq!(stable_json(&doc), want, "jvp golden diverges: {name}{tag}");
-        let (doc, _) = vjp_document(&sv, &entries, wrt, &opts).unwrap();
+        let (doc, _) = vjp_document_view(&sv, wrt, &opts).unwrap();
         assert_eq!(
             stable_json(&doc),
             golden(&format!("{name}{tag}.vjp.evaldoc.json")),
@@ -122,9 +122,8 @@ fn product_goldens() {
     for (name, wrt) in SECOND_ORDER {
         let file = load(name);
         let sv = sysview(&file, None).unwrap();
-        let entries = jacobian_bands2(&file, None, wrt).unwrap();
         for &form in forms(wrt) {
-            let (doc, _) = hvp_document(&sv, &entries, wrt, 2, form, &opts).unwrap();
+            let (doc, _) = hvp_document_view(&sv, wrt, 2, form, &opts).unwrap();
             let kind = if form == HvpForm::Contract {
                 "hvp"
             } else {
@@ -283,9 +282,8 @@ fn jvp_vjp_against_value_goldens() {
             let v = seed(cols.len(), 1.3);
             let lam = seed(rows.len(), 0.7);
             let t = g["t"].as_f64().unwrap();
-            let entries = jacobian_bands_view(&sv, wrt, None).unwrap();
 
-            let (doc, io) = jvp_document(&sv, &entries, wrt, &opts).unwrap();
+            let (doc, io) = jvp_document_view(&sv, wrt, &opts).unwrap();
             let inputs = cols
                 .iter()
                 .zip(&v)
@@ -301,7 +299,7 @@ fn jvp_vjp_against_value_goldens() {
                 );
             }
 
-            let (doc, io) = vjp_document(&sv, &entries, wrt, &opts).unwrap();
+            let (doc, io) = vjp_document_view(&sv, wrt, &opts).unwrap();
             let inputs = rows
                 .iter()
                 .zip(&lam)
@@ -328,10 +326,9 @@ fn contraction_against_value_goldens() {
             serde_json::from_str(&golden(&format!("{name}.{}.hvals.json", pairtag(wrt)))).unwrap();
         let file = load(name);
         let sv = sysview(&file, None).unwrap();
-        let entries = jacobian_bands2(&file, None, wrt).unwrap();
         let pairs = gd["pairs"].as_array().unwrap();
         for &form in forms(wrt) {
-            let (doc, io) = hvp_document(&sv, &entries, wrt, pairs.len(), form, &opts).unwrap();
+            let (doc, io) = hvp_document_view(&sv, wrt, pairs.len(), form, &opts).unwrap();
             let mut inputs = HashMap::new();
             for (i, pr) in pairs.iter().enumerate() {
                 for (r, x) in pr["mu"].as_object().unwrap() {
@@ -408,8 +405,7 @@ fn product_form() {
     let opts = ProductOptions::default();
     let file = load("adv_interior");
     let sv = sysview(&file, None).unwrap();
-    let entries = jacobian_bands_view(&sv, Wrt::States, None).unwrap();
-    let (doc, io) = vjp_document(&sv, &entries, Wrt::States, &opts).unwrap();
+    let (doc, io) = vjp_document_view(&sv, Wrt::States, &opts).unwrap();
     assert_eq!(io.model, "VjpEval");
     assert_eq!(io.lam, IoMap::from([("u".into(), "_lam_u".into())]));
     assert_eq!(io.vjp, IoMap::from([("u".into(), "_vjp_u".into())]));
@@ -440,7 +436,7 @@ fn product_form() {
     // a column index that reads a contracted name keeps the scatter
     let co = load("contracting_observed");
     let svc = sysview(&co, None).unwrap();
-    let (dco, _) = vjp_document(&svc, &[], Wrt::States, &opts).unwrap();
+    let (dco, _) = vjp_document_view(&svc, Wrt::States, &opts).unwrap();
     assert!(stable_json(&dco).contains("\"filter\""));
     // names already taken get `_` appended
     let mut d2: Value = serde_json::from_str(
@@ -462,8 +458,7 @@ fn ifelse_guard_makes_every_reduced_name_occur() {
     // its column index: Jᵀλ's body must still mention it
     let file = load("contracting_observed");
     let sv = sysview(&file, None).unwrap();
-    let entries = jacobian_bands_view(&sv, Wrt::States, None).unwrap();
-    let (doc, io) = vjp_document(&sv, &entries, Wrt::States, &ProductOptions::default()).unwrap();
+    let (doc, io) = vjp_document_view(&sv, Wrt::States, &ProductOptions::default()).unwrap();
     let text = stable_json(rhs_of(&doc, &io.model, &io.vjp["u"]));
     assert!(text.contains("\"ifelse\""));
 }
@@ -493,6 +488,58 @@ fn product_refusals() {
         ..Default::default()
     };
     assert!(vjp_document(&sv, &entries, Wrt::Parameters, &agree).is_ok());
+}
+
+#[test]
+fn rust_products_use_the_supplied_entries() {
+    use common::docvals::{DocEval, Env};
+
+    let file = earthsci_ast::load_document(&json!({
+        "esm": "1.1.0",
+        "metadata": {"name": "Supplied entries"},
+        "models": {"M": {
+            "variables": {"u": {"type": "unknown", "default": 2.0}},
+            "equations": [
+                {"lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+                 "rhs": {"op": "*", "args": ["u", "u"]}}
+            ]
+        }}
+    }))
+    .unwrap();
+    let sv = sysview(&file, None).unwrap();
+    let opts = ProductOptions::default();
+    let env = Env {
+        states: HashMap::from([("u".into(), json!(2.0))]),
+        params: HashMap::new(),
+        t: 0.0,
+    };
+
+    let (doc, io) = jvp_document(&sv, &[], Wrt::States, &opts).unwrap();
+    let (full, fi) = jvp_document_view(&sv, Wrt::States, &opts).unwrap();
+    for (d, i, expected) in [(&doc, &io, 0.0), (&full, &fi, 12.0)] {
+        let ev = DocEval::new(d, &i.model, &env);
+        let du = ev.call(&HashMap::from([(i.v["u"].clone(), 3.0)]));
+        assert_eq!(du.at(&i.jvp["u"]), expected);
+    }
+
+    let (doc, io) = vjp_document(&sv, &[], Wrt::States, &opts).unwrap();
+    let (full, fi) = vjp_document_view(&sv, Wrt::States, &opts).unwrap();
+    for (d, i, expected) in [(&doc, &io, 0.0), (&full, &fi, 12.0)] {
+        let ev = DocEval::new(d, &i.model, &env);
+        let du = ev.call(&HashMap::from([(i.lam["u"].clone(), 3.0)]));
+        assert_eq!(du.at(&i.vjp["u"]), expected);
+    }
+
+    let (doc, io) = hvp_document(&sv, &[], SS, 1, HvpForm::Contract, &opts).unwrap();
+    let (full, fi) = hvp_document_view(&sv, SS, 1, HvpForm::Contract, &opts).unwrap();
+    for (d, i, expected) in [(&doc, &io, 0.0), (&full, &fi, 6.0)] {
+        let ev = DocEval::new(d, &i.model, &env);
+        let du = ev.call(&HashMap::from([
+            (i.mu[0]["u"].clone(), 1.0),
+            (i.w[0]["u"].clone(), 3.0),
+        ]));
+        assert_eq!(du.at(&i.hvp["u"]), expected);
+    }
 }
 
 // ── the reverse sweep (spec §9.1) ───────────────────────────────────────────
@@ -599,11 +646,10 @@ fn a_reverse_sweep_sized_by_the_right_hand_side() {
     let build = |k: usize, f: &earthsci_ast::EsmFile| -> f64 {
         let sv = sysview(f, None).unwrap();
         match k {
-            0 => sz(vjp_document(&sv, &[], Wrt::Parameters, &opts).unwrap().0),
-            1 => sz(jvp_document(&sv, &[], Wrt::Parameters, &opts).unwrap().0),
-            2 => sz(hvp_document(
+            0 => sz(vjp_document_view(&sv, Wrt::Parameters, &opts).unwrap().0),
+            1 => sz(jvp_document_view(&sv, Wrt::Parameters, &opts).unwrap().0),
+            2 => sz(hvp_document_view(
                 &sv,
-                &[],
                 (Wrt::States, Wrt::Parameters),
                 1,
                 HvpForm::Contract,
@@ -611,9 +657,8 @@ fn a_reverse_sweep_sized_by_the_right_hand_side() {
             )
             .unwrap()
             .0),
-            _ => sz(hvp_document(
+            _ => sz(hvp_document_view(
                 &sv,
-                &[],
                 (Wrt::Time, Wrt::Parameters),
                 1,
                 HvpForm::Contract,

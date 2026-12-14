@@ -2218,8 +2218,13 @@ for a lifted system.
 ## 9. Product documents (PROPOSED)
 
 **Status: PROPOSED. Produced by the Julia reference (`jvp_document`,
-`vjp_document`, `hvp_document`) and, byte-identically, by the Rust and
-Python bindings, with goldens (§9.6), through a recurrence (§9.7) included.** Any change to the text below lands with its goldens.
+`vjp_document`, `hvp_document`) and, byte-identically, by the Python
+binding and Rust's `jvp_document_view`, `vjp_document_view`, and
+`hvp_document_view`, with goldens (§9.6), through a recurrence (§9.7)
+included.** Any change to the text below lands with its goldens. Rust also
+exposes product builders that take explicit bands. Their contraction uses the
+supplied bands and the equality-filter scatter, with the existing §9.7 rules
+for active recurrences.
 
 A consumer needs more than the coefficients: an implicit integrator applies
 `J` and `Jᵀ` to vectors, and an adjoint contracts the second-order bands

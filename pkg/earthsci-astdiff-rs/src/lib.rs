@@ -49,7 +49,8 @@ pub use jacobian::{
     JacEntry, StructureBand, StructureEntry, Wrt,
 };
 pub use products::{
-    hvp_document, jvp_document, vjp_document, HvpForm, HvpIo, IoMap, JvpIo, ProductOptions, VjpIo,
+    hvp_document, hvp_document_view, jvp_document, jvp_document_view, vjp_document,
+    vjp_document_view, HvpForm, HvpIo, IoMap, JvpIo, ProductOptions, VjpIo,
 };
 pub use recurrence::{auxiliary, recurrences, transfer_definition, ExtendedBands, Recurrence};
 pub use rules::{dscalar, DerivativeRuleError};
