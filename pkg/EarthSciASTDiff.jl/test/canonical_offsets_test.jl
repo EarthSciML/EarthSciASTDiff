@@ -74,7 +74,8 @@ _offsets_cidx(entries) = Set(stable_json(serialize_band(en)["col_idx"]) for en i
 end
 
 @testset "canonical offsets: _canon_index" begin
-    ci = EarthSciASTDiff._canon_index
+    box = Dict("i" => (1, 10))
+    ci(e) = EarthSciASTDiff._canon_index(e, box)
     V, I = EarthSciASTDiff.VarExpr, EarthSciASTDiff.IntExpr
     o(op, a...) = EarthSciASTDiff.op(op, a...)
     same(a, b) = EarthSciASTDiff.skey(a) == EarthSciASTDiff.skey(b)
@@ -89,4 +90,34 @@ end
     for e in (V("i"), I(3), o("+", V("i"), V("j")), o("*", I(2), V("i")), o("-", I(1), V("i")))
         @test ci(e) === e
     end
+end
+
+@testset "canonical offsets: common merge and point evaluation" begin
+    file = EarthSciAST.load_string(read(joinpath(@__DIR__, "../../../tests/support/canonical_offsets.esm"), String))
+    for model in ("mixed", "lossy", "fractional", "operators")
+        sv = sysview(file, model)
+        canon = jacobian_bands(sv; coefficients = false, canonical_offsets = true)
+        plain = jacobian_bands(sv; coefficients = false)
+        fresh = jacobian_bands(sysview(file, model); coefficients = false)
+        @test _offsets_cidx(plain) == _offsets_cidx(fresh)
+        @test length(plain) == length(fresh)
+        @test _offsets_points(canon) == _offsets_points(plain)
+        if model in ("mixed", "operators")
+            @test length(canon) == length(plain) == 1
+            @test _offsets_cidx(canon) != _offsets_cidx(plain)
+        elseif model == "lossy"
+            @test ("u/u", [3], [4]) in _offsets_points(plain)
+            @test _offsets_cidx(canon) == _offsets_cidx(plain)
+        else
+            @test ("u/u", [1], [2]) in _offsets_points(plain)
+        end
+    end
+end
+
+@testset "canonical offsets: recurrence points" begin
+    file = EarthSciAST.load_path(joinpath(@__DIR__, "../../../tests/valid/recurrence_sweep.esm"))
+    sv = sysview(file, "RecurrenceSweep")
+    canon = jacobian_bands(sv; coefficients = false, canonical_offsets = true)
+    plain = jacobian_bands(sv; coefficients = false)
+    @test _offsets_points(canon) == _offsets_points(plain)
 end

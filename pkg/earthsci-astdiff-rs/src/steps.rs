@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use earthsci_ast::{free_variables, Expr};
 
 use crate::bands::{merge_bands, normalize_band, placeholder, Band, BandError, Ctx};
-use crate::clip::RIdx;
+use crate::clip::{canon_index, exact_index_magnitude, index_box, RIdx};
 use crate::companions::{faq_over, index_of, obs_extents, region_array, row_names_of};
 use crate::emit::serialize_band;
 use crate::helpers::stable_json;
@@ -32,8 +32,9 @@ type R<T> = Result<T, BandError>;
 /// columns; `cols` the observed that move with them and are columns too
 /// (those a column index does not need inlined); `inline` the pass's
 /// inlining map (the observed a column index reads); `ctx` the band context
-/// with every column's extents; `composed[o]` the bands of observed `o` onto
-/// the targets once composed, each coefficient (full mode) a read of the
+/// with every column's extents; `composed` and `composed_canonical` the bands
+/// of each observed onto the targets, memoized by offset mode. Each
+/// coefficient (full mode) is a read of the
 /// band's named intermediate; `letter` the axis letter of the intermediates'
 /// names; `inters` every intermediate named so far, name → (observed,
 /// definition, contracted dimensions added); `taken` the names an
@@ -49,7 +50,9 @@ pub(crate) struct Steps {
     pub(crate) ctx: Ctx,
     pub(crate) scalars: HashSet<String>,
     co: bool,
+    pub(crate) canonical_offsets: bool,
     composed: HashMap<String, Vec<JacEntry>>,
+    composed_canonical: HashMap<String, Vec<JacEntry>>,
     busy: HashSet<String>,
 }
 
@@ -95,7 +98,9 @@ pub(crate) fn steps_setup(
         ctx: ctx2,
         scalars: scalars.clone(),
         co,
+        canonical_offsets: false,
         composed: HashMap::new(),
+        composed_canonical: HashMap::new(),
         busy: HashSet::new(),
     })
 }
@@ -111,6 +116,17 @@ pub(crate) fn steps_row(
     rhs: &Expr,
     inl: &HashMap<String, Expr>,
     shape_u: &[i64],
+) -> R<Vec<JacEntry>> {
+    steps_row_in(st, u, rhs, inl, shape_u, st.canonical_offsets)
+}
+
+pub(crate) fn steps_row_in(
+    st: &mut Steps,
+    u: &str,
+    rhs: &Expr,
+    inl: &HashMap<String, Expr>,
+    shape_u: &[i64],
+    canonical_offsets: bool,
 ) -> R<Vec<JacEntry>> {
     let mut obs_names = None;
     // inlined, and the operands of a whole-array term aligned with `u` by
@@ -149,7 +165,16 @@ pub(crate) fn steps_row(
                 )));
             }
         }
-        let inner = steps_composed(st, v)?;
+        // A canonical inner band is equivalent at integer index bindings.
+        // Keep the original spelling if this read can substitute other values.
+        let exact = canonical_offsets
+            && bs.iter().all(|b| {
+                let bounds = index_box(b);
+                b.cidx
+                    .iter()
+                    .all(|c| exact_index_magnitude(c, &bounds).is_some())
+            });
+        let inner = steps_composed_in(st, v, exact)?;
         let mut ws: Vec<String> = inner.iter().map(|e| e.v.clone()).collect();
         ws.sort();
         ws.dedup();
@@ -167,7 +192,16 @@ pub(crate) fn steps_row(
         }
     }
     let mut out = Vec::new();
-    for (w, bs) in bycol {
+    for (w, mut bs) in bycol {
+        // Direct and composed bands must use the same column spelling.
+        if canonical_offsets {
+            for b in &mut bs {
+                let bounds = index_box(b);
+                for c in &mut b.cidx {
+                    *c = canon_index(c, &bounds);
+                }
+            }
+        }
         for b in merge_bands(steps_combine(bs, st.co)) {
             out.push(JacEntry {
                 u: u.to_string(),
@@ -183,7 +217,16 @@ pub(crate) fn steps_row(
 /// bands of `o`'s own row (its definition over its shape, as a companion
 /// row is written, §4.2) by [`steps_row`].
 pub(crate) fn steps_composed(st: &mut Steps, o: &str) -> R<Vec<JacEntry>> {
-    if let Some(hit) = st.composed.get(o) {
+    steps_composed_in(st, o, st.canonical_offsets)
+}
+
+fn steps_composed_in(st: &mut Steps, o: &str, canonical_offsets: bool) -> R<Vec<JacEntry>> {
+    let composed = if canonical_offsets {
+        &st.composed_canonical
+    } else {
+        &st.composed
+    };
+    if let Some(hit) = composed.get(o) {
         return Ok(hit.clone());
     }
     if st.busy.contains(o) {
@@ -223,13 +266,18 @@ pub(crate) fn steps_composed(st: &mut Steps, o: &str) -> R<Vec<JacEntry>> {
             rhs
         }
     };
-    let out = steps_row(st, o, &rhs, &inl, &shape);
+    let out = steps_row_in(st, o, &rhs, &inl, &shape, canonical_offsets);
     st.busy.remove(o);
     let mut out = out?;
     if st.co {
         out = steps_name(st, o, &shape, out);
     }
-    st.composed.insert(o.to_string(), out.clone());
+    let composed = if canonical_offsets {
+        &mut st.composed_canonical
+    } else {
+        &mut st.composed
+    };
+    composed.insert(o.to_string(), out.clone());
     Ok(out)
 }
 

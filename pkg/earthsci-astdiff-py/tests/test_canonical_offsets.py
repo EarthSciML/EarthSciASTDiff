@@ -3,6 +3,7 @@ composed through a chain of observed stencils are written one way, so
 composites reading the same cells merge. The points are the default's."""
 
 import json
+from pathlib import Path
 
 import earthsci_ast as ea
 import pytest
@@ -89,11 +90,45 @@ def _o(op, *args):
 
 
 def test_canon_index():
-    assert canon_index(_o("-", _o("+", _o("+", "i", 1), 1), 1)) == _o("+", "i", 1)
-    assert canon_index(_o("+", _o("-", "i", 1), 1)) == "i"
-    assert canon_index(_o("+", "i", -2)) == _o("-", "i", 2)
-    assert canon_index(_o("-", _o("-", "i", 1), 2)) == _o("-", "i", 3)
+    box = {"i": (1, 10)}
+
+    def ci(e):
+        return canon_index(e, box)
+
+    assert ci(_o("-", _o("+", _o("+", "i", 1), 1), 1)) == _o("+", "i", 1)
+    assert ci(_o("+", _o("-", "i", 1), 1)) == "i"
+    assert ci(_o("+", "i", -2)) == _o("-", "i", 2)
+    assert ci(_o("-", _o("-", "i", 1), 2)) == _o("-", "i", 3)
     e = _o("+", "i", 2)
-    assert canon_index(e) is e
+    assert ci(e) is e
     for e in ("i", 3, _o("+", "i", "j"), _o("*", 2, "i"), _o("-", 1, "i")):
-        assert canon_index(e) is e
+        assert ci(e) is e
+
+
+@pytest.mark.parametrize("model", ["mixed", "lossy", "fractional"])
+def test_canonical_offsets_use_common_merge_and_keep_point_values(model):
+    fixture = Path(__file__).resolve().parents[3] / "tests" / "support" / "canonical_offsets.esm"
+    file = ea.load_path(str(fixture))
+    sv = sysview(file, model)
+    canon = jacobian_bands(sv, coefficients=False, canonical_offsets=True)
+    plain = jacobian_bands(sv, coefficients=False)
+    fresh = jacobian_bands(sysview(file, model), coefficients=False)
+    assert _cidx(plain) == _cidx(fresh)
+    assert len(plain) == len(fresh)
+    assert _points(canon) == _points(plain)
+    if model == "mixed":
+        assert len(canon) == len(plain) == 1
+        assert _cidx(canon) != _cidx(plain)
+    elif model == "lossy":
+        assert ("u/u", (3,), (4,)) in _points(plain)
+        assert _cidx(canon) == _cidx(plain)
+    else:
+        assert ("u/u", (1,), (2,)) in _points(plain)
+
+
+def test_canonical_offsets_keep_recurrence_points(valid_dir):
+    file = ea.load_path(str(valid_dir / "recurrence_sweep.esm"))
+    sv = sysview(file, "RecurrenceSweep")
+    canon = jacobian_bands(sv, coefficients=False, canonical_offsets=True)
+    plain = jacobian_bands(sv, coefficients=False)
+    assert _points(canon) == _points(plain)

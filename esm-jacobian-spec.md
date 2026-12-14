@@ -147,19 +147,24 @@ two equations of one state stay apart even where one's entries of a column
 meet the next one's.
 
 **Canonical offsets (optional).** A producer MAY offer, as an option of
-this mode that is off by default, to write each column index that
-composition through the observed graph gives, and that is in integer
-arithmetic `x + k` in a single name `x` (`k` an integer), canonically: `x`
-for `k = 0`, `x + k` for `k > 0`, `x - |k|` for `k < 0`. Simplification
-does not collect integer constants (`(x + 1) - 1` stays as written), so
-without the option composites that read the same cells through different
-chains carry different but equal `col_idx` and do not merge (item 2); on a
-stencil composed through a chain of observeds their number then grows with
-every spelling of each offset. With the option they merge. The points
-(above) are those of the default; the entries can be fewer and their
-`col_idx` written differently, so a consumer that reads the entries
-themselves (a structure class, a scatter plan) MUST NOT assume they match
-the default's. It is meant for a consumer that reads only the points.
+this mode that is off by default, to write a column index of the form
+`x + k` in a single name `x` canonically before merging entries of a row:
+`x` for `k = 0`, `x + k` for `k > 0`, and `x - |k|` for `k < 0`.
+Direct sites and composites through observed definitions use the same
+spelling so bands that read the same cells can merge (item 2). In a
+stencil composed through a chain of observed definitions, this avoids
+keeping an entry for each spelling of an offset.
+
+A rewrite MUST preserve the result of evaluating the index over the band's
+row and contracted ranges. A producer MAY conservatively skip a rewrite
+when it cannot prove exact evaluation, including intermediate operations
+beyond the exact integer range of its numeric representation. When using
+a rewritten band for further composition, the same guarantee MUST hold
+for the values substituted into its indices; otherwise, the producer can
+compose the original spelling. The points (above) are those of the
+default. The entries and their `col_idx` spelling can change, so a consumer
+that uses the entries themselves (a structure class, a scatter plan)
+MUST NOT assume they match the default's.
 
 On the `parameters` and `forcing` axes the closed-column rule of §4.3
 applies to the structure-only entries too. Since none is dropped, a document

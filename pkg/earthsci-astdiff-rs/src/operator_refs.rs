@@ -1872,20 +1872,10 @@ pub(crate) fn compose(outer: &[Band], inner: &[Band], co: bool) -> R<Vec<Band>> 
             if !tie.is_empty() {
                 g = conj(g, conj_list(tie));
             }
-            // structure-only, on request: each composed `x + k` written one
-            // way, so composites that read the same cells merge (§2.1)
-            let canonical = !co && crate::clip::canonical_offsets();
             let cidx: Vec<Expr> = b
                 .cidx
                 .iter()
-                .map(|c| {
-                    let c = canon_lits(&simplify_jl(&sub(c)));
-                    if canonical {
-                        crate::clip::canon_index(&c)
-                    } else {
-                        c
-                    }
-                })
+                .map(|c| canon_lits(&simplify_jl(&sub(c))))
                 .collect();
             let coef = if co {
                 // The inner coefficient is any expression (an argument's

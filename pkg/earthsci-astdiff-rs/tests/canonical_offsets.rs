@@ -103,3 +103,46 @@ fn canonical_offsets_merge_composites_and_keep_points() {
     assert_eq!(cidx_strings(&again), cidx_strings(&plain));
     assert_eq!(again.len(), plain.len());
 }
+
+#[test]
+fn canonical_offsets_use_common_merge_and_keep_point_values() {
+    let file =
+        earthsci_ast::load_string(include_str!("../../../tests/support/canonical_offsets.esm"))
+            .unwrap();
+    let opts = StructureOptions {
+        canonical_offsets: true,
+    };
+    for model in ["mixed", "lossy", "fractional", "operators"] {
+        let sv = sysview(&file, Some(model)).unwrap();
+        let canon = jacobian_structure_view_with(&sv, Wrt::States, None, opts).unwrap();
+        let plain = jacobian_structure_view(&sv, Wrt::States, None).unwrap();
+        let fresh_sv = sysview(&file, Some(model)).unwrap();
+        let fresh = jacobian_structure_view(&fresh_sv, Wrt::States, None).unwrap();
+        assert_eq!(cidx_strings(&plain), cidx_strings(&fresh), "{model}");
+        assert_eq!(plain.len(), fresh.len(), "{model}");
+        assert_eq!(points(&canon), points(&plain), "{model}");
+        if matches!(model, "mixed" | "operators") {
+            assert_eq!(canon.len(), 1, "{model}");
+            assert_eq!(plain.len(), 1, "{model}");
+            assert_ne!(cidx_strings(&canon), cidx_strings(&plain), "{model}");
+        } else if model == "lossy" {
+            assert!(points(&plain).contains(&("u/u".to_string(), vec![3], vec![4])));
+            assert_eq!(cidx_strings(&canon), cidx_strings(&plain));
+        } else {
+            assert!(points(&plain).contains(&("u/u".to_string(), vec![1], vec![2])));
+        }
+    }
+}
+
+#[test]
+fn canonical_offsets_keep_recurrence_points() {
+    let file = earthsci_ast::load_string(include_str!("../../../tests/valid/recurrence_sweep.esm"))
+        .unwrap();
+    let sv = sysview(&file, Some("RecurrenceSweep")).unwrap();
+    let opts = StructureOptions {
+        canonical_offsets: true,
+    };
+    let canon = jacobian_structure_view_with(&sv, Wrt::States, None, opts).unwrap();
+    let plain = jacobian_structure_view(&sv, Wrt::States, None).unwrap();
+    assert_eq!(points(&canon), points(&plain));
+}

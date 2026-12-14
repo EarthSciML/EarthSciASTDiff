@@ -230,34 +230,53 @@ fn affine_difference(a: &Expr, b: &Expr, name: &str) -> Option<(i64, i64)> {
     Some((t1a - t2a, t1b - t2b))
 }
 
-thread_local! {
-    static CANONICAL_OFFSETS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+const EXACT_INDEX_LIMIT: i128 = 1 << 53;
+
+/// Conservatively bound every intermediate in evaluation order. The name
+/// magnitude is at least one, which also bounds the affine coefficients
+/// before collecting terms.
+pub(crate) fn exact_index_magnitude(
+    e: &Expr,
+    bounds: &HashMap<String, (i64, i64)>,
+) -> Option<i128> {
+    match e {
+        Expr::Variable(x) => {
+            let &(lo, hi) = bounds.get(x)?;
+            let mag = 1.max(i128::from(lo).abs()).max(i128::from(hi).abs());
+            (mag <= EXACT_INDEX_LIMIT).then_some(mag)
+        }
+        Expr::Integer(i) => {
+            let mag = i128::from(*i).abs();
+            (mag <= EXACT_INDEX_LIMIT).then_some(mag)
+        }
+        Expr::Number(x) if x.fract() == 0.0 && x.abs() <= EXACT_INDEX_LIMIT as f64 => {
+            Some(x.abs() as i128)
+        }
+        Expr::Operator(n) if matches!(n.op.as_str(), "+" | "-" | "*") => {
+            let product = n.op == "*";
+            let mut mag = if product { 1 } else { 0 };
+            for x in &n.args {
+                let part = exact_index_magnitude(x, bounds)?;
+                mag = if product { mag * part } else { mag + part };
+                if mag > EXACT_INDEX_LIMIT {
+                    return None;
+                }
+            }
+            Some(mag)
+        }
+        _ => None,
+    }
 }
 
-/// Run `f` with composed column indices written canonically
-/// ([`canon_index`]) when `on`: the structure-only option of spec §2.1
-/// ("Canonical offsets").
-pub(crate) fn with_canonical_offsets<T>(on: bool, f: impl FnOnce() -> T) -> T {
-    let before = CANONICAL_OFFSETS.with(|c| c.replace(on));
-    let out = f();
-    CANONICAL_OFFSETS.with(|c| c.set(before));
-    out
-}
-
-/// Whether composed column indices are written canonically
-/// ([`with_canonical_offsets`]).
-pub(crate) fn canonical_offsets() -> bool {
-    CANONICAL_OFFSETS.with(|c| c.get())
-}
-
-/// A column index that is, in integer arithmetic, `x + k` in a single name
-/// `x`, written canonically: `x` for `k = 0`, `x + k` for `k > 0` and
-/// `x - |k|` for `k < 0` (spec §2.1, "Canonical offsets"). Any other index,
-/// and one already canonical, comes back as it is (the same node).
-pub(crate) fn canon_index(e: &Expr) -> Expr {
+/// Rewrite a closed affine offset only when both spellings evaluate exactly
+/// using the point walk's binary64 bindings over this band's index box.
+pub(crate) fn canon_index(e: &Expr, bounds: &HashMap<String, (i64, i64)>) -> Expr {
     let Expr::Operator(n) = e else {
         return e.clone();
     };
+    if !matches!(n.op.as_str(), "+" | "-" | "*") {
+        return e.clone();
+    }
     let fv = crate::helpers::free_vars(e);
     if fv.len() != 1 {
         return e.clone();
@@ -265,9 +284,19 @@ pub(crate) fn canon_index(e: &Expr) -> Expr {
     let Some(x) = fv.into_iter().next() else {
         return e.clone();
     };
+    let Some(&(lo, hi)) = bounds.get(&x) else {
+        return e.clone();
+    };
+    let mag = 1.max(i128::from(lo).abs()).max(i128::from(hi).abs());
+    if mag > EXACT_INDEX_LIMIT || exact_index_magnitude(e, bounds).is_none() {
+        return e.clone();
+    }
     let Some((1, k)) = affine(e, &x) else {
         return e.clone();
     };
+    if mag + i128::from(k).abs() > EXACT_INDEX_LIMIT {
+        return e.clone();
+    }
     let written = |o: &str| {
         n.op == o
             && n.args.len() == 2
@@ -785,6 +814,7 @@ mod tests {
 
     #[test]
     fn canon_index_writes_single_name_offsets_one_way() {
+        let bounds = HashMap::from([("i".to_string(), (1, 10))]);
         let p = |a, b| op("+", vec![a, b]);
         let m = |a, b| op("-", vec![a, b]);
         let cases = [
@@ -794,7 +824,7 @@ mod tests {
             (m(m(v("i"), i(1)), i(2)), m(v("i"), i(3))),
         ];
         for (e, want) in cases {
-            assert_eq!(canon_index(&e), want, "{e:?}");
+            assert_eq!(canon_index(&e, &bounds), want, "{e:?}");
         }
         // already canonical, or not `x + k` in one name: unchanged
         for e in [
@@ -805,8 +835,14 @@ mod tests {
             p(v("i"), v("j")),
             op("*", vec![i(2), v("i")]),
             m(i(1), v("i")),
+            m(p(v("i"), i(1 << 53)), i(1 << 53)),
+            m(
+                m(p(p(v("i"), i(1 << 62)), i(1 << 62)), i(1 << 62)),
+                i(1 << 62),
+            ),
+            p(v("i"), i(i64::MIN)),
         ] {
-            assert_eq!(canon_index(&e), e);
+            assert_eq!(canon_index(&e, &bounds), e);
         }
     }
 }

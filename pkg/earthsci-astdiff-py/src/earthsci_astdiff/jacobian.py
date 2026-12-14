@@ -182,11 +182,10 @@ def jacobian_bands(
       equal them unless a full band's coefficient simplifies to zero.
       Through an active recurrence (§4.5) the pass runs in full and the
       coefficients are dropped.
-    - ``canonical_offsets`` — with ``coefficients=False`` only: write every
-      column index that composition through the observed graph gives as
-      ``x + k`` in a single name canonically (``x``, ``x + k``, ``x - |k|``),
-      so composites that read the same cells merge (spec §2.1, "Canonical
-      offsets"). The points are unchanged; the entries are fewer.
+    - ``canonical_offsets`` — with ``coefficients=False`` only: write provably
+      exact affine column offsets canonically before merging direct and
+      composed bands (spec §2.1). The points are those of the default
+      structure-only mode.
 
     **Returns**
 
@@ -208,11 +207,16 @@ def jacobian_bands(
         raise ValueError(
             "canonical_offsets is an option of the structure-only mode (coefficients=False)"
         )
-    from .clip import canonical_offsets_scope
-
     sv = sysview(obj, model_name, parameters=parameters)
-    with canonical_offsets_scope(canonical_offsets):
-        entries = _jacobian_bands(sv, ctx_of(sv), observed_defs(sv), wrt, forcing, co=coefficients)
+    entries = _jacobian_bands(
+        sv,
+        ctx_of(sv),
+        observed_defs(sv),
+        wrt,
+        forcing,
+        co=coefficients,
+        canonical_offsets=canonical_offsets,
+    )
     # the contracted indices a band's column does not read, summed into its
     # coefficient (fold.py)
     entries = fold_entries(entries, coefficients, ctx_of(sv).shapes)
@@ -222,7 +226,15 @@ def jacobian_bands(
 
 
 def _jacobian_bands(
-    sv: SysView, ctx, obs: dict, wrt: str, forcing=None, seed=(), co: bool = True
+    sv: SysView,
+    ctx,
+    obs: dict,
+    wrt: str,
+    forcing=None,
+    seed=(),
+    co: bool = True,
+    *,
+    canonical_offsets: bool = False,
 ) -> list[JacEntry]:
     # The body of `jacobian_bands`, for callers that
     # already hold the view's context and observed definitions. `seed` adds
@@ -233,7 +245,17 @@ def _jacobian_bands(
     # Through a recurrence the extended system is materialized (spec §4.5).
     from .recurrence import materialize
 
-    ext = _extended_pass(sv, ctx, obs, wrt, forcing, seed, co, companions=not seed)
+    ext = _extended_pass(
+        sv,
+        ctx,
+        obs,
+        wrt,
+        forcing,
+        seed,
+        co,
+        companions=not seed,
+        canonical_offsets=canonical_offsets,
+    )
     if not ext.recurrences:
         return ext.rows
     if co:
@@ -306,7 +328,16 @@ def extended_bands(
 
 
 def _extended_pass(
-    sv: SysView, ctx, obs: dict, wrt: str, forcing=None, seed=(), co: bool = True, companions=False
+    sv: SysView,
+    ctx,
+    obs: dict,
+    wrt: str,
+    forcing=None,
+    seed=(),
+    co: bool = True,
+    companions=False,
+    *,
+    canonical_offsets: bool = False,
 ):
     # The extended first-order system of one pass (spec §4.5): the bands of
     # every state equation with respect to the axis's targets AND the active
@@ -403,6 +434,7 @@ def _extended_pass(
             scalars,
             co,
             letter,
+            canonical_offsets=canonical_offsets and not co,
         )
         entries: list[JacEntry] = []
         row_eq: list[int] = []
@@ -420,8 +452,17 @@ def _extended_pass(
             row_eq.extend([q] * len(es))
         rec_rows: list[JacEntry] = []
         for r in act:
+            # Transfer composition uses these as inner bands without the
+            # named-step check for exact integer substitutions.
             rec_rows.extend(
-                steps_row(st, r.name, src_obs[r.name], st.inline, ctx.shapes.get(r.name, []))
+                steps_row(
+                    st,
+                    r.name,
+                    src_obs[r.name],
+                    st.inline,
+                    ctx.shapes.get(r.name, []),
+                    canonical_offsets=False,
+                )
             )
         for en in rec_rows:
             if en.u == en.v:

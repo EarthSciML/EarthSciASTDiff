@@ -143,6 +143,10 @@ through named steps on structure alone, each active recurrence a column and
 its definition a row (spec §4.5, §4.6). Only the time axis and a pair's
 first pass run in full through one and then drop the coefficients.
 
+With `coefficients = false`, `canonical_offsets = true` writes provably
+exact affine column offsets canonically before merging direct and composed
+bands. The points are the same as in the default structure-only mode (§2.1).
+
 An observed that reads itself at an earlier cell (a causal recurrence,
 esm-jacobian-spec.md §4.5, [`recurrences`](@ref)) is differentiated as an
 intermediate ([`extended_bands`](@ref)), and the chain rule through it is
@@ -166,9 +170,9 @@ function jacobian_bands(
     sv = _with_parameters(sv, parameters)
     # the contracted indices a band's column does not read, summed into its
     # coefficient (fold.jl)
-    entries = _with_canonical_offsets(canonical_offsets) do
-        _jacobian_bands(sv, wrt, forcing, String[]; coefficients = coefficients)
-    end
+    entries = _jacobian_bands(
+        sv, wrt, forcing, String[]; coefficients = coefficients, canonical_offsets = canonical_offsets
+    )
     return _fold_entries(entries, coefficients, _ctx(sv).shapes)
 end
 
@@ -266,11 +270,12 @@ _structure!(memo::_FirstOrder, e1::Vector{JacEntry}, sv::SysView) =
 # that axis must be inlined too, or its sites stay hidden behind its name.
 # Through an active recurrence the extended system is materialized (§4.5).
 function _jacobian_bands(
-        sv::SysView, wrt::Symbol, forcing, seed::Vector{String}; coefficients::Bool = true
+        sv::SysView, wrt::Symbol, forcing, seed::Vector{String};
+        coefficients::Bool = true, canonical_offsets::Bool = false
     )
     ext = _extended_pass(
         sv, _ctx(sv), _observed_defs(sv), wrt, forcing, seed; coefficients = coefficients,
-        companions = isempty(seed)
+        companions = isempty(seed), canonical_offsets = canonical_offsets
     )
     isempty(ext.recurrences) && return ext.rows
     closed = _closed_axis(wrt)
@@ -366,7 +371,7 @@ end
 function _extended_pass(
         sv::SysView, ctx::Ctx, obs, wrt::Symbol, forcing, seed;
         coefficients::Bool = true, info::_RecInfo = _rec_info(sv, obs, ctx),
-        companions::Bool = false, steps::Bool = true, rec_steps::Bool = true
+        companions::Bool = false, steps::Bool = true, rec_steps::Bool = true, canonical_offsets::Bool = false
     )
     src_obs = obs
     # declared scalars that are not observed: an elementwise observed read at
@@ -443,7 +448,7 @@ function _extended_pass(
         # readers' bands end on it), and a row of its own (`rec_rows`)
         st = _steps_pass(
             sv, ctx, src_obs, recs, wrt, forcing, targets, scalars, co;
-            columns = String[r.name for r in act]
+            columns = String[r.name for r in act], canonical_offsets = !co && canonical_offsets
         )
         entries = JacEntry[]
         row_eq = Int[]
@@ -471,7 +476,13 @@ function _extended_pass(
         end
         rec_rows = JacEntry[]
         for r in act
-            append!(rec_rows, _steps_row(st, r.name, src_obs[r.name], st.inline, get(ctx.shapes, r.name, Int[])))
+            # Transfer composition uses these as inner bands without the
+            # named-step check for exact integer substitutions.
+            rs = _steps_row(
+                st, r.name, src_obs[r.name], st.inline, get(ctx.shapes, r.name, Int[]);
+                canonical_offsets = false
+            )
+            append!(rec_rows, rs)
         end
         for en in rec_rows
             # every self band is a lag back along the axis, or refused

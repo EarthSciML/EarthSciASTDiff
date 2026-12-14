@@ -6,53 +6,71 @@ and the result degrades to branch-union behavior."""
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from contextlib import contextmanager
-from contextvars import ContextVar
 from itertools import accumulate, product
 
 from earthsci_ast.esm_types import Expr, ExprNode
 from earthsci_ast.expr_walk import map_children
+from earthsci_ast.expression import free_variables
 
 from .expr_helpers import op
 
 _CMP_OPS = ("<", "<=", ">", ">=")
 
-# Whether composed column indices are written canonically (`canon_index`):
-# the structure-only option "Canonical offsets" of spec §2.1, scoped to one
-# `jacobian_bands` call by `canonical_offsets_scope`.
-_CANONICAL_OFFSETS: ContextVar[bool] = ContextVar("canonical_offsets", default=False)
+_EXACT_INDEX_LIMIT = 1 << 53
 
 
-def canonical_offsets() -> bool:
-    return _CANONICAL_OFFSETS.get()
+def _exact_index_magnitude(e: Expr, box: dict[str, tuple[int, int]]) -> int | None:
+    """Conservative bound for every intermediate in evaluation order.
+
+    Use a name magnitude of at least one to also bound the affine
+    coefficients before collecting terms.
+    """
+    if isinstance(e, str):
+        bounds = box.get(e)
+        if bounds is None:
+            return None
+        mag = max(1, abs(bounds[0]), abs(bounds[1]))
+        return mag if mag <= _EXACT_INDEX_LIMIT else None
+    if isinstance(e, bool):
+        return None
+    if isinstance(e, int) or (isinstance(e, float) and e.is_integer()):
+        return abs(int(e)) if abs(e) <= _EXACT_INDEX_LIMIT else None
+    if not isinstance(e, ExprNode) or e.op not in ("+", "-", "*"):
+        return None
+    product = e.op == "*"
+    mag = 1 if product else 0
+    for x in e.args:
+        part = _exact_index_magnitude(x, box)
+        if part is None:
+            return None
+        mag = mag * part if product else mag + part
+        if mag > _EXACT_INDEX_LIMIT:
+            return None
+    return mag
 
 
-@contextmanager
-def canonical_offsets_scope(on: bool):
-    token = _CANONICAL_OFFSETS.set(on)
-    try:
-        yield
-    finally:
-        _CANONICAL_OFFSETS.reset(token)
-
-
-def canon_index(e: Expr) -> Expr:
-    """A column index that is, in integer arithmetic, ``x + k`` in a single
-    name ``x``, written canonically: ``x`` for ``k = 0``, ``x + k`` for
-    ``k > 0`` and ``x - |k|`` for ``k < 0``. Any other index, and one already
-    canonical, comes back as it is (the same object)."""
-    from earthsci_ast.expression import free_variables
-
-    if not isinstance(e, ExprNode):
+def canon_index(e: Expr, box: dict[str, tuple[int, int]]) -> Expr:
+    """Rewrite a closed affine offset only when both spellings evaluate
+    exactly using the point walk's float bindings over this band's box.
+    """
+    if not isinstance(e, ExprNode) or e.op not in ("+", "-", "*"):
         return e
     fv = free_variables(e)
     if len(fv) != 1:
         return e
     x = next(iter(fv))
+    if x not in box:
+        return e
+    lo, hi = box[x]
+    mag = max(1, abs(lo), abs(hi))
+    if mag > _EXACT_INDEX_LIMIT or _exact_index_magnitude(e, box) is None:
+        return e
     t = _affine(e, x)
     if t is None or t[0] != 1:
         return e
     k = t[1]
+    if mag + abs(k) > _EXACT_INDEX_LIMIT:
+        return e
     if k == 0:
         return x
     o = "+" if k > 0 else "-"
