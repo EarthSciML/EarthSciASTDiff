@@ -29,6 +29,8 @@ const STATE_NAMES = (
     "faq_elementwise",
     "faq_elementwise_alignment",
     "param_chain",
+    "gated_column",
+    "guarded_quotient",
 )
 # The native compiler declines a derived model whose coefficients carry a sum,
 # a filter or a non-`+` reduction (`compiler_refused_rule`); the interpreter

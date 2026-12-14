@@ -23,6 +23,7 @@ const PRODUCT_AXES = (
     ("array_ifelse_cells", :states),
     ("forcing_bracket", :forcing), ("forcing_bracket", :parameters),
     ("param_chain", :states), ("param_chain", :parameters),
+    ("gated_column", :states), ("guarded_quotient", :states),
 )
 _axistag(wrt::Symbol) = wrt == :states ? "" : ".$wrt"
 

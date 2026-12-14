@@ -343,10 +343,11 @@ end
 
 # ── Jv (§9.2) ───────────────────────────────────────────────────────────────
 
-function _jvp_term(en::JacEntry, coef::ASTExpr, vin::String, ctx, wrt::Symbol)
+function _jvp_term(en::JacEntry, coef::ASTExpr, vin::String, ctx, wrt::Symbol; strong::Bool = false)
     b = en.band
     shape_v = get(ctx.shapes, en.v, Int[])
     body = _sop("*", _ser_expr(coef), _sread(vin, Any[_ser_expr(e) for e in b.cidx]))
+    strong && (body = _strong_zero(_ser_expr(coef), body))
     shape_u = get(ctx.shapes, en.u, Int[])
     val = if _has_names(b)
         conj = vcat(_where_conj(b), _ghost_conjuncts(b, en.v, b.cidx, shape_v, wrt))
@@ -395,9 +396,10 @@ _rho(b::Band) = Any[r for r in b.ridx]
 # One band's §9.3 term, `coef · λ[row]` scattered onto its column, with the
 # cotangent read at the row point given: an input, a node's cotangent
 # (§9.1), or a reversed adjoint sweep (§9.7).
-function _vjp_term_read(en::JacEntry, coef::ASTExpr, lam, ctx, wrt::Symbol, taken)
+function _vjp_term_read(en::JacEntry, coef::ASTExpr, lam, ctx, wrt::Symbol, taken; strong::Bool = false)
     b = en.band
     body = _sop("*", _ser_expr(coef), lam)
+    strong && (body = _strong_zero(deepcopy(lam), body))
     return _scatter_term(
         b, coef, en.v, b.cidx, get(ctx.shapes, en.v, Int[]), wrt,
         Tuple{Any, Set{String}}[], body, union(_names_of((coef,)), _row_names(b)), taken; ctx = ctx
@@ -570,6 +572,31 @@ function _kahn(before::Dict{String, Set{String}}, after::Dict{String, Set{String
     return out
 end
 
+# A guard's zero is strong (§9.1, guards): `ifelse(x == 0, 0, body)`, so
+# `body` (a product with factor `x`) is zero where `x` is, whatever its other
+# factor — the guard of a coefficient (§4.5, the composition, step 3) also
+# holds over a node's tangent or cotangent that is not finite there.
+_strong_zero(x, body) = _sop("ifelse", _sop("==", x, 0.0), 0.0, body)
+
+# Whether a band's coefficient holds a guard (§4.5, step 3) and its column is
+# a node: its tangent term is strong in the coefficient (§9.1).
+_strong_gather(pp::_ProductPass, en::JacEntry) = _is_node(pp, en.v) && _holds_guard(en.band.coef)
+
+# The nodes whose cotangent a guard can make zero (§9.1): those a band with
+# a guard lands on, or a band read from such a node, in reverse node order.
+# The terms read from their cotangent are strong in it.
+function _guarded_nodes(list, rev)
+    bycol = Dict{String, Vector{JacEntry}}()
+    for en in list
+        push!(get!(bycol, en.v, JacEntry[]), en)
+    end
+    out = Set{String}()
+    for o in rev
+        any(en -> _holds_guard(en.band.coef) || en.u in out, get(bycol, o, JacEntry[])) && push!(out, o)
+    end
+    return out
+end
+
 # Declare a node's tangent or cotangent (§9.1): an observed `{"type":
 # "unknown"}` with the observed's declared shape when it has one (its
 # definition gives its extents otherwise), defined by a bare-LHS equation.
@@ -586,10 +613,10 @@ end
 # A tangent `Σ a_k · dir[col_k]` over a row's bands `ks` (indices into `list`,
 # coefficients `coefs`), written as §9.2 writes an output: `dir(en)` the name
 # a column reads (an input or a node's tangent), `axis(en)` its ghost rule.
-function _gather_sum(list, coefs, ks, dir, axis, ctx, like::String)
+function _gather_sum(list, coefs, ks, dir, axis, ctx, like::String, strong)
     terms = Any[]
     for k in ks
-        t = _jvp_term(list[k], coefs[k], dir(list[k]), ctx, axis(list[k]))
+        t = _jvp_term(list[k], coefs[k], dir(list[k]), ctx, axis(list[k]); strong = strong(list[k]))
         t === nothing || push!(terms, t)
     end
     return isempty(terms) ? _zeros(ctx, like) : _sfold("+", terms)
@@ -615,12 +642,14 @@ function _jvp_document(sv::SysView, pp::_ProductPass, forcing; cse::Bool = true,
     end
     dir(en) = _is_node(pp, en.v) ? vdot[en.v] : vin[en.v]
     axis(en) = _is_node(pp, en.v) ? :states : wrt
+    strong(en) = _strong_gather(pp, en)
     for o in pp.nodes
-        _node!(m, sv, vdot[o], o, _gather_sum(list, coefs, get(byrow, o, Int[]), dir, axis, ctx, o))
+        _node!(m, sv, vdot[o], o, _gather_sum(list, coefs, get(byrow, o, Int[]), dir, axis, ctx, o, strong))
     end
     nr = length(pp.rows)
     _outputs!(
-        m, sv, ctx, out, k -> _jvp_term(list[k], coefs[k], dir(list[k]), ctx, axis(list[k])),
+        m, sv, ctx, out,
+        k -> _jvp_term(list[k], coefs[k], dir(list[k]), ctx, axis(list[k]); strong = strong(list[k])),
         ((k, list[k].u) for k in 1:nr)
     )
     return _finish_derived!(doc, sv, "JvpEval"), (model = "JvpEval", v = vin, jvp = out)
@@ -640,7 +669,8 @@ function _vjp_document(sv::SysView, pp::_ProductPass, forcing; cse::Bool = true,
         _declare!(m, sv, ctx, nm, r, nothing)
     end
     cot(en) = _sread(_is_node(pp, en.u) ? vbar[en.u] : lam[en.u], _rho(en.band))
-    term(k, a) = _vjp_term_read(list[k], coefs[k], cot(list[k]), ctx, a, taken)
+    gn = _guarded_nodes(list, pp.rev)
+    term(k, a) = _vjp_term_read(list[k], coefs[k], cot(list[k]), ctx, a, taken; strong = list[k].u in gn)
     bycol = Dict{String, Vector{Int}}()
     for (k, en) in enumerate(list)
         push!(get!(bycol, en.v, Int[]), k)
@@ -801,18 +831,20 @@ function _hvp_reverse(
         push!(get!(bycol, en.v, Int[]), k)
     end
     node1(v) = _is_node(p1, v)
+    strong1(en) = _strong_gather(p1, en)
+    g1 = _guarded_nodes(sel, cnodes)
     for i in 1:stages
         dir(en) = node1(en.v) ? vdot[i][en.v] : w[i][en.v]
         axis(en) = node1(en.v) ? :states : a1
         for o in tnodes
-            _node!(m, sv, vdot[i][o], o, _gather_sum(sel, c1s, get(byrow, o, Int[]), dir, axis, ctx, o))
+            _node!(m, sv, vdot[i][o], o, _gather_sum(sel, c1s, get(byrow, o, Int[]), dir, axis, ctx, o, strong1))
         end
         for o in cnodes
             terms = Any[]
             for k in get(bycol, o, Int[])
                 en = sel[k]
                 cr = _sread(node1(en.u) ? vbar[i][en.u] : mu[i][en.u], _rho(en.band))
-                t = _vjp_term_read(en, c1s[k], cr, ctx, :states, taken)
+                t = _vjp_term_read(en, c1s[k], cr, ctx, :states, taken; strong = en.u in g1)
                 t === nothing || push!(terms, t)
             end
             _node!(m, sv, vbar[i][o], o, isempty(terms) ? _zeros(ctx, o) : _sfold("+", terms))
@@ -821,14 +853,26 @@ function _hvp_reverse(
     cot(i, en) = _sread(node1(en.u) ? vbar[i][en.u] : mu[i][en.u], _rho(en.band))
     dirr(i, v, ci) = _sread(node1(v) ? vdot[i][v] : w[i][v], Any[_ser_expr(e) for e in ci])
     node2(v) = haskey(rows2, v)
+    # guards (§9.1): a second-order coefficient with a guard is strong over
+    # a node's tangent it multiplies, and a cotangent a guard can make zero
+    # is strong over the rest of its product
+    function sz(c2, z1, x, body)
+        z1 && (body = _strong_zero(_ser_expr(c2), body))
+        return x === nothing ? body : _strong_zero(x, body)
+    end
+    zc(en, v) = _holds_guard(en.band.coef) && node1(v)
     function term2(k)
         en = e2[k]
         b = en.band
         coef = c2s[k]
         ci, c2 = col_idx(en), col2_idx(en)
         bodynames = union(_names_of((coef, ci..., c2...)), _row_names(b))
+        gz = en.u in g1
         if !sym
-            mm = _sfold("+", [_sop("*", cot(i, en), dirr(i, en.v, ci)) for i in 1:stages])
+            mm = _sfold("+", [
+                (p = _sop("*", cot(i, en), dirr(i, en.v, ci)); gz ? _strong_zero(cot(i, en), p) : p)
+                    for i in 1:stages
+            ])
             shape1 = get(ctx.shapes, en.v, Int[])
             a = node1(en.v) ? :states : a1
             g = if _has_names(b)
@@ -839,10 +883,16 @@ function _hvp_reverse(
             end
             return _scatter_term(
                 b, coef, en.w, c2, get(ctx.shapes, en.w, Int[]), node2(en.w) ? :states : a2, g,
-                _sop("*", _ser_expr(coef), mm), bodynames, taken; ctx = ctx
+                sz(coef, zc(en, en.v), gz ? deepcopy(mm) : nothing, _sop("*", _ser_expr(coef), mm)),
+                bodynames, taken; ctx = ctx
             )
         end
-        body = _sfold("+", [_sop("*", cot(i, en), _ser_expr(coef), dirr(i, en.w, c2)) for i in 1:stages])
+        body = _sfold("+", [
+            sz(
+                    coef, zc(en, en.w), gz ? cot(i, en) : nothing,
+                    _sop("*", cot(i, en), _ser_expr(coef), dirr(i, en.w, c2))
+                ) for i in 1:stages
+        ])
         shape2 = get(ctx.shapes, en.w, Int[])
         g = if _has_names(b)
             _ghost_conjuncts(b, en.w, c2, shape2, :states)
@@ -854,8 +904,19 @@ function _hvp_reverse(
             b, coef, en.v, ci, get(ctx.shapes, en.v, Int[]), :states, g, body, bodynames, taken; ctx = ctx
         )
     end
+    # the second-pass nodes whose second-order cotangent a guard can make
+    # zero: a second-order band with a guard or read from a cotangent a guard
+    # can make zero lands on it, or a back band with a guard or read from such
+    # a node; the back terms read from it are strong in it
+    g2 = Set{String}()
+    for o in rev2
+        hit = any(en -> scat(en) == o && (_holds_guard(en.band.coef) || en.u in g1), e2) ||
+            any(((en, _),) -> en.v == o && (_holds_guard(en.band.coef) || en.u in g2), back)
+        hit && push!(g2, o)
+    end
     back_term(k, a) = _vjp_term_read(
-        back[k][1], back[k][2], _sread(hbar[back[k][1].u], _rho(back[k][1].band)), ctx, a, taken
+        back[k][1], back[k][2], _sread(hbar[back[k][1].u], _rho(back[k][1].band)), ctx, a, taken;
+        strong = back[k][1].u in g2
     )
     for o in rev2
         terms = Any[]

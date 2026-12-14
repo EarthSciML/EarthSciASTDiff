@@ -2379,6 +2379,23 @@ bare-LHS equation (zero, §9.1, when it has no term). Their names follow
 before the outputs in the order their equations are written, which is also
 the equations' place: after the inputs' `D` equations, before the outputs'.
 
+**Guards.** A guard (an `ifelse` with a literal-zero branch) keeps a
+composed derivative finite where the derivative inside it is not (§4.5, the
+composition, step 3); through the nodes that inside derivative is a
+tangent or a band coefficient read times a cotangent, so a guard's zero is
+made **strong** there: a term `x · y` strong in `x` is written
+`ifelse(x == 0, 0, x · y)` (`==` and `ifelse` binary/ternary, the
+literals `0.0`), zero where `x` is whatever `y` is. A band whose
+coefficient holds a guard (`ifelse` with a literal-zero branch, or a sum,
+difference, negation or product with such a term or factor, a quotient
+with such a numerator, an `ifelse` with such a branch — §4.5 step 3's
+rule, read on the band list's coefficient before §9.1 hoists it) and whose
+column is a node has its tangent term (§9.2's `a · v`) strong in the
+coefficient `a`. A node a guard can make zero — one onto which a band whose
+coefficient holds a guard lands, or a band whose row is such a node,
+decided in reverse node order — has every term read from its cotangent
+(§9.3's `a · λ`, with the cotangent read for `λ`) strong in that read.
+
 This is reverse accumulation (forward accumulation for `Jv`): each node's
 cotangent is formed once, from its readers' bands and cotangents, so the
 document is about the size of the direct bands, a constant multiple of the
@@ -2537,6 +2554,21 @@ column must be a first-pass node; the producer fails otherwise. An entry
 with no index names whose gathered column is a ghost is dropped at build
 time, as in §9.2. A back band `b` of node `o` contributes §9.3's scatter of
 `a_b · _hbar_<o>[ρ_b]` onto its column.
+
+Guards (§9.1) hold the same way. The stage sweeps write §9.1's strong
+terms, over the first pass's read bands. In a second-order term whose row
+is a first-pass node a guard can make zero (over those read bands), each
+stage's product `cotᵢ(k) · dirᵢ` (contract) is strong in `cotᵢ(k)`, and
+`a_k · M_k` is strong in `M_k`; when `a_k` holds a guard and the gathered
+column is a node, `a_k · M_k` is first made strong in `a_k` (that strong
+term is then the `y` of the strong in `M_k`). In the symmetric form each
+stage's three-factor product is made strong in `a_k` (when it holds a guard
+and `col2` is a node), then in `cotᵢ(k)` (when the row is such a node). A
+second-pass node a guard can make zero is one onto which a second-order
+band scatters whose coefficient holds a guard or whose row is a first-pass
+node a guard can make zero, or a back band lands whose coefficient holds
+a guard or whose row is such a second-pass node (reverse node order of the
+second pass); a back band read from it is strong in `_hbar_<o>[ρ_b]`.
 
 **Second-order cotangents.** Each second-pass node `o` has `_hbar_<o>`, a
 §9.1 intermediate over `o`'s extents: the fold of the second-order terms
