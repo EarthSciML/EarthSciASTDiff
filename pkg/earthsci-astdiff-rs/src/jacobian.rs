@@ -12,7 +12,7 @@ use crate::clip::RIdx;
 use crate::hashcons::Interner;
 use crate::inline::inline_observed_aligned;
 use crate::recurrence::{
-    active, check_uncoupled, lag, materialize, recurrences, transfer_names, ExtendedBands,
+    active, check_uncoupled, materialize, member_lag, recurrences, transfer_names, ExtendedBands,
 };
 use crate::system::{
     ctx_of, data_rules, inlinable_observed, is_derivative, lhs_state, observed_defs, sysview,
@@ -654,10 +654,13 @@ pub(crate) fn extended_pass_in(
                 &shape_r,
             )?);
         }
-        for en in rec_rows.iter().filter(|en| en.u == en.v) {
-            // every self band is a lag back along the axis, or refused
+        for en in &rec_rows {
+            // every self band is a lag back along the axis, and every band on a
+            // group peer a lag back or the cell being written, or refused
             if let Some(r) = act.iter().find(|r| r.name == en.u) {
-                lag(r, &en.band)?;
+                if r.carries(&en.v) {
+                    member_lag(r, &en.v, &en.band)?;
+                }
             }
         }
         check_uncoupled(&act, &rec_rows)?;
@@ -753,10 +756,13 @@ pub(crate) fn extended_pass_in(
             &scalars,
         )?;
     }
-    for en in rec_rows.iter().filter(|en| en.u == en.v) {
-        // every self band is a lag back along the axis, or refused
+    for en in &rec_rows {
+        // every self band is a lag back along the axis, and every band on a
+        // group peer a lag back or the cell being written, or refused
         if let Some(r) = act.iter().find(|r| r.name == en.u) {
-            lag(r, &en.band)?;
+            if r.carries(&en.v) {
+                member_lag(r, &en.v, &en.band)?;
+            }
         }
     }
     check_uncoupled(&act, &rec_rows)?;

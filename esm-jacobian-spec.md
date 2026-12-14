@@ -1420,7 +1420,54 @@ a later cell: its term would be gated off by `ℓ >= 1`, a silent zero).
 Active recurrences whose definitions read one another — a cycle among the
 bands of step 2 whose row and column are two different recurrences — form
 one coupled system along the axis, which no transfer per recurrence
-expresses: such a pass MUST be refused.
+expresses: such a pass MUST be refused, unless they are the members of one
+recurrence group (below), which is one node of that check.
+
+**Recurrence groups (esm-spec §4.3.1.2).** A group is recognised as
+esm-spec §4.3.1.2 states it: a strongly connected component of two or more
+observed (self-edges dropped) whose members are all array-shaped, each
+internal edge carried by an `index` read and at least one read with an index
+argument that is not a bare name. A component that fails this is no group
+and is left to the cycle checks. Each member is a recurrence (`group` lists
+the members in **within-cell order**: a member another reads at the cell
+being written first, ties in equation order). All members MUST share the
+frame (`output_idx` and ranges) and one axis — every read between members
+moves along that dimension only — no member may be read bare, and the
+same-cell reads between members MUST be acyclic; otherwise the group is
+refused, naming it and §4.3.1.2. A band of a member's definition whose
+column is another member is a **peer band**: its lag is as for a self band,
+and may also be exactly `0` (a same-cell read; a provably negative lag MUST
+be refused). Its sweep term reads the peer's sweep variable at `k − ℓ`, or at
+the frame itself (no condition) when `ℓ` is the literal `0`.
+
+The transfer of a group is a block matrix: one variable `T_PQ` per ordered
+member pair, `∂P[o, k] / ∂(source of Q at [o, j])`, named `_tr_<P>_<Q>`
+(assigned with the single transfers, in recognition order, row member
+outer), of `P`'s shape followed by the axis:
+
+```
+T_PQ[o…, k, j] = [P == Q] ifelse(k == j, 1, 0) + Σ_R Σ_{bands of P on R} term(T_RQ)
+```
+
+For each source member `Q` the `T_·Q` are themselves an esm-spec §4.3.1.2
+group (they read one another strictly earlier, or at the cell being written
+in the members' within-cell order), which EarthSciAST evaluates; `j` is shared
+by the group (`_tj`, clear of every member's bands). The bands come from each
+member's definition with every observed that moves with any member inlined,
+as for `T_V`. `auxiliary` carries every `T_PQ` of each `Q` some coefficient
+reads. In materialization `dP/dx` is, per member `Q` in within-cell order and
+per band `b` of `Q`'s definition whose column is not a member (in order): the
+transfer band of `(P, Q)` — `V`'s, with `_tr_<P>_<Q>` for its coefficient —
+composed with `b` (through `dW/dx` first when its column is another
+recurrence `W`). The tangent sweep of a member (§9.7) reads its peers' sweep
+variables through the peer bands; the adjoint sweep of member `R` adds, for
+each peer band of a member `P` on `R`, that band's term on `P`'s reversed
+adjoint sweep, and its cotangent source leaves out every band whose row is a
+member of `R`'s group.
+
+The Rust binding implements groups; the Julia reference and the Python
+binding still refuse a group as a coupled pair of recurrences (or, through
+the inliner, as a cyclic observed).
 
 **Transfer recurrence.** On each line of `V` along its axis, `dV/dx = (I −
 G)⁻¹ B`, `G` the self bands and `B` the other bands of the definition. The
