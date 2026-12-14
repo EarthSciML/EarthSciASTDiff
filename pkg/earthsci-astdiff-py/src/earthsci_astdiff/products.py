@@ -15,6 +15,7 @@ import copy
 from dataclasses import dataclass, replace
 from functools import reduce
 
+from earthsci_ast.esm_types import ExprNode
 from earthsci_ast.expression import free_variables
 
 from .bands import Band, BandError, join_ranges_into
@@ -393,6 +394,130 @@ def _jvp_term(en: JacEntry, coef, vin: str, ctx, wrt: str, strong: bool = False)
 # ── the equality-filter scatter (§9.3, §9.4) ─────────────────────────────────
 
 
+def _int_lit(e) -> bool:
+    return isinstance(e, int) and not isinstance(e, bool)
+
+
+def _shift_of(e, rownames):
+    """The shift ``c`` of a column index ``r + c`` (``r``, ``r + c``,
+    ``c + r``, ``r - c``, ``c`` an integer literal) on a row name ``r``, as
+    ``(r, c)``, or ``None``."""
+    if isinstance(e, str):
+        return (e, 0) if e in rownames else None
+    if not (isinstance(e, ExprNode) and len(e.args) == 2):
+        return None
+    a, c = e.args
+    if e.op == "+":
+        if _int_lit(a):
+            a, c = c, a
+        if isinstance(a, str) and a in rownames and _int_lit(c):
+            return (a, int(c))
+    elif e.op == "-":
+        if isinstance(a, str) and a in rownames and _int_lit(c):
+            return (a, -int(c))
+    return None
+
+
+def _ssubst(x, sub: dict):
+    """``x`` (a serialized expression) with each variable ``r`` of ``sub``
+    read as ``sub[r]``; ``None`` when a name of ``sub`` is bound inside
+    ``x``."""
+    if isinstance(x, str):
+        return sub.get(x, x)
+    if isinstance(x, list):
+        ys = [_ssubst(y, sub) for y in x]
+        return None if any(y is None for y in ys) else ys
+    if not isinstance(x, dict):
+        return x
+    for k in ("ranges", "output_idx"):
+        if k not in x:
+            continue
+        if any(isinstance(n, str) and n in sub for n in x[k]):
+            return None
+    y = {}
+    for k, v in x.items():
+        y[k] = _ssubst(v, sub) if k in ("args", "expr", "filter", "values") else v
+        if y[k] is None and v is not None:
+            return None
+    return y
+
+
+_SCATTER = object()
+
+
+def _gather_form(b: Band, ci: list, shape_o: list, conj: list, body, bodynames: set):
+    """The gather form of a scatter (§9.3): when each column index is a
+    distinct row name shifted by an integer literal, or an integer literal,
+    the column point ``j`` is the row point ``j - c`` (a literal pins its
+    dimension), so the term is gathered at every column point, the band's
+    rows renamed onto the columns, without an equality filter. ``_SCATTER``
+    when it does not apply, ``None`` when the term has no point inside the
+    column's extent."""
+    if not shape_o or not _has_names(b) or b.guard is not None or b.join is not None:
+        return _SCATTER
+    rown = _row_names(b)
+    sh: list = []  # a shifted row name, or ("", k) at a literal k
+    for e in ci:
+        x = ("", int(e)) if _int_lit(e) else _shift_of(e, rown)
+        if x is None or (x[0] != "" and any(r == x[0] for r, _ in sh)):
+            return _SCATTER
+        sh.append(x)
+    box = {}
+    for k, r in enumerate(b.ridx):
+        if isinstance(r, str):
+            box[r] = (b.rows[k][0], b.rows[k][1])
+    sub = {r: _sop("-", r, c) for r, c in sh if r != "" and c != 0}
+    body2 = _ssubst(body, sub) if sub else body
+    conj2 = []
+    for c, _ in conj:
+        c2 = _ssubst(c, sub) if sub else c
+        if c2 is None:
+            return _SCATTER
+        conj2.append(c2)
+    if body2 is None:
+        return _SCATTER
+    outn = {r for r, _ in sh if r != ""}
+    reduced = [r for r in b.ridx if isinstance(r, str) and r not in outn]
+    reduced += [n for n, _, _ in b.contracted]
+    for n in reduced:
+        if not (n in bodynames or any(n in ns for _, ns in conj)):
+            return _SCATTER
+    ranges: dict = {}
+    obox = []
+    for d, (r, c) in enumerate(sh):
+        if r == "":
+            lo, hi = c, c
+        else:
+            lo, hi = max(1, box[r][0] + c), min(shape_o[d], box[r][1] + c)
+        if lo > hi or lo < 1 or hi > shape_o[d]:
+            return None
+        if r != "":
+            ranges[r] = [lo, hi]
+        obox.append((lo, hi))
+    for r in b.ridx:
+        if isinstance(r, str) and r not in outn:
+            ranges[r] = list(box[r])
+    for n, lo, hi in b.contracted:
+        ranges[n] = [lo, hi]
+    f = {
+        "op": "faq",
+        "args": [],
+        "output_idx": [1 if r == "" else r for r, _ in sh],
+        "ranges": ranges,
+    }
+    if conj2:
+        f["filter"] = _sand(conj2)
+    f["expr"] = body2
+    if all(obox[d] == (1, shape_o[d]) for d in range(len(shape_o))):
+        return f
+    return {
+        "op": "makearray",
+        "args": [],
+        "regions": [[[1, n] for n in shape_o], [[lo, hi] for lo, hi in obox]],
+        "values": [0.0, f],
+    }
+
+
 def _scatter_term(
     b: Band,
     coef,
@@ -415,6 +540,9 @@ def _scatter_term(
         _ghost_conjuncts(b, out, ci, shape_o, wrt)
     if not _has_names(b) and not shape_o:
         return body if _closed_point(b) else None
+    g = _gather_form(b, ci, shape_o, conj, body, bodynames)
+    if g is not _SCATTER:
+        return g
     j = _jnames(taken, b, coef, len(shape_o))
     eqs = [(_sop("==", ser_expr(e), j[d]), {*free_variables(e), j[d]}) for d, e in enumerate(ci)]
     return _term_faq(

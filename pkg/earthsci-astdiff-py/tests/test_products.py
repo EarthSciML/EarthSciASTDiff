@@ -339,12 +339,19 @@ def test_form(valid_dir):
         for eq in m["equations"]
         if isinstance(eq["lhs"], dict) and eq["lhs"]["args"] == ["_vjp_u"]
     ]
-    # two entries, a left fold of their scatters, each filtered by its column
+    # two entries, a left fold of their terms; each column index is the row
+    # name shifted, so each term is §9.3's gather form: the row box shifted
+    # onto the column, no equality filter
     assert rhs["op"] == "+" and len(rhs["args"]) == 2
-    f = rhs["args"][0]
-    assert f["op"] == "faq" and f["output_idx"] == ["_j1"]
-    assert f["ranges"] == {"_j1": [1, 8], "i": [2, 7]}
-    assert f["filter"]["op"] == "==" and f["filter"]["args"][1] == "_j1"
+    for a in rhs["args"]:
+        assert a["op"] == "makearray" and a["values"][0] == 0.0
+        f = a["values"][1]
+        assert f["op"] == "faq" and f["output_idx"] == ["i"] and "filter" not in f
+        assert a["regions"][1] == [f["ranges"]["i"]]
+        assert f["ranges"]["i"] in ([1, 6], [3, 8])
+    # a column index that reads a contracted name keeps the scatter
+    co, _ = vjp_document(ea.load_path(str(valid_dir / "contracting_observed.esm")))
+    assert '"filter"' in stable_json(co)
     # names already taken get `_` appended
     d2 = json.loads((valid_dir / "adv_interior.esm").read_text())
     d2["models"]["Adv"]["variables"]["_v_u"] = {"type": "parameter", "default": 0.0}

@@ -750,6 +750,227 @@ fn jvp_term(
 
 // ── the equality-filter scatter (§9.3, §9.4) ────────────────────────────────
 
+/// The shift `c` of a column index `r + c` (`r`, `r + c`, `c + r`, `r - c`,
+/// `c` an integer literal) on a row name `r`, or `None`.
+fn shift_of(e: &Expr, rownames: &HashSet<String>) -> Option<(String, i64)> {
+    match e {
+        Expr::Variable(n) if rownames.contains(n) => Some((n.clone(), 0)),
+        Expr::Operator(n) if n.args.len() == 2 => {
+            let (mut a, mut c) = (&n.args[0], &n.args[1]);
+            match n.op.as_str() {
+                "+" => {
+                    if matches!(a, Expr::Integer(_)) {
+                        std::mem::swap(&mut a, &mut c);
+                    }
+                    match (a, c) {
+                        (Expr::Variable(r), Expr::Integer(k)) if rownames.contains(r) => {
+                            Some((r.clone(), *k))
+                        }
+                        _ => None,
+                    }
+                }
+                "-" => match (a, c) {
+                    (Expr::Variable(r), Expr::Integer(k)) if rownames.contains(r) => {
+                        Some((r.clone(), -*k))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// `x` (a serialized expression) with each variable `r` of `sub` read as
+/// `sub[r]`; `None` when a name of `sub` is bound inside `x`.
+fn ssubst(x: &Value, sub: &HashMap<String, Value>) -> Option<Value> {
+    match x {
+        Value::String(s) => Some(sub.get(s).cloned().unwrap_or_else(|| x.clone())),
+        Value::Array(a) => a
+            .iter()
+            .map(|y| ssubst(y, sub))
+            .collect::<Option<Vec<_>>>()
+            .map(Value::Array),
+        Value::Object(m) => {
+            if let Some(Value::Object(r)) = m.get("ranges") {
+                if r.keys().any(|n| sub.contains_key(n)) {
+                    return None;
+                }
+            }
+            if let Some(Value::Array(o)) = m.get("output_idx") {
+                if o.iter()
+                    .any(|n| n.as_str().is_some_and(|n| sub.contains_key(n)))
+                {
+                    return None;
+                }
+            }
+            let mut y = Map::new();
+            for (k, v) in m {
+                let v2 = if matches!(k.as_str(), "args" | "expr" | "filter" | "values") {
+                    ssubst(v, sub)?
+                } else {
+                    v.clone()
+                };
+                y.insert(k.clone(), v2);
+            }
+            Some(Value::Object(y))
+        }
+        _ => Some(x.clone()),
+    }
+}
+
+/// How a scatter term is written (§9.3).
+enum Gather {
+    /// The equality-filter scatter.
+    Scatter,
+    /// No point inside the column's extent: the term is dropped.
+    Empty,
+    /// The gather form.
+    Form(Value),
+}
+
+/// The gather form of a scatter (§9.3): when each column index is a
+/// distinct row name shifted by an integer literal, or an integer literal,
+/// the column point `j` is the row point `j - c` (a literal pins its
+/// dimension), so the term is gathered at every column point, the band's
+/// rows renamed onto the columns, without an equality filter.
+fn gather_form(
+    b: &Band,
+    ci: &[Expr],
+    shape_o: &[i64],
+    conj: &[Conj],
+    body: &Value,
+    bodynames: &HashSet<String>,
+) -> Gather {
+    if shape_o.is_empty() || !has_names(b) || b.guard.is_some() || b.join.is_some() {
+        return Gather::Scatter;
+    }
+    let rown = row_names(b);
+    // a shifted row name, or ("", k) at a literal k
+    let mut sh: Vec<(String, i64)> = Vec::new();
+    for e in ci {
+        let x = match e {
+            Expr::Integer(k) => Some((String::new(), *k)),
+            _ => shift_of(e, &rown),
+        };
+        let Some(x) = x else {
+            return Gather::Scatter;
+        };
+        if !x.0.is_empty() && sh.iter().any(|(r, _)| *r == x.0) {
+            return Gather::Scatter;
+        }
+        sh.push(x);
+    }
+    let mut bx: HashMap<&str, (i64, i64)> = HashMap::new();
+    for (k, r) in b.ridx.iter().enumerate() {
+        if let RIdx::Name(r) = r {
+            bx.insert(r.as_str(), b.rows[k]);
+        }
+    }
+    let sub: HashMap<String, Value> = sh
+        .iter()
+        .filter(|(r, c)| !r.is_empty() && *c != 0)
+        .map(|(r, c)| (r.clone(), sop("-", vec![json!(r), json!(c)])))
+        .collect();
+    let mut conj2 = Vec::new();
+    for (c, _) in conj {
+        let c2 = if sub.is_empty() {
+            Some(c.clone())
+        } else {
+            ssubst(c, &sub)
+        };
+        let Some(c2) = c2 else {
+            return Gather::Scatter;
+        };
+        conj2.push(c2);
+    }
+    let body2 = if sub.is_empty() {
+        Some(body.clone())
+    } else {
+        ssubst(body, &sub)
+    };
+    let Some(body2) = body2 else {
+        return Gather::Scatter;
+    };
+    let outn: HashSet<&str> = sh
+        .iter()
+        .filter(|(r, _)| !r.is_empty())
+        .map(|(r, _)| r.as_str())
+        .collect();
+    let others = b
+        .ridx
+        .iter()
+        .filter_map(|r| match r {
+            RIdx::Name(n) if !outn.contains(n.as_str()) => Some(n.as_str()),
+            _ => None,
+        })
+        .chain(b.contracted.iter().map(|(n, _, _)| n.as_str()));
+    for n in others {
+        if !bodynames.contains(n) && !conj.iter().any(|(_, ns)| ns.contains(n)) {
+            return Gather::Scatter;
+        }
+    }
+    let mut ranges = Map::new();
+    let mut obox: Vec<(i64, i64)> = Vec::new();
+    for (d, (r, c)) in sh.iter().enumerate() {
+        let (lo, hi) = if r.is_empty() {
+            (*c, *c)
+        } else {
+            let (blo, bhi) = bx[r.as_str()];
+            ((blo + c).max(1), (bhi + c).min(shape_o[d]))
+        };
+        if lo > hi || lo < 1 || hi > shape_o[d] {
+            return Gather::Empty;
+        }
+        if !r.is_empty() {
+            ranges.insert(r.clone(), json!([lo, hi]));
+        }
+        obox.push((lo, hi));
+    }
+    for r in &b.ridx {
+        if let RIdx::Name(r) = r {
+            if !outn.contains(r.as_str()) {
+                let (lo, hi) = bx[r.as_str()];
+                ranges.insert(r.clone(), json!([lo, hi]));
+            }
+        }
+    }
+    for (n, lo, hi) in &b.contracted {
+        ranges.insert(n.clone(), json!([lo, hi]));
+    }
+    let mut f = Map::new();
+    f.insert("op".into(), json!("faq"));
+    f.insert("args".into(), json!([]));
+    f.insert(
+        "output_idx".into(),
+        Value::Array(
+            sh.iter()
+                .map(|(r, _)| if r.is_empty() { json!(1) } else { json!(r) })
+                .collect(),
+        ),
+    );
+    f.insert("ranges".into(), Value::Object(ranges));
+    if !conj2.is_empty() {
+        f.insert("filter".into(), sand(conj2));
+    }
+    f.insert("expr".into(), body2);
+    let f = Value::Object(f);
+    if obox
+        .iter()
+        .zip(shape_o)
+        .all(|((lo, hi), n)| *lo == 1 && hi == n)
+    {
+        return Gather::Form(f);
+    }
+    Gather::Form(json!({
+        "op": "makearray", "args": [],
+        "regions": [shape_o.iter().map(|n| json!([1, n])).collect::<Vec<_>>(),
+                    obox.iter().map(|(lo, hi)| json!([lo, hi])).collect::<Vec<_>>()],
+        "values": [0.0, f],
+    }))
+}
+
 /// One entry's term landing in output variable `out` (shape `shape_o`) at
 /// column index `ci`: Σ over the points with `ci == j` of `body`, under the
 /// extra filter conjuncts `conj`.
@@ -774,6 +995,11 @@ fn scatter_term(
     }
     if !has_names(b) && shape_o.is_empty() {
         return Ok(closed_point(b)?.then_some(body));
+    }
+    match gather_form(b, ci, shape_o, &conj, &body, bodynames) {
+        Gather::Scatter => {}
+        Gather::Empty => return Ok(None),
+        Gather::Form(g) => return Ok(Some(g)),
     }
     let j = jnames(taken, b, coef, shape_o.len());
     let mut all = where_conj(b);

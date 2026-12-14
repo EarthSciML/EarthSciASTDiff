@@ -421,16 +421,27 @@ fn product_form() {
             json!({"type": "unknown", "default": 0.0, "shape": ["x"]})
         );
     }
-    // two entries, a left fold of their scatters, each filtered by its column
+    // two entries, a left fold of their terms; each column index is the row
+    // name shifted, so each term is §9.3's gather form: the row box shifted
+    // onto the column, no equality filter
     let rhs = rhs_of(&doc, "VjpEval", "_vjp_u");
     assert_eq!(rhs["op"], "+");
     assert_eq!(rhs["args"].as_array().unwrap().len(), 2);
-    let f = &rhs["args"][0];
-    assert_eq!(f["op"], "faq");
-    assert_eq!(f["output_idx"], json!(["_j1"]));
-    assert_eq!(f["ranges"], json!({"_j1": [1, 8], "i": [2, 7]}));
-    assert_eq!(f["filter"]["op"], "==");
-    assert_eq!(f["filter"]["args"][1], "_j1");
+    for a in rhs["args"].as_array().unwrap() {
+        assert_eq!(a["op"], "makearray");
+        assert_eq!(a["values"][0], json!(0.0));
+        let f = &a["values"][1];
+        assert_eq!(f["op"], "faq");
+        assert_eq!(f["output_idx"], json!(["i"]));
+        assert!(f.get("filter").is_none());
+        assert_eq!(a["regions"][1], json!([f["ranges"]["i"]]));
+        assert!([json!([1, 6]), json!([3, 8])].contains(&f["ranges"]["i"]));
+    }
+    // a column index that reads a contracted name keeps the scatter
+    let co = load("contracting_observed");
+    let svc = sysview(&co, None).unwrap();
+    let (dco, _) = vjp_document(&svc, &[], Wrt::States, &opts).unwrap();
+    assert!(stable_json(&dco).contains("\"filter\""));
     // names already taken get `_` appended
     let mut d2: Value = serde_json::from_str(
         &fs::read_to_string(root().join("tests/valid/adv_interior.esm")).unwrap(),
