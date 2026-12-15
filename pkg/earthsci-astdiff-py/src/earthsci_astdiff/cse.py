@@ -122,12 +122,47 @@ class _CSEIndex:
             stack[-1][2].append(got)
 
 
+def _conditional_subtrees(t, roots, min_nodes):
+    """Find subtrees read only through a lazy operand of some coefficient."""
+    guarded = [False] * (len(t.reps) + 1)
+    for i, r in enumerate(t.reps):
+        if t.nnodes[i] >= min_nodes:
+            guarded[i + 1] = (isinstance(r, ExprNode) and r.op in ("ifelse", "and", "or")) or any(
+                guarded[k] for k in t.kids[i]
+            )
+    inline = [False] * len(t.reps)
+    visited = [0] * (len(t.reps) + 1)
+    for root in dict.fromkeys(roots):
+        if not guarded[root]:
+            continue
+        stack, branches = [root], []
+        while stack:
+            k = stack.pop()
+            if visited[k] == root or t.nnodes[k - 1] < min_nodes:
+                continue
+            visited[k] = root
+            r, kids = t.reps[k - 1], t.kids[k - 1]
+            if isinstance(r, ExprNode) and r.op in ("ifelse", "and", "or"):
+                stack.append(kids[0])
+                branches.extend(kids[1:])
+            else:
+                stack.extend(kids)
+        while branches:
+            k = branches.pop()
+            if visited[k] == root or t.nnodes[k - 1] < min_nodes:
+                continue
+            visited[k] = root
+            inline[k - 1] = True
+            branches.extend(t.kids[k - 1])
+    return inline
+
+
 def cse_templates(
     exprs: list[Expr],
     min_nodes: int = 12,
     prefix: str = "jt",
     *,
-    support_conditions: tuple[Expr, ...] = (),
+    support_conditions: tuple[Expr, ...] | None = None,
 ):
     """Extract repeated subtrees by the rule of esm-jacobian-spec §4.1 (the
     reference's cse.jl). Every distinct subtree is visited once, largest
@@ -146,11 +181,17 @@ def cse_templates(
     # Count support reads that survive extraction of an enclosing guard.
     # For repeated support tests, include the three other nodes of the ifelse.
     conditions = set()
-    for cond in support_conditions:
+    for cond in support_conditions or ():
         i = t.child_id(cond) - 1
         if uses[i]:
             conditions.add(i)
         uses[i] += 1
+    # Even an empty support list selects product observed hoisting.
+    inline = (
+        [False] * n
+        if support_conditions is None
+        else _conditional_subtrees(t, roots, min_nodes - (3 if conditions else 0))
+    )
     for r in roots:
         uses[r - 1] += 1
     name: list[str | None] = [None] * n
@@ -162,7 +203,8 @@ def cse_templates(
             break
         r = t.reps[i]
         cand = (
-            uses[i] >= 2
+            not inline[i]
+            and uses[i] >= 2
             and t.nnodes[i] + (3 if i in conditions else 0) >= min_nodes
             and isinstance(r, ExprNode)
             and r.op != "apply_expression_template"

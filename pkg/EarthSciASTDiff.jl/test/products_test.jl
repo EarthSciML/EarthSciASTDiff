@@ -387,6 +387,21 @@ end
     end
 end
 
+@testset "product support preserves lazy coefficient branches" begin
+    file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "product_support_guards.esm"))
+    doc, io = vjp_document(file; model_name = "Nested")
+    u = Dict("$(io.model).x[$i]" => x for (i, x) in enumerate((-1.0, 1.0, 0.25)))
+    inputs = Dict(io.lam["u"] * "[$i]" => 2.0 for i in 1:3)
+    val = flat_doc_call(doc, io, u, inputs; compiler = :native)
+    @test [val(io.vjp["u"] * "[$i]") for i in 1:3] == [0.0, 2.0, 0.0]
+end
+
+@testset "direct JVP only counts emitted support tests" begin
+    file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "product_support_guards.esm"))
+    doc, _ = jvp_document(file; model_name = "Direct")
+    @test stable_json(doc) == stable_json(first(jvp_document(file; model_name = "Direct", cse = false)))
+end
+
 @testset "HVP support at hoisted clamp conditions" begin
     file = fixture("product_support_hoisted.esm")
     for form in (:contract, :symmetric)

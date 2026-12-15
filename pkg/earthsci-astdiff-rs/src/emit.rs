@@ -231,14 +231,61 @@ pub fn cse_templates(
     min_nodes: usize,
     prefix: &str,
 ) -> (Vec<(String, Expr)>, Vec<Expr>) {
-    cse_templates_with_support(exprs, min_nodes, prefix, &[])
+    cse_templates_with_support(exprs, min_nodes, prefix, None)
+}
+
+// Product observed buffers are eager. A subtree read through a lazy
+// operand can be lifted only if the same coefficient also reads it eagerly.
+fn conditional_subtrees(t: &CseIndex, roots: &[usize], min_nodes: usize) -> Vec<bool> {
+    let mut guarded = vec![false; t.reps.len()];
+    for (id, r) in t.reps.iter().enumerate() {
+        guarded[id] = t.nnodes[id] >= min_nodes
+            && (matches!(r, Expr::Operator(n) if matches!(n.op.as_str(), "ifelse" | "and" | "or"))
+                || t.kids[id].iter().any(|&k| guarded[k - 1]));
+    }
+    let mut inline = vec![false; t.reps.len()];
+    let mut visited = vec![0; t.reps.len()];
+    let mut seen_roots = HashSet::new();
+    let mut stack = Vec::new();
+    let mut branches = Vec::new();
+    for &root in roots {
+        if !guarded[root - 1] || !seen_roots.insert(root) {
+            continue;
+        }
+        stack.push(root);
+        while let Some(k) = stack.pop() {
+            let id = k - 1;
+            if visited[id] == root || t.nnodes[id] < min_nodes {
+                continue;
+            }
+            visited[id] = root;
+            let kids = &t.kids[id];
+            if matches!(&t.reps[id], Expr::Operator(n) if matches!(n.op.as_str(), "ifelse" | "and" | "or"))
+            {
+                stack.push(kids[0]);
+                branches.extend_from_slice(&kids[1..]);
+            } else {
+                stack.extend_from_slice(kids);
+            }
+        }
+        while let Some(k) = branches.pop() {
+            let id = k - 1;
+            if visited[id] == root || t.nnodes[id] < min_nodes {
+                continue;
+            }
+            visited[id] = root;
+            inline[id] = true;
+            branches.extend_from_slice(&t.kids[id]);
+        }
+    }
+    inline
 }
 
 pub(crate) fn cse_templates_with_support(
     exprs: &[Expr],
     min_nodes: usize,
     prefix: &str,
-    support_conditions: &[Expr],
+    support_conditions: Option<&[Expr]>,
 ) -> (Vec<(String, Expr)>, Vec<Expr>) {
     let mut t = CseIndex::new();
     let roots: Vec<usize> = exprs.iter().map(|e| t.intern(e)).collect();
@@ -252,13 +299,24 @@ pub(crate) fn cse_templates_with_support(
     // Count support reads that survive extraction of an enclosing guard.
     // For repeated support tests, include the three other nodes of the ifelse.
     let mut conditions = HashSet::new();
-    for e in support_conditions {
+    for e in support_conditions.unwrap_or_default() {
         let id = t.intern(e) - 1;
         if uses[id] != 0 {
             conditions.insert(id);
         }
         uses[id] += 1;
     }
+    // Even an empty support list selects product observed hoisting.
+    let inline = support_conditions.map_or_else(
+        || vec![false; n],
+        |_| {
+            conditional_subtrees(
+                &t,
+                &roots,
+                min_nodes.saturating_sub(3 * usize::from(!conditions.is_empty())),
+            )
+        },
+    );
     for &r in &roots {
         uses[r - 1] += 1;
     }
@@ -270,7 +328,8 @@ pub(crate) fn cse_templates_with_support(
         if t.nnodes[id] + 3 * usize::from(!conditions.is_empty()) < min_nodes {
             break;
         }
-        let candidate = uses[id] >= 2
+        let candidate = !inline[id]
+            && uses[id] >= 2
             && t.nnodes[id] + 3 * usize::from(conditions.contains(&id)) >= min_nodes
             && matches!(&t.reps[id], Expr::Operator(a) if a.op != "apply_expression_template");
         if candidate {
@@ -1994,7 +2053,7 @@ pub(crate) fn hoist(
     bands: &[&Band],
     cse: bool,
     cse_min_nodes: usize,
-    support_conditions: &[Expr],
+    support_conditions: Option<&[Expr]>,
 ) -> (Vec<Expr>, HashMap<String, Expr>) {
     let Some((h, defs)) = cse
         .then(|| hoist_observed_bands(bands, sv, cse_min_nodes, support_conditions))

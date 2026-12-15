@@ -851,7 +851,7 @@ def _zeros(ctx, name: str):
 
 
 def _hoist(
-    doc: dict, m: dict, sv, entries: list, cse: bool, cse_min_nodes: int, *, support_conditions=()
+    doc: dict, m: dict, sv, entries: list, cse: bool, cse_min_nodes: int, *, support_conditions=None
 ):
     """With ``cse``, hoist repeated coefficient subtrees into observed of the
     derived model ``m`` (:func:`~earthsci_astdiff.eval_cse.hoist_observed`),

@@ -67,7 +67,7 @@ fn deref(e: &Expr, readmap: &HashMap<String, Expr>) -> Expr {
 /// every band that uses it (the caller then emits the plain document).
 pub fn hoist_observed(entries: &[JacEntry], sv: &SysView, min_nodes: usize) -> Option<Hoisted> {
     let bands: Vec<&Band> = entries.iter().map(|en| &en.band).collect();
-    hoist_observed_bands(&bands, sv, min_nodes, &[]).map(|(hoisted, _)| hoisted)
+    hoist_observed_bands(&bands, sv, min_nodes, None).map(|(hoisted, _)| hoisted)
 }
 
 /// [`hoist_observed`] over borrowed bands, so a caller holding bands of
@@ -77,7 +77,7 @@ pub(crate) fn hoist_observed_bands(
     bands: &[&Band],
     sv: &SysView,
     min_nodes: usize,
-    support_conditions: &[Expr],
+    support_conditions: Option<&[Expr]>,
 ) -> Option<(Hoisted, Defs)> {
     let coefs: Vec<Expr> = bands.iter().map(|b| b.coef.clone()).collect();
     // Hoisted names must be fresh in the derived model's variable namespace.

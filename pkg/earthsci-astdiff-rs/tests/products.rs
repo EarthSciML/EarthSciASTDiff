@@ -733,6 +733,32 @@ fn sweep_preserves_structural_zeros() {
 }
 
 #[test]
+fn direct_jvp_only_counts_emitted_support_tests() {
+    let file = load("product_support_guards");
+    let sv = sysview(&file, Some("Direct")).unwrap();
+    let (doc, _) = jvp_document_view(&sv, Wrt::States, &ProductOptions::default()).unwrap();
+    let inline = ProductOptions {
+        cse: false,
+        ..ProductOptions::default()
+    };
+    let (expected, _) = jvp_document_view(&sv, Wrt::States, &inline).unwrap();
+    assert_eq!(doc, expected);
+}
+
+#[test]
+fn vjp_keeps_nested_support_tests_inline() {
+    let file = load("product_support_guards");
+    let sv = sysview(&file, Some("Nested")).unwrap();
+    let (doc, _) = vjp_document_view(&sv, Wrt::States, &ProductOptions::default()).unwrap();
+    let inline = ProductOptions {
+        cse: false,
+        ..ProductOptions::default()
+    };
+    let (expected, _) = vjp_document_view(&sv, Wrt::States, &inline).unwrap();
+    assert_eq!(doc, expected);
+}
+
+#[test]
 fn hoist_observed_keeps_its_public_fields() {
     let file = load("minmod_adv");
     let sv = sysview(&file, None).unwrap();

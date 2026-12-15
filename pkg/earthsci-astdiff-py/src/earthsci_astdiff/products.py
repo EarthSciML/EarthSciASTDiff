@@ -132,6 +132,7 @@ def _product_base(
     forcing=None,
     ctx=None,
     intermediates: bool = True,
+    support_entries=None,
 ):
     """Base of every product document (§9.1): the evaluation document's base,
     with the observed kept that the coefficients, column indices and
@@ -156,17 +157,15 @@ def _product_base(
     roots.extend(c[2] for c in comps)
     _zero_source_derivatives(m, sv, ctx, roots)
     add_companions(m, sv, comps)
-    support_conditions = (
-        tuple(
+    support_conditions = None
+    if cse and not intermediates:
+        support_conditions = tuple(
             cond
-            for en in entries
+            for en in (entries if support_entries is None else support_entries)
             for cond in _support_conditions(
                 _coefficient_support_expr(en.band.coef, en.band.coef, {})
             )
         )
-        if cse and not intermediates
-        else ()
-    )
     return (
         doc,
         m,
@@ -946,8 +945,6 @@ def _support_conditions(mask):
     if isinstance(mask, ExprNode):
         if mask.op == "ifelse":
             yield mask.args[0]
-            yield from _support_conditions(mask.args[1])
-            yield from _support_conditions(mask.args[2])
         else:
             for a in mask.args:
                 yield from _support_conditions(a)
@@ -1035,24 +1032,30 @@ def _mask_node(masks, o, name, term, ids, doc, m, sv, ctx, taken):
     _node(doc, m, sv, ctx, nm, o, _scatter_sum(terms, ctx, o))
 
 
-def _tangent_support(doc, m, sv, ctx, taken, lst, coefs, defs, nodes, byrow, axis):
+def _tangent_mask_nodes(ctx, lst, nodes, byrow):
     from .steps import _holds_guard
 
-    masks = {}
+    masked = set()
     for o in nodes:
         ids = byrow.get(o, ())
 
         def full(k, o=o):
             en = lst[k]
             return (
-                en.v not in masks
+                en.v not in masked
                 and not _holds_guard(en.band.coef)
                 and _covers_rows(en.band, ctx.shapes.get(o, []))
                 and _column_inside(en.band, en.band.cidx, ctx.shapes.get(en.v, []))
             )
 
-        if any(full(k) for k in ids):
-            continue
+        if not any(full(k) for k in ids):
+            masked.add(o)
+    return [o for o in nodes if o in masked]
+
+
+def _tangent_support(doc, m, sv, ctx, taken, lst, coefs, defs, mask_nodes, byrow, axis):
+    masks = {}
+    for o in mask_nodes:
 
         def term(k):
             en = lst[k]
@@ -1061,7 +1064,7 @@ def _tangent_support(doc, m, sv, ctx, taken, lst, coefs, defs, nodes, byrow, axi
                 en, 1, "", ctx, axis(en), mask=mask, support=True, hoisted=coefs[k], defs=defs
             )
 
-        _mask_node(masks, o, "_vdot_support", term, ids, doc, m, sv, ctx, taken)
+        _mask_node(masks, o, "_vdot_support", term, byrow.get(o, ()), doc, m, sv, ctx, taken)
     return masks
 
 
@@ -1156,8 +1159,31 @@ def _jvp_document(
     """The §9.2 document over a pass without an active recurrence."""
     wrt = pp.wrt
     lst = pp.band_list()
+    byrow: dict = {}
+    for k, en in enumerate(lst):
+        byrow.setdefault(en.u, []).append(k)
+
+    def axis(en):
+        return "states" if pp.is_node(en.v) else wrt
+
+    ctx = pp.st.ctx
+    mask_nodes = _tangent_mask_nodes(ctx, lst, pp.nodes, byrow)
+    support_entries = (
+        en
+        for o in mask_nodes
+        for en in (lst[k] for k in byrow.get(o, ()))
+        if _has_names(en.band)
+        or _point_in_extent(en.band, en.v, en.band.cidx, ctx.shapes.get(en.v, []), axis(en))
+    )
     doc, m, ctx, coefs, defs = _product_base(
-        sv, "JvpEval", lst, cse, cse_min_nodes, ctx=pp.st.ctx, intermediates=False
+        sv,
+        "JvpEval",
+        lst,
+        cse,
+        cse_min_nodes,
+        ctx=ctx,
+        intermediates=False,
+        support_entries=support_entries,
     )
     taken = _doc_names(doc)
     vin = {c: _fresh(taken, f"_v_{c}") for c in _column_vars(sv, wrt, forcing)}
@@ -1165,20 +1191,14 @@ def _jvp_document(
     out = {r: _fresh(taken, f"_jvp_{r}") for r in view_states(sv)}
     for c, nm in vin.items():
         _declare(m, sv, ctx, nm, c, None)
-    byrow: dict = {}
-    for k, en in enumerate(lst):
-        byrow.setdefault(en.u, []).append(k)
 
     def dir(en):
         return vdot[en.v] if pp.is_node(en.v) else vin[en.v]
 
-    def axis(en):
-        return "states" if pp.is_node(en.v) else wrt
-
     def strong(en):
         return _strong_gather(pp, en)
 
-    masks = _tangent_support(doc, m, sv, ctx, taken, lst, coefs, defs, pp.nodes, byrow, axis)
+    masks = _tangent_support(doc, m, sv, ctx, taken, lst, coefs, defs, mask_nodes, byrow, axis)
     for o in pp.nodes:
         gs = _gather_sum(lst, coefs, byrow.get(o, []), dir, axis, ctx, o, strong, masks)
         _node(doc, m, sv, ctx, vdot[o], o, gs)
@@ -1418,7 +1438,8 @@ def _hvp_reverse(
         return "states" if node1(en.v) else a1
 
     g1 = _guarded_nodes(sel, cnodes)
-    tmasks = _tangent_support(doc, m, sv, ctx, taken, sel, c1s, defs, tnodes, byrow, axis)
+    mask_nodes = _tangent_mask_nodes(ctx, sel, tnodes, byrow)
+    tmasks = _tangent_support(doc, m, sv, ctx, taken, sel, c1s, defs, mask_nodes, byrow, axis)
     cmasks = _cotangent_support(doc, m, sv, ctx, taken, sel, c1s, defs, cnodes, bycol)
     for i in range(stages):
 

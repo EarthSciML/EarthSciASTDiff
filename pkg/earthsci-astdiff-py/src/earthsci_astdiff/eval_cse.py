@@ -87,7 +87,7 @@ def jcax_name(taken, sz: int) -> str:
 
 
 def hoist_observed(
-    entries: list[JacEntry], sv: SysView, min_nodes: int = 12, *, support_conditions=()
+    entries: list[JacEntry], sv: SysView, min_nodes: int = 12, *, support_conditions=None
 ) -> Hoisted | None:
     """Extract repeated coefficient subtrees (≥ ``min_nodes`` AST nodes, ≥ 2
     occurrences; :func:`~earthsci_astdiff.cse.cse_templates`) and package

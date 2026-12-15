@@ -520,6 +520,14 @@ def test_product_structural_support(valid_dir):
         assert [val(io["hvp"]["v"] + f"[{i}]") for i in (1, 2)] == [0.0, 0.0]
 
 
+@pytest.mark.parametrize(("build", "model"), [(jvp_document, "Direct"), (vjp_document, "Nested")])
+def test_product_support_does_not_force_hoisting(valid_dir, build, model):
+    file = ea.load_path(valid_dir / "product_support_guards.esm")
+    doc, _ = build(file, model)
+    inline, _ = build(file, model, cse=False)
+    assert stable_json(doc) == stable_json(inline)
+
+
 def test_hvp_hoisted_clamp_support(valid_dir):
     file = ea.load_path(valid_dir / "product_support_hoisted.esm")
     for form in ("contract", "symmetric"):

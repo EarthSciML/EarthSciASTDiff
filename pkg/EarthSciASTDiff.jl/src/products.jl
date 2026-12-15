@@ -85,7 +85,7 @@ end
 # coefficients, the hoisted observed's definitions).
 function _product_base(
         sv::SysView, name::String, entries::Vector{JacEntry}, cse::Bool, cse_min_nodes::Int;
-        forcing = nothing, ctx = _ctx(sv), intermediates::Bool = true
+        forcing = nothing, ctx = _ctx(sv), intermediates::Bool = true, support_entries = entries
     )
     doc = _base_document(sv, name)
     m = doc["models"][name]
@@ -102,10 +102,10 @@ function _product_base(
     append!(roots, ASTExpr[c[3] for c in comps])
     _zero_source_derivatives!(m, sv, ctx, roots)
     _add_companions!(m, sv, comps)
-    support_conditions = ASTExpr[]
     # Only the direct-band sweeps propagate structural support.
-    if cse && !intermediates
-        for en in entries
+    support_conditions = intermediates ? nothing : ASTExpr[]
+    if cse && support_conditions !== nothing
+        for en in support_entries
             mask = _coefficient_support_expr(en.band.coef)
             _support_conditions!(support_conditions, mask)
         end
@@ -783,13 +783,11 @@ function _coefficient_support_expr(coef, h = coef, defs = _NO_DEFS)
     end
 end
 
-# Only the conditions the support expression reads can add uses for CSE.
+# Count the eager condition reads of the support expression.
 function _support_conditions!(out, mask)
     mask isa OpExpr || return
     if mask.op == "ifelse"
         push!(out, mask.args[1])
-        _support_conditions!(out, mask.args[2])
-        _support_conditions!(out, mask.args[3])
     else
         foreach(a -> _support_conditions!(out, a), mask.args)
     end
@@ -875,20 +873,26 @@ end
 
 # An absent mask means every cell has a support path. A single fully
 # covering band proves this for the node, regardless of the other bands.
-function _tangent_support!(doc, m, sv, ctx, taken, list, coefs, defs, nodes, byrow, axis)
-    masks = Dict{String, String}()
+function _tangent_mask_nodes(ctx, list, nodes, byrow)
+    masked = Set{String}()
     for o in nodes
-        ids = get(byrow, o, Int[])
         full(k) = let en = list[k]
-            !haskey(masks, en.v) && !_holds_guard(en.band.coef) && _covers_rows(en.band, get(ctx.shapes, o, Int[])) &&
+            !(en.v in masked) && !_holds_guard(en.band.coef) && _covers_rows(en.band, get(ctx.shapes, o, Int[])) &&
                 _column_inside(en.band, en.band.cidx, get(ctx.shapes, en.v, Int[]))
         end
-        any(full, ids) && continue
+        any(full, get(byrow, o, Int[])) || push!(masked, o)
+    end
+    return [o for o in nodes if o in masked]
+end
+
+function _tangent_support!(doc, m, sv, ctx, taken, list, coefs, defs, mask_nodes, byrow, axis)
+    masks = Dict{String, String}()
+    for o in mask_nodes
         term(k) = let en = list[k]
             mask = _column_support(masks, en.v, en.band.cidx)
             _jvp_term(en, _ONE, "", ctx, axis(en); mask, support = true, hoisted = coefs[k], defs)
         end
-        _mask_node!(masks, o, "_vdot_support", term, ids, doc, m, sv, ctx, taken)
+        _mask_node!(masks, o, "_vdot_support", term, get(byrow, o, Int[]), doc, m, sv, ctx, taken)
     end
     return masks
 end
@@ -949,8 +953,20 @@ end
 function _jvp_document(sv::SysView, pp::_ProductPass, forcing; cse::Bool = true, cse_min_nodes::Int = 12)
     wrt = pp.wrt
     list = _band_list(pp)
+    byrow = Dict{String, Vector{Int}}()
+    for (k, en) in enumerate(list)
+        push!(get!(byrow, en.u, Int[]), k)
+    end
+    axis(en) = _is_node(pp, en.v) ? :states : wrt
+    pass_ctx = pp.st.ctx
+    mask_nodes = _tangent_mask_nodes(pass_ctx, list, pp.nodes, byrow)
+    emits_support(en) = _has_names(en.band) ||
+        _point_in_extent(en.band, en.v, en.band.cidx, get(pass_ctx.shapes, en.v, Int[]), axis(en))
+    support_entries = (
+        list[k] for o in mask_nodes for k in get(byrow, o, Int[]) if emits_support(list[k])
+    )
     doc, m, ctx, coefs, defs = _product_base(
-        sv, "JvpEval", list, cse, cse_min_nodes; ctx = pp.st.ctx, intermediates = false
+        sv, "JvpEval", list, cse, cse_min_nodes; ctx = pass_ctx, intermediates = false, support_entries
     )
     taken = _doc_names(doc)
     vin = OrderedDict{String, String}(c => _iofresh!(taken, "_v_$c") for c in _column_vars(sv, wrt, forcing))
@@ -959,14 +975,9 @@ function _jvp_document(sv::SysView, pp::_ProductPass, forcing; cse::Bool = true,
     for (c, nm) in vin
         _declare!(m, sv, ctx, nm, c, nothing)
     end
-    byrow = Dict{String, Vector{Int}}()
-    for (k, en) in enumerate(list)
-        push!(get!(byrow, en.u, Int[]), k)
-    end
     dir(en) = _is_node(pp, en.v) ? vdot[en.v] : vin[en.v]
-    axis(en) = _is_node(pp, en.v) ? :states : wrt
     strong(en) = _strong_gather(pp, en)
-    masks = _tangent_support!(doc, m, sv, ctx, taken, list, coefs, defs, pp.nodes, byrow, axis)
+    masks = _tangent_support!(doc, m, sv, ctx, taken, list, coefs, defs, mask_nodes, byrow, axis)
     for o in pp.nodes
         _node!(doc, m, sv, ctx, vdot[o], o, _gather_sum(list, coefs, get(byrow, o, Int[]), dir, axis, ctx, o, strong, masks))
     end
@@ -1165,7 +1176,8 @@ function _hvp_reverse(
     strong1(en) = _strong_gather(p1, en)
     g1 = _guarded_nodes(sel, cnodes)
     axis1(en) = node1(en.v) ? :states : a1
-    tmasks = _tangent_support!(doc, m, sv, ctx, taken, sel, c1s, defs, tnodes, byrow, axis1)
+    mask_nodes = _tangent_mask_nodes(ctx, sel, tnodes, byrow)
+    tmasks = _tangent_support!(doc, m, sv, ctx, taken, sel, c1s, defs, mask_nodes, byrow, axis1)
     cmasks = _cotangent_support!(doc, m, sv, ctx, taken, sel, c1s, defs, cnodes, bycol)
     for i in 1:stages
         dir(en) = node1(en.v) ? vdot[i][en.v] : w[i][en.v]

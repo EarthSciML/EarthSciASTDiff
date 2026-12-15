@@ -2437,8 +2437,11 @@ between live terms. A branch's condition is written as the hoisted
 coefficient writes it: where the coefficient reads a hoisted observed for
 the condition, or for a subtree holding the branch, the test reads that
 observed (or follows its definition to the condition) rather than
-repeating the condition. Product CSE counts support reads of a condition
-as additional uses, even when the enclosing guard has been extracted.
+repeating the condition. Product CSE counts unconditional condition reads
+in the support tests it emits as additional uses, even when the enclosing
+guard has been extracted. In a JVP, only bands contributing to a tangent
+support mask can add these uses. A subtree reached only through a lazy operand
+of an `ifelse`, `and` or `or` in any coefficient that uses it stays inline.
 For a condition read by multiple support tests, the size threshold counts
 the condition's AST nodes plus the `ifelse` and its two branch slots.
 The reference emits support observed

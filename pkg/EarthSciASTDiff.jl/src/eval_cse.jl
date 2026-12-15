@@ -67,7 +67,7 @@ consistently — the caller then emits the plain document). Otherwise:
                                        read with (itself reading the others)
 """
 function hoist_observed(
-        entries::Vector{JacEntry}, sv::SysView; min_nodes::Int = 12, support_conditions = ASTExpr[]
+        entries::Vector{JacEntry}, sv::SysView; min_nodes::Int = 12, support_conditions = nothing
     )
     coefs = ASTExpr[en.band.coef for en in entries]
     # Hoisted names must be fresh in the derived model's variable namespace.

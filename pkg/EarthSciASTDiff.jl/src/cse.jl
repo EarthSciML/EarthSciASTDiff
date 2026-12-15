@@ -132,6 +132,45 @@ end
 
 # ── extraction ───────────────────────────────────────────────────────────────
 
+# A product's observed buffers are filled eagerly. For each distinct
+# coefficient, exclude subtrees reached only through a lazy operand.
+# A subtree also read on an eager path of that coefficient is safe there.
+function _conditional_subtrees(t::_CSEIndex, roots, min_nodes)
+    guarded = falses(length(t.reps))
+    for id in eachindex(t.reps)
+        t.nnodes[id] < min_nodes && continue
+        r = t.reps[id]
+        guarded[id] = (r isa OpExpr && r.op in ("ifelse", "and", "or")) || any(k -> guarded[k], t.kids[id])
+    end
+    inline = falses(length(t.reps))
+    visited = zeros(Int, length(t.reps))
+    stack, branches = Int[], Int[]
+    for root in unique(roots)
+        guarded[root] || continue
+        push!(stack, root)
+        while !isempty(stack)
+            id = pop!(stack)
+            (visited[id] == root || t.nnodes[id] < min_nodes) && continue
+            visited[id] = root
+            r, kids = t.reps[id], t.kids[id]
+            if r isa OpExpr && r.op in ("ifelse", "and", "or")
+                append!(branches, @view kids[2:end])
+                push!(stack, kids[1])
+            else
+                append!(stack, kids)
+            end
+        end
+        while !isempty(branches)
+            id = pop!(branches)
+            (visited[id] == root || t.nnodes[id] < min_nodes) && continue
+            visited[id] = root
+            inline[id] = true
+            append!(branches, t.kids[id])
+        end
+    end
+    return inline
+end
+
 """
     cse_templates(exprs; min_nodes = 12, prefix = "jt")
         -> (templates::OrderedDict{String,ASTExpr}, rewritten::Vector{ASTExpr})
@@ -151,7 +190,7 @@ once).
 """
 function cse_templates(
         exprs::Vector{ASTExpr}; min_nodes::Int = 12,
-        prefix::String = "jt", support_conditions::Vector{ASTExpr} = ASTExpr[]
+        prefix::String = "jt", support_conditions::Union{Nothing, Vector{ASTExpr}} = nothing
     )
     t = _CSEIndex()
     roots = Int[_cse_id!(t, e) for e in exprs]
@@ -164,11 +203,14 @@ function cse_templates(
     # guard is extracted. For a condition read by multiple support tests,
     # count the three other nodes of the support ifelse toward its threshold.
     conditions = BitSet()
-    for e in support_conditions
+    for e in something(support_conditions, ())
         id = _cse_dense(t, sid(t.ix, e))
         uses[id] >= 1 && push!(conditions, id)
         uses[id] += 1
     end
+    # Even an empty support list selects product observed hoisting.
+    inline = support_conditions === nothing ? falses(n) :
+        _conditional_subtrees(t, roots, min_nodes - (isempty(conditions) ? 0 : 3))
     for r in roots
         uses[r] += 1
     end
@@ -180,7 +222,7 @@ function cse_templates(
         # decides extraction, so the rest need no counts.
         t.nnodes[id] + (isempty(conditions) ? 0 : 3) < min_nodes && break
         r = t.reps[id]
-        if uses[id] >= 2 && t.nnodes[id] + (id in conditions ? 3 : 0) >= min_nodes &&
+        if !inline[id] && uses[id] >= 2 && t.nnodes[id] + (id in conditions ? 3 : 0) >= min_nodes &&
                 r isa OpExpr && r.op != "apply_expression_template"
             extracted[id] = true
             push!(names, "$(prefix)$(length(names) + 1)")

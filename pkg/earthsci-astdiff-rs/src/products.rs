@@ -375,17 +375,16 @@ impl Doc<'_, '_> {
 /// document and the coefficients.
 ///
 /// `ctx` is the band context of the terms (a product pass's, with its column
-/// observed's extents; the view's when `None`). `inters` reads the named
-/// intermediates and time companions the coefficients read: only the §9.7
-/// sweeps' composed bands and supplied entries do, never a product pass's
-/// direct bands (§9.1).
+/// observed's extents; the view's when `None`). `support_bands` lists
+/// the bands with support tests in a direct pass. `None` selects the
+/// composed path, where coefficients may read intermediates and companions.
 fn product_base<'s, 'a>(
     sv: &'s SysView<'a>,
     name: &str,
     bands: &[&Band],
     opts: &ProductOptions,
     ctx: Option<Ctx>,
-    inters: bool,
+    support_bands: Option<&[&Band]>,
 ) -> R<(Doc<'s, 'a>, Vec<Expr>, Defs)> {
     let (mut doc, mut model) = base_document(sv, name);
     let ctx = match ctx {
@@ -398,7 +397,7 @@ fn product_base<'s, 'a>(
         roots.extend(&b.cidx);
         roots.extend(&b.guard);
     }
-    let comps = if inters {
+    let comps = if support_bands.is_none() {
         crate::steps::intermediates(sv, bands, opts.forcing)?
     } else {
         Vec::new()
@@ -407,9 +406,9 @@ fn product_base<'s, 'a>(
     zero_source_derivatives(&mut model, sv, &ctx, &roots)?;
     crate::companions::add_companions(&mut model, sv, &comps);
     let mut conditions = Vec::new();
-    if opts.cse && !inters {
+    if opts.cse {
         let defs = Defs::new();
-        for b in bands {
+        for b in support_bands.unwrap_or_default() {
             if let Some(mask) = coefficient_support_expr(&b.coef, &b.coef, &defs) {
                 support_conditions(&mut conditions, &mask);
             }
@@ -422,7 +421,7 @@ fn product_base<'s, 'a>(
         bands,
         opts.cse,
         opts.cse_min_nodes,
-        &conditions,
+        support_bands.map(|_| conditions.as_slice()),
     );
     Ok((
         Doc {
@@ -1575,12 +1574,12 @@ fn serialize_coefficient_support(mask: &Expr) -> Value {
 
 fn support_conditions(out: &mut Vec<Expr>, mask: &Expr) {
     if let Expr::Operator(n) = mask {
-        let mut args = n.args.iter();
         if n.op == "ifelse" {
-            out.extend(args.next().cloned());
-        }
-        for arg in args {
-            support_conditions(out, arg);
+            out.push(n.args[0].clone());
+        } else {
+            for arg in &n.args {
+                support_conditions(out, arg);
+            }
         }
     }
 }
@@ -1695,30 +1694,45 @@ fn mask_node(
 }
 
 /// A missing mask means a single incoming band covers the whole node.
+fn tangent_mask_nodes<'a, S: AsRef<str>>(
+    ctx: &Ctx,
+    list: &[&JacEntry],
+    nodes: &'a [S],
+    byrow: &HashMap<&str, Vec<usize>>,
+) -> Vec<&'a str> {
+    let mut masked = HashSet::new();
+    let mut order = Vec::new();
+    for o in nodes.iter().map(AsRef::as_ref) {
+        let ids = byrow.get(o).map_or(&[][..], Vec::as_slice);
+        let full = ids.iter().any(|&k| {
+            let en = list[k];
+            !masked.contains(en.v.as_str())
+                && !holds_guard(&en.band.coef)
+                && covers_rows(&en.band, &shape_of(ctx, o))
+                && column_inside(&en.band, &en.band.cidx, &shape_of(ctx, &en.v))
+        });
+        if !full {
+            masked.insert(o);
+            order.push(o);
+        }
+    }
+    order
+}
+
 #[allow(clippy::too_many_arguments)]
-fn tangent_support<S: AsRef<str>>(
+fn tangent_support(
     d: &mut Doc<'_, '_>,
     taken: &mut HashSet<String>,
     list: &[&JacEntry],
     coefs: &[Expr],
     defs: &Defs,
-    nodes: &[S],
+    mask_nodes: &[&str],
     byrow: &HashMap<&str, Vec<usize>>,
     axis: impl Fn(&JacEntry) -> Wrt,
 ) -> R<IoMap> {
     let mut masks = IoMap::new();
-    for o in nodes {
-        let o = o.as_ref();
+    for &o in mask_nodes {
         let ids = byrow.get(o).map_or(&[][..], Vec::as_slice);
-        if ids.iter().any(|&k| {
-            let en = list[k];
-            !masks.contains_key(&en.v)
-                && !holds_guard(&en.band.coef)
-                && covers_rows(&en.band, &shape_of(&d.ctx, o))
-                && column_inside(&en.band, &en.band.cidx, &shape_of(&d.ctx, &en.v))
-        }) {
-            continue;
-        }
         let mut terms = Vec::new();
         for &k in ids {
             let en = list[k];
@@ -1944,8 +1958,35 @@ fn jvp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, 
     let wrt = pp.wrt;
     let list = pp.band_list();
     let bands: Vec<&Band> = list.iter().map(|en| &en.band).collect();
-    let (mut d, coefs, defs) =
-        product_base(sv, model, &bands, opts, Some(pp.st.ctx.clone()), false)?;
+    let mut byrow: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (k, en) in list.iter().enumerate() {
+        byrow.entry(en.u.as_str()).or_default().push(k);
+    }
+    let axis = |en: &JacEntry| if pp.is_node(&en.v) { Wrt::States } else { wrt };
+    let ctx = &pp.st.ctx;
+    let mask_nodes = tangent_mask_nodes(ctx, &list, &pp.nodes, &byrow);
+    let mut support_bands = Vec::new();
+    if opts.cse {
+        for &o in &mask_nodes {
+            for &k in byrow.get(o).into_iter().flatten() {
+                let en = list[k];
+                let b = &en.band;
+                if has_names(b)
+                    || point_in_extent(b, &en.v, &b.cidx, &shape_of(ctx, &en.v), axis(en))?
+                {
+                    support_bands.push(b);
+                }
+            }
+        }
+    }
+    let (mut d, coefs, defs) = product_base(
+        sv,
+        model,
+        &bands,
+        opts,
+        Some(ctx.clone()),
+        Some(&support_bands),
+    )?;
     let mut taken = doc_names(&d.doc, &d.model);
     let vin: IoMap = column_vars(sv, wrt, opts.forcing)?
         .into_iter()
@@ -1969,18 +2010,20 @@ fn jvp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, 
     for (c, nm) in &vin {
         d.declare(nm, c, None);
     }
-    let mut byrow: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (k, en) in list.iter().enumerate() {
-        byrow.entry(en.u.as_str()).or_default().push(k);
-    }
     let dir = |en: &JacEntry| -> R<(String, Wrt)> {
         let node = pp.is_node(&en.v);
         let nm = lookup(&vdot, &vin, node, &en.v)?.to_string();
         Ok((nm, if node { Wrt::States } else { wrt }))
     };
-    let axis = |en: &JacEntry| if pp.is_node(&en.v) { Wrt::States } else { wrt };
     let masks = tangent_support(
-        &mut d, &mut taken, &list, &coefs, &defs, &pp.nodes, &byrow, axis,
+        &mut d,
+        &mut taken,
+        &list,
+        &coefs,
+        &defs,
+        &mask_nodes,
+        &byrow,
+        axis,
     )?;
     for o in &pp.nodes {
         let ks = byrow.get(o.as_str()).map_or(&[][..], Vec::as_slice);
@@ -2025,8 +2068,14 @@ fn vjp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, 
     let wrt = pp.wrt;
     let list = pp.band_list();
     let bands: Vec<&Band> = list.iter().map(|en| &en.band).collect();
-    let (mut d, coefs, defs) =
-        product_base(sv, model, &bands, opts, Some(pp.st.ctx.clone()), false)?;
+    let (mut d, coefs, defs) = product_base(
+        sv,
+        model,
+        &bands,
+        opts,
+        Some(pp.st.ctx.clone()),
+        Some(&bands),
+    )?;
     let mut taken = doc_names(&d.doc, &d.model);
     let lam: IoMap = view_states(sv, &observed_defs(sv)?)
         .into_iter()
@@ -2386,7 +2435,7 @@ fn hvp_reverse(
             .filter(|(k, _)| !in_sel(k))
             .map(|(_, en)| &en.band),
     );
-    let (mut d, coefs, defs) = product_base(sv, model, &bands, opts, Some(ctx), false)?;
+    let (mut d, coefs, defs) = product_base(sv, model, &bands, opts, Some(ctx), Some(&bands))?;
     let c2s = &coefs[..n2];
     let c1s = &coefs[n2..n2 + ns];
     let mut back: Vec<(&JacEntry, &Expr)> = Vec::new();
@@ -2479,8 +2528,16 @@ fn hvp_reverse(
     let strong1 = |en: &JacEntry| strong_gather(p1, en);
     let g1 = guarded_nodes(&sel_e, &cnodes);
     let axis1 = |en: &JacEntry| if node1(&en.v) { Wrt::States } else { a1 };
+    let mask_nodes = tangent_mask_nodes(&d.ctx, &sel_e, &tnodes, &byrow);
     let tmasks = tangent_support(
-        &mut d, &mut taken, &sel_e, c1s, &defs, &tnodes, &byrow, axis1,
+        &mut d,
+        &mut taken,
+        &sel_e,
+        c1s,
+        &defs,
+        &mask_nodes,
+        &byrow,
+        axis1,
     )?;
     let cmasks = cotangent_support(&mut d, &mut taken, &sel_e, c1s, &defs, &cnodes, &bycol)?;
     for i in 0..stages {
@@ -2998,7 +3055,7 @@ fn jvp_sweeps(
     let model = "JvpEval";
     let all: Vec<&JacEntry> = rows.iter().chain(&ext.rec_rows).collect();
     let bands: Vec<&Band> = all.iter().map(|en| &en.band).collect();
-    let (mut d, coefs, _) = product_base(sv, model, &bands, opts, None, true)?;
+    let (mut d, coefs, _) = product_base(sv, model, &bands, opts, None, None)?;
     let mut taken = doc_names(&d.doc, &d.model);
     let vin: IoMap = column_vars(sv, wrt, opts.forcing)?
         .into_iter()
@@ -3058,7 +3115,7 @@ fn vjp_sweeps(
     let model = "VjpEval";
     let all: Vec<&JacEntry> = rows.iter().chain(&ext.rec_rows).collect();
     let bands: Vec<&Band> = all.iter().map(|en| &en.band).collect();
-    let (mut d, coefs, _) = product_base(sv, model, &bands, opts, None, true)?;
+    let (mut d, coefs, _) = product_base(sv, model, &bands, opts, None, None)?;
     let mut taken = doc_names(&d.doc, &d.model);
     let lam: IoMap = view_states(sv, &observed_defs(sv)?)
         .into_iter()
@@ -3156,7 +3213,7 @@ fn hvp_sweeps(
     if !shared {
         bands.extend(back.iter().map(|en| &en.band));
     }
-    let (mut d, coefs, _) = product_base(sv, model, &bands, opts, None, true)?;
+    let (mut d, coefs, _) = product_base(sv, model, &bands, opts, None, None)?;
     let n2 = entries.len();
     let c2s = &coefs[..n2];
     let c1s = &coefs[n2..n2 + first.len()];

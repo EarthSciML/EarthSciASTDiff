@@ -670,7 +670,7 @@ _bands_sysview(input, model_name, data_sources) =
 # hoisted observed's definitions (`hoist_observed`'s `defs`).
 function _hoist!(
         doc, m, sv::SysView, entries::Vector{JacEntry}, cse::Bool, cse_min_nodes::Int;
-        support_conditions = ASTExpr[]
+        support_conditions = nothing
     )
     h = cse ? hoist_observed(entries, sv; min_nodes = cse_min_nodes, support_conditions) : nothing
     h === nothing && return ASTExpr[en.band.coef for en in entries], Dict{String, ASTExpr}()
