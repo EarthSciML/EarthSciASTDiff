@@ -232,7 +232,8 @@ end
         @test layout_ok(jv, "JvpEval")
         @test io.v["SimpleOzone.O3"] == "_v_SimpleOzone_O3"
         @test io.jvp["SimpleOzone.O3"] == "_jvp_SimpleOzone_O3"
-        out = flat_doc_call(jv, io, u, Dict(_doc_cell(io.v, c) => v[c] for c in cells); t = t)
+        evaluate_jvp = flat_doc_evaluator(jv, io)
+        out = evaluate_jvp(u, Dict(_doc_cell(io.v, c) => v[c] for c in cells); t = t)
         for r in cells
             @test close(
                 out(_doc_cell(io.jvp, r)),
@@ -241,10 +242,8 @@ end
         end
         vj, io = vjp_document(flat; cse = cse)
         @test layout_ok(vj, "VjpEval")
-        out = flat_doc_call(
-            vj, io, u, Dict(_doc_cell(io.lam, r) => λ[r] for r in cells);
-            t = t, compiler = :interpreter
-        )
+        evaluate_vjp = flat_doc_evaluator(vj, io; compiler = :interpreter)
+        out = evaluate_vjp(u, Dict(_doc_cell(io.lam, r) => λ[r] for r in cells); t = t)
         for c in cells
             @test close(
                 out(_doc_cell(io.vjp, c)),
@@ -261,10 +260,16 @@ end
         inputs[_doc_cell(io.mu[1], c)] = λ[c]
         inputs[_doc_cell(io.w[1], c)] = v[c]
     end
-    out = flat_doc_call(hv, io, u, inputs; t = t, compiler = :interpreter)
+    evaluate_hvp = flat_doc_evaluator(hv, io; compiler = :interpreter)
+    out = evaluate_hvp(u, inputs; t = t)
     jv, jio = jvp_document(flat; cse = false)
     vin = Dict(_doc_cell(jio.v, c) => v[c] for c in cells)
-    lJv(uu) = (o = flat_doc_call(jv, jio, uu, vin; t = t); sum(λ[r] * o(_doc_cell(jio.jvp, r)) for r in cells))
+    # Use the same native RHS program for every perturbed state.
+    evaluate_jvp = flat_doc_evaluator(jv, jio)
+    function lJv(uu)
+        o = evaluate_jvp(uu, vin; t = t)
+        return sum(λ[r] * o(_doc_cell(jio.jvp, r)) for r in cells)
+    end
     h = 1.0e-5
     for k in cells
         up = copy(u); up[k] += h
