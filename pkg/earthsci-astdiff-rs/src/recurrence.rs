@@ -93,13 +93,14 @@ fn faq(output_idx: Vec<String>, ranges: Vec<(String, i64, i64)>, expr: Expr) -> 
     })
 }
 
-/// A left fold of binary `+` (§9.1), `zero` for no term.
-pub(crate) fn plus_fold(terms: Vec<Expr>, zero: Expr) -> Expr {
-    let mut it = terms.into_iter();
-    let Some(first) = it.next() else {
-        return zero;
-    };
-    it.fold(first, |a, b| op("+", vec![a, b]))
+/// A flat n-ary `+` over the terms in order, evaluated as their left fold
+/// (§9.1); the one term itself, `zero` for no term.
+pub(crate) fn plus_fold(mut terms: Vec<Expr>, zero: Expr) -> Expr {
+    match terms.len() {
+        0 => zero,
+        1 => terms.pop().expect("one term"),
+        _ => op("+", terms),
+    }
 }
 
 // ── recognition ─────────────────────────────────────────────────────────────

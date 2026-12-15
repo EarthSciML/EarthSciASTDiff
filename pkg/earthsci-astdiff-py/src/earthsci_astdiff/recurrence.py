@@ -92,13 +92,11 @@ def _faq(output_idx: list, ranges: list, expr: Expr) -> ExprNode:
 
 
 def plus_fold(terms: list, zero) -> Expr:
-    """A left fold of binary ``+`` (§9.1), ``zero`` for no term."""
+    """A flat n-ary ``+`` over the terms in order, evaluated as their left
+    fold (§9.1); the one term itself, ``zero`` for no term."""
     if not terms:
         return zero
-    acc = terms[0]
-    for t in terms[1:]:
-        acc = op("+", acc, t)
-    return acc
+    return terms[0] if len(terms) == 1 else op("+", *terms)
 
 
 # ── recognition ──────────────────────────────────────────────────────────────
