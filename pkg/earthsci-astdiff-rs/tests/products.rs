@@ -266,6 +266,39 @@ fn adjoint_support_omits_normalized_zero_bands() {
 }
 
 #[test]
+fn adjoint_use_composes_when_a_binding_zeros_a_coefficient() {
+    let path = root().join("tests/valid/adjoint_bound_zero.esm");
+    let mut source: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    for (s, use_adjoint) in [
+        (json!(0), false),
+        (json!({"op": "-", "args": [1, 1]}), false),
+        (json!(2), true),
+    ] {
+        source["models"]["M"]["equations"][1]["rhs"]["bindings"]["s"] = s;
+        let file = earthsci_ast::load_document(&source).unwrap();
+        let sv = sysview(&file, None).unwrap();
+        let opts = ProductOptions {
+            cse: false,
+            ..Default::default()
+        };
+        let (doc, io) = vjp_document_view(&sv, Wrt::States, &opts).unwrap();
+        let inputs = (1..=2)
+            .map(|i| (format!("{}[{i}]", io.lam["u"]), 2.0))
+            .collect();
+        let val = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+        assert_eq!(val(&format!("{}[1]", io.vjp["u"])), 0.0);
+        assert_eq!(
+            val(&format!("{}[2]", io.vjp["u"])),
+            if use_adjoint { f64::INFINITY } else { 0.0 }
+        );
+        let has_adjoint = doc["models"][&io.model]["operators"]
+            .as_object()
+            .is_some_and(|ops| ops.keys().any(|n| n.starts_with("Gate.vjp_x")));
+        assert_eq!(has_adjoint, use_adjoint);
+    }
+}
+
+#[test]
 fn inactive_operator_references_need_no_output_extents() {
     let file = load("adjoint_inferred_extent");
     let sv = sysview(&file, None).unwrap();

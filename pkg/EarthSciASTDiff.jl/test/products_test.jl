@@ -450,6 +450,21 @@ end
     end
 end
 
+@testset "adjoint use composes when a binding zeros a coefficient" begin
+    path = joinpath(_PRODUCT_DIR, "..", "valid", "adjoint_bound_zero.esm")
+    source = EarthSciASTDiff.JSON3.read(read(path, String), Dict{String, Any})
+    bindings = source["models"]["M"]["equations"][2]["rhs"]["bindings"]
+    for (s, use_adjoint) in ((0, false), (Dict("op" => "-", "args" => [1, 1]), false), (2, true))
+        bindings["s"] = s
+        file = EarthSciAST.load_string(stable_json(source))
+        doc, io = vjp_document(file; cse = false)
+        val = _eval_product(doc, io.model, Dict(), Dict(io.lam["u"] * "[$i]" => 2.0 for i in 1:2), 0.0)
+        @test [val(io.vjp["u"] * "[$i]") for i in 1:2] == [0.0, use_adjoint ? Inf : 0.0]
+        ops = get(doc["models"][io.model], "operators", Dict())
+        @test any(n -> startswith(n, "Gate.vjp_x"), keys(ops)) == use_adjoint
+    end
+end
+
 @testset "inactive operator references need no output extents" begin
     file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "adjoint_inferred_extent.esm"))
     doc, io = vjp_document(file)

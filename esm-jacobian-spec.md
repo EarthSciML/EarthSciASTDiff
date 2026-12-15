@@ -2448,14 +2448,15 @@ in place of composing its bands into each band that reads it:
   with the column's extents those of D's parameter (an array parameter's
   argument extents; a scalar for a value parameter), and not a target of
   the `forcing` axis, and D's adjoint definition (§3.6) with respect to
-  that parameter is defined; at
-  least one argument reads a column. One reference is one use node
-  wherever it is read (the same array). The use nodes a band of the pass
-  reaches are named `D_use<n>` (D the definition), `n` counting D's use
-  nodes in the code-point order of their references' canonical JSON, each
-  with `_` appended until clear of the system's variable and index-set
-  names and of every use-node name made before it (definitions in
-  code-point order).
+  that parameter is defined. If binding and simplifying a generic band
+  coefficient with respect to that parameter turns it into a literal zero,
+  the reference stays composed. At least one argument reads a column.
+  One reference is one use node wherever it is read (the same array).
+  The use nodes a band of the pass reaches are named `D_use<n>` (D the
+  definition), `n` counting D's use nodes in the code-point order of their
+  references' canonical JSON, each with `_` appended until clear of the
+  system's variable and index-set names and of every use-node name made
+  before it (definitions in code-point order).
 - *Its bands.* A row's direct bands then do not compose through its use
   nodes: each use node is a column of the row, after its other columns, in
   candidate order, with the bands of the right-hand side with respect to

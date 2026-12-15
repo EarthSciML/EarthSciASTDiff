@@ -19,6 +19,7 @@ use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
 
 use crate::bands::{bands_in, merge_bands, normalize_band, Band, BandError, Ctx};
+use crate::branches::simp;
 use crate::clip::{index_box, RIdx};
 use crate::helpers::{is_zero, ser_expr, skey};
 use crate::inline::{all_names, binders};
@@ -235,7 +236,7 @@ fn build_adjoint_def(
                     &axis[start..end]
                 })
                 .collect();
-            walk_grid(&inside, &mut Vec::new(), &mut |cell| {
+            walk_grid(&inside, &mut |cell| {
                 occupied.entry(cell.to_vec()).or_default().push(x);
                 true
             });
@@ -278,24 +279,32 @@ fn build_adjoint_def(
     Ok(Some(name))
 }
 
-/// Visit the product of `cuts`, stopping when the visitor returns false.
-fn walk_grid<T: Copy>(
-    cuts: &[&[T]],
-    cell: &mut Vec<T>,
-    visit: &mut impl FnMut(&[T]) -> bool,
-) -> bool {
-    let Some((axis, rest)) = cuts.split_first() else {
-        return visit(cell);
+/// Visit the product of `cuts` with the last axis changing fastest,
+/// stopping when the visitor returns false.
+fn walk_grid<T: Copy>(cuts: &[&[T]], visit: &mut impl FnMut(&[T]) -> bool) -> bool {
+    let Some(mut cell) = cuts
+        .iter()
+        .map(|axis| axis.first().copied())
+        .collect::<Option<Vec<_>>>()
+    else {
+        return true;
     };
-    for &point in *axis {
-        cell.push(point);
-        let more = walk_grid(rest, cell, visit);
-        cell.pop();
-        if !more {
+    let mut positions = vec![0; cuts.len()];
+    'points: loop {
+        if !visit(&cell) {
             return false;
         }
+        for d in (0..cuts.len()).rev() {
+            positions[d] += 1;
+            if let Some(&point) = cuts[d].get(positions[d]) {
+                cell[d] = point;
+                continue 'points;
+            }
+            positions[d] = 0;
+            cell[d] = cuts[d][0];
+        }
+        return true;
     }
-    true
 }
 
 // ── use nodes (§9.1) ────────────────────────────────────────────────────────
@@ -546,6 +555,24 @@ fn make_use(u: &Uses, st: &Steps, l: &RefLayer, r: &Expr, k: &str) -> R<Option<U
             Vec::new()
         };
         if ctx.shapes.get(c).cloned().unwrap_or_default() != want {
+            return Ok(None);
+        }
+        // Binding can turn a bare parameter coefficient into zero. Compose
+        // this use so that band is dropped before it can mark cells supported.
+        let bands = l.def_bands(&d, &sk, p, true)?;
+        if bands.iter().any(|band| {
+            let Expr::Variable(n) = &band.coef else {
+                return false;
+            };
+            b.get(n).is_some_and(|arg| {
+                !band
+                    .ridx
+                    .iter()
+                    .any(|r| matches!(r, RIdx::Name(i) if i == n))
+                    && !band.contracted.iter().any(|(i, _, _)| i == n)
+                    && is_zero(&simp(arg))
+            })
+        }) {
             return Ok(None);
         }
         let Some(t) = adjoint_def(l, &d, &sk, p, false)? else {
@@ -808,7 +835,7 @@ fn boxes_cover(boxes: &[CellBox], shape: &[i64]) -> bool {
         })
         .collect();
     let axes: Vec<_> = cuts.iter().map(Vec::as_slice).collect();
-    walk_grid(&axes, &mut Vec::new(), &mut |pt| {
+    walk_grid(&axes, &mut |pt| {
         boxes
             .iter()
             .any(|bx| (0..shape.len()).all(|d| bx[d].0 <= pt[d] && pt[d] <= bx[d].1))
@@ -1015,4 +1042,32 @@ pub(crate) fn adjoint_term(
     }
     bind.insert(last.clone(), json!(cot));
     Ok(json!({"op": l.refop, "args": [], "name": t, "bindings": bind}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::walk_grid;
+
+    #[test]
+    fn walk_grid_visits_a_high_rank_singleton() {
+        let cuts = vec![&[1][..]; 100_000];
+        let mut visits = 0;
+        assert!(walk_grid(&cuts, &mut |cell| {
+            assert_eq!(cell.len(), cuts.len());
+            assert!(cell.iter().all(|&x| x == 1));
+            visits += 1;
+            true
+        }));
+        assert_eq!(visits, 1);
+    }
+
+    #[test]
+    fn walk_grid_stops_in_cartesian_order() {
+        let mut visited = Vec::new();
+        assert!(!walk_grid(&[&[1, 2], &[3, 4]], &mut |cell| {
+            visited.push(cell.to_vec());
+            visited.len() < 3
+        }));
+        assert_eq!(visited, [[1, 3], [1, 4], [2, 3]]);
+    }
 }
