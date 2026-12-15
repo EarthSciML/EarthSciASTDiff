@@ -660,6 +660,7 @@ fn indexed_lhs_group_member_keeps_the_rhs_contraction_and_filter() {
     let mut a = def("a", earlier_peer());
     a["lhs"] = def("a", ix("a", vec![json!("k")]))["rhs"].clone();
     a["lhs"]["ranges"]["k"] = json!([1, 4]);
+    a["lhs"]["ranges"]["j"] = json!([1, 2]);
     a["rhs"]["ranges"]["d"] = json!([1, 3]);
     a["rhs"]["filter"] = o("<", vec![json!("d"), json!(3)]);
     let doc = peer_group(a);
@@ -668,6 +669,63 @@ fn indexed_lhs_group_member_keeps_the_rhs_contraction_and_filter() {
         let j = check_values(&doc, 4);
         assert_eq!(j[&("x[2]".into(), "x[1]".into())], 2.0);
     }
+}
+
+#[test]
+fn a_nested_affine_peer_subscript_is_recognized() {
+    let nested = o("-", vec![km1(), json!(1)]);
+    let scaled = o(
+        "-",
+        vec![
+            o("-", vec![o("*", vec![json!(2), json!("k")]), json!("k")]),
+            json!(2),
+        ],
+    );
+    let evaluate = evaluates_groups();
+    for (n, subscript) in [(3, nested.clone()), (4, nested), (4, scaled)] {
+        let mut doc = peer_group(def(
+            "a",
+            o(
+                "ifelse",
+                vec![
+                    o("<=", vec![json!("k"), json!(2)]),
+                    json!(0),
+                    ix("b", vec![subscript]),
+                ],
+            ),
+        ));
+        doc["index_sets"]["lev"]["size"] = json!(n);
+        jacobian_bands(&file(&doc), None, Wrt::States).unwrap();
+        if evaluate {
+            let j = check_values(&doc, n);
+            assert_eq!(j[&("x[3]".into(), "x[1]".into())], 1.0);
+        }
+    }
+}
+
+#[test]
+fn overflowing_peer_lag_bounds_return_an_error_even_for_an_unused_group() {
+    let mut a = def(
+        "a",
+        ix(
+            "b",
+            vec![o(
+                "-",
+                vec![json!("k"), o("+", vec![json!("d"), json!(i64::MAX - 1)])],
+            )],
+        ),
+    );
+    a["rhs"]["ranges"]["d"] = json!([1, 2]);
+    let mut doc = peer_group(a);
+    doc["models"]["R"]["equations"][2] = tendency(ix("x", vec![json!("i")]));
+    let err = jacobian_bands(&file(&doc), None, Wrt::States).unwrap_err();
+    assert!(
+        err.0.contains("`a`")
+            && err.0.contains("`b`")
+            && err.0.contains("overflow")
+            && err.0.contains("§4.3.1.2"),
+        "{err}"
+    );
 }
 
 fn symbolic_peer_group(lo: i64, plus: bool) -> Value {

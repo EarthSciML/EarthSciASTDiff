@@ -624,7 +624,13 @@ fn indexed_definition(eq: &Equation) -> Option<(&String, Option<Expr>)> {
     // The LHS supplies the output ranges (esm-spec §4.3.1.2).
     if let Expr::Operator(rhs) = &eq.rhs {
         if rhs.op == "faq" && rhs.output_idx.as_ref() == Some(&sub) && rhs.expr.is_some() {
-            let mut ranges = faq.ranges.clone().unwrap_or_default();
+            let mut ranges: HashMap<_, _> = faq
+                .ranges
+                .iter()
+                .flatten()
+                .filter(|(k, _)| sub.contains(k))
+                .map(|(k, r)| (k.clone(), r.clone()))
+                .collect();
             ranges.extend(
                 rhs.ranges
                     .iter()

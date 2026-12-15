@@ -24,7 +24,7 @@ use earthsci_ast::{Expr, ExpressionNode};
 
 use crate::bands::{merge_bands, normalize_band, range_of, subst_free, Band, BandError, Ctx};
 use crate::branches::{canon_lits, simp, SimpMemo};
-use crate::clip::{index_bounds, index_box, RIdx};
+use crate::clip::{checked_index_bounds, index_bounds, index_box, IndexBoundsError, RIdx};
 use crate::helpers::{free_vars, mul, op};
 use crate::inline::{all_names, binders};
 use crate::jacobian::JacEntry;
@@ -521,14 +521,22 @@ fn recognize_group(
                         }
                     }
                 }
-                let earlier = axis_lag(&fr[m], &args[m])
-                    .and_then(|l| index_bounds(&l, &bounds))
-                    .is_some_and(|(lo, _, _, _)| lo >= 1);
-                if !earlier {
-                    return Err(fail(format!(
-                        "`{v}` reads peer `{t}` at a lag along `{}` that is not provably strictly earlier",
-                        fr[m]
-                    )));
+                let lag_bounds = axis_lag(&fr[m], &args[m], &bounds)
+                    .and_then(|l| checked_index_bounds(&l, &bounds));
+                match lag_bounds {
+                    Ok((lo, _, _, _)) if lo >= 1 => {}
+                    Err(IndexBoundsError::Overflow) => {
+                        return Err(fail(format!(
+                            "`{v}` reads peer `{t}` at a lag along `{}` whose bounds overflow i64",
+                            fr[m]
+                        )));
+                    }
+                    _ => {
+                        return Err(fail(format!(
+                            "`{v}` reads peer `{t}` at a lag along `{}` that is not provably strictly earlier",
+                            fr[m]
+                        )));
+                    }
                 }
             }
             for m in moved {
@@ -858,34 +866,92 @@ fn lag_expr(rec: &Recurrence, b: &Band) -> R<Expr> {
             }
             Ok(simp(&op("-", vec![int(*k), c.clone()])))
         }
-        RIdx::Name(k) => axis_lag(k, c).ok_or_else(fail),
+        RIdx::Name(k) => axis_lag(k, c, &index_box(b))
+            .map(|l| simp(&l))
+            .map_err(|_| fail()),
     }
 }
 
-/// Extract the lag of a read relative to its frame symbol.
-fn axis_lag(k: &str, c: &Expr) -> Option<Expr> {
-    if matches!(c, Expr::Variable(x) if x == k) {
-        return Some(int(0));
-    }
-    let Expr::Operator(n) = c else {
-        return None;
-    };
-    let has = |e: &Expr| free_vars(e).contains(k);
-    match (&n.op[..], &n.args[..]) {
-        ("-", [Expr::Variable(x), a]) if x == k && !has(a) => Some(a.clone()),
-        ("+", args) => {
-            let (ks, rest): (Vec<_>, Vec<_>) = args
-                .iter()
-                .partition(|a| matches!(a, Expr::Variable(x) if x == k));
-            if ks.len() != 1 || rest.iter().any(|a| has(a)) {
-                return None;
+/// The frame coefficient and frame-independent offset of an affine subscript.
+fn axis_affine(
+    k: &str,
+    e: &Expr,
+    bounds: &HashMap<String, (i64, i64)>,
+) -> Result<(i64, Expr), IndexBoundsError> {
+    use IndexBoundsError::{Overflow, Unknown};
+
+    match e {
+        Expr::Variable(x) if x == k => Ok((1, int(0))),
+        Expr::Operator(n) => match (n.op.as_str(), n.args.as_slice()) {
+            ("+", args) if !args.is_empty() => {
+                let mut coef = 0i64;
+                let mut offsets = Vec::new();
+                for a in args {
+                    let (term, offset) = axis_affine(k, a, bounds)?;
+                    coef = coef.checked_add(term).ok_or(Overflow)?;
+                    if !matches!(offset, Expr::Integer(0)) {
+                        offsets.push(offset);
+                    }
+                }
+                Ok((coef, plus_fold(offsets, int(0))))
             }
-            let offset = plus_fold(rest.into_iter().cloned().collect(), int(0));
-            // EarthSciAST's affine recurrence checker accepts binary subtraction.
-            Some(simp(&op("-", vec![int(0), offset])))
-        }
-        _ => None,
+            ("-", [a, b]) => {
+                let (ac, a) = axis_affine(k, a, bounds)?;
+                let (bc, b) = axis_affine(k, b, bounds)?;
+                let coef = ac.checked_sub(bc).ok_or(Overflow)?;
+                let offset = if matches!(b, Expr::Integer(0)) {
+                    a
+                } else {
+                    op("-", vec![a, b])
+                };
+                Ok((coef, offset))
+            }
+            ("*", [a, b]) => {
+                let (ac, a) = axis_affine(k, a, bounds)?;
+                let (bc, b) = axis_affine(k, b, bounds)?;
+                let scale = |coef: i64, factor: &Expr| {
+                    let (lo, hi, _, _) = checked_index_bounds(factor, bounds)?;
+                    if lo != hi {
+                        return Err(Unknown);
+                    }
+                    coef.checked_mul(lo).ok_or(Overflow)
+                };
+                let coef = match (ac, bc) {
+                    (0, 0) => 0,
+                    (0, bc) => scale(bc, &a)?,
+                    (ac, 0) => scale(ac, &b)?,
+                    _ => return Err(Unknown),
+                };
+                Ok((coef, op("*", vec![a, b])))
+            }
+            _ if free_vars(e).contains(k) => Err(Unknown),
+            _ => Ok((0, e.clone())),
+        },
+        _ => Ok((0, e.clone())),
     }
+}
+
+/// Extract `k - subscript` without simplification so recognition can check
+/// the original integer arithmetic for overflow.
+fn axis_lag(
+    k: &str,
+    c: &Expr,
+    bounds: &HashMap<String, (i64, i64)>,
+) -> Result<Expr, IndexBoundsError> {
+    let (coef, offset) = axis_affine(k, c, bounds)?;
+    if coef != 1 {
+        return Err(IndexBoundsError::Unknown);
+    }
+    if matches!(offset, Expr::Integer(0)) {
+        return Ok(offset);
+    }
+    if let Expr::Operator(n) = &offset {
+        if let ("-", [Expr::Integer(0), lag]) = (n.op.as_str(), n.args.as_slice()) {
+            return Ok(lag.clone());
+        }
+    }
+    // EarthSciAST's affine recurrence checker accepts binary subtraction.
+    Ok(op("-", vec![int(0), offset]))
 }
 
 /// Whether `e` is an integer literal `≥ lo`.
@@ -1571,9 +1637,9 @@ fn compose(
 
 /// The span of index expression `e` over `b`'s box (its row and contracted
 /// names): the interval bounds of the `+ - *` core ([`index_bounds`], the
-/// bounds §9.1's extent decision uses); `None` outside it or when `e` reads
-/// another name. The bounds always enclose `e`'s values, so a comparison
-/// they decide holds (or fails) at every point.
+/// bounds §9.1's extent decision uses). When available, the bounds enclose
+/// every value of `e`, so a comparison they decide holds or fails at every
+/// point.
 fn span(e: &Expr, b: &Band) -> Option<(i64, i64)> {
     index_bounds(e, &index_box(b)).map(|(lo, hi, _, _)| (lo, hi))
 }
