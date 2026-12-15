@@ -72,9 +72,11 @@ function _build_adjoint_def!(L::RefLayer, D::_DefInfo, sk, p::String, strong::Bo
     pieces = Tuple{Vector{Tuple{Int, Int}}, Any}[]
     for b in bs
         lam = _sread(cot, _rho(b))
-        prod = _sop("*", _ser_expr(b.coef), lam)
-        strong && (prod = _strong_zero(deepcopy(lam), prod))
-        body = _on_support(prod, nothing, _coefficient_support(b.coef))
+        # the coefficient's guards folded in (§9.1, structural support)
+        body = _guard_fold(b.coef, b.coef) do x
+            prod = _sop("*", _ser_expr(x), deepcopy(lam))
+            strong ? _strong_zero(deepcopy(lam), prod) : prod
+        end
         coefnames = _names_of((b.coef,))
         rown = _row_names(b)
         box = _index_box(b)
@@ -503,34 +505,9 @@ function _use_boxes(L::RefLayer, x::_UseNode, c::String, shape::Vector{Int})
 end
 
 # Whether use node `x` reaches every cell of column `c` (its cotangent
-# supported everywhere): `c` then needs no support mask.
+# supported everywhere): `c` then has full support.
 _use_covers(L::RefLayer, x::_UseNode, c::String, shape::Vector{Int}) =
     _boxes_cover(first(_use_boxes(L, x, c, shape)), shape)
-
-# The support terms (§9.1, structural support) the use nodes landing on
-# node `c` give its mask: each use's cotangent is supported everywhere, so
-# its definition's bands reach the cells of their boxes whatever the values,
-# each box a `makearray` of `1.0` over it (`0.0` elsewhere). One per distinct
-# box, uses in node order.
-function _use_support_terms(L, uses::AbstractDict, ls, c::String, shape::Vector{Int})
-    isempty(ls) && return Any[]
-    seen = Vector{Tuple{Int, Int}}[]
-    out = Any[]
-    for (n, _, _) in ls
-        for bx in first(_use_boxes(L, uses[n], c, shape))
-            bx in seen && continue
-            push!(seen, bx)
-            push!(
-                out, isempty(shape) ? 1.0 : OrderedDict{String, Any}(
-                        "op" => "makearray", "args" => Any[],
-                        "regions" => Any[Any[Any[1, k] for k in shape], Any[Any[lo, hi] for (lo, hi) in bx]],
-                        "values" => Any[0.0, 1.0]
-                    )
-            )
-        end
-    end
-    return out
-end
 
 # The use nodes landing on each column, in node order, each with the
 # parameters whose argument it is.
@@ -548,8 +525,8 @@ end
 
 # The references of `pp`'s use nodes that must stay composed (§9.1,
 # structural support): a use node no single band covers (its cotangent
-# would need a support mask), and a use node landing on a node that needs a
-# mask (neither a single band nor its use nodes cover it) through a band
+# would lack full support), and a use node landing on a node without full
+# support (neither a single band nor its use nodes cover it) through a band
 # whose cells are no box (`_read_box`).
 function _use_demotions(pp, ctx::Ctx)
     isempty(pp.uses) && return Set{String}()

@@ -15,9 +15,8 @@ use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
 
 use crate::adjoint_refs::{
-    adjoint_term, rename_uses, use_covers, use_demotions, use_landing, use_names,
-    use_support_terms, uses_closure, uses_ctx, uses_direct_row, uses_orders, uses_reads, Landing,
-    UseNode, Uses,
+    adjoint_term, rename_uses, use_covers, use_demotions, use_landing, use_names, uses_closure,
+    uses_ctx, uses_direct_row, uses_orders, uses_reads, Landing, UseNode, Uses,
 };
 use crate::bands::{merge_bands, normalize_band, Band, BandError, Ctx};
 use crate::branches::SimpMemo;
@@ -26,7 +25,7 @@ use crate::emit::{
     axis_name, base_document, finish_derived, hoist, zero_source_derivatives, zeros,
 };
 use crate::eval_cse::Defs;
-use crate::helpers::{ser_expr, OccIndex};
+use crate::helpers::{is_zero, op, ser_expr, OccIndex};
 use crate::jacobian::{
     check_closed_columns, declared_scalars, extended_pass, intern_entries, jacobian_columns,
     targets, unsupported_derivative, JacEntry, Wrt,
@@ -398,19 +397,18 @@ impl Doc<'_, '_> {
 /// document, the coefficients and the hoisted observed's definitions.
 ///
 /// `ctx` is the band context of the terms (a product pass's, with its column
-/// observed's extents; the view's when `None`). `inters` reads the named
-/// intermediates and time companions the coefficients read: only the §9.7
-/// sweeps' composed bands and supplied entries do, never a product pass's
-/// direct bands (§9.1).
+/// observed's extents; the view's when `None`). `support_bands` lists
+/// the bands with support tests in a direct pass. `None` selects the
+/// composed path, where coefficients may read intermediates and companions.
 fn product_base<'s, 'a>(
     sv: &'s SysView<'a>,
     name: &str,
     bands: &[&Band],
     opts: &ProductOptions,
     ctx: Option<Ctx>,
-    inters: bool,
+    support_bands: Option<&[&Band]>,
 ) -> R<(Doc<'s, 'a>, Vec<Expr>, Defs)> {
-    product_base_reads(sv, name, bands, opts, ctx, inters, &[])
+    product_base_reads(sv, name, bands, opts, ctx, support_bands, &[])
 }
 
 /// [`product_base`] keeping the observed `reads` read too (the arguments of
@@ -421,7 +419,7 @@ fn product_base_reads<'s, 'a>(
     bands: &[&Band],
     opts: &ProductOptions,
     ctx: Option<Ctx>,
-    inters: bool,
+    support_bands: Option<&[&Band]>,
     reads: &[Expr],
 ) -> R<(Doc<'s, 'a>, Vec<Expr>, Defs)> {
     let (mut doc, mut model) = base_document(sv, name);
@@ -435,7 +433,7 @@ fn product_base_reads<'s, 'a>(
         roots.extend(&b.cidx);
         roots.extend(&b.guard);
     }
-    let comps = if inters {
+    let comps = if support_bands.is_none() {
         crate::steps::intermediates(sv, bands, opts.forcing)?
     } else {
         Vec::new()
@@ -443,6 +441,18 @@ fn product_base_reads<'s, 'a>(
     roots.extend(comps.iter().map(|(_, _, d, _)| d));
     zero_source_derivatives(&mut model, sv, &ctx, &roots)?;
     crate::companions::add_companions(&mut model, sv, &comps);
+    let mut conditions = Vec::new();
+    if opts.cse {
+        let defs = Defs::new();
+        for b in support_bands.unwrap_or_default() {
+            if b.guard.is_some() {
+                continue;
+            }
+            if let Some(mask) = coefficient_support_expr(&b.coef, &b.coef, &defs) {
+                support_conditions(&mut conditions, &mask);
+            }
+        }
+    }
     let (coefs, defs) = hoist(
         &mut doc,
         &mut model,
@@ -450,6 +460,7 @@ fn product_base_reads<'s, 'a>(
         bands,
         opts.cse,
         opts.cse_min_nodes,
+        support_bands.map(|_| conditions.as_slice()),
     );
     Ok((
         Doc {
@@ -756,7 +767,10 @@ fn term_faq(
 
 // ── Jv (§9.2) ───────────────────────────────────────────────────────────────
 
-/// `strong`: the term is strong in the coefficient (§9.1, guards).
+/// `strong`: the term is strong in the coefficient (§9.1, guards);
+/// `partial`: in the tangent read (§9.1, structural support).
+/// Passing `defs` folds guards when forming a node's tangent.
+#[allow(clippy::too_many_arguments)]
 fn jvp_term(
     en: &JacEntry,
     coef: &Expr,
@@ -764,51 +778,25 @@ fn jvp_term(
     ctx: &Ctx,
     wrt: Wrt,
     strong: bool,
-) -> R<Option<Value>> {
-    jvp_supported_term(
-        en,
-        coef,
-        vin,
-        ctx,
-        wrt,
-        strong,
-        None,
-        false,
-        (coef, &Defs::new()),
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-/// `hoisted`: the band's coefficient as the document writes it and the
-/// hoisted observed's definitions, whose conditions a support term reads
-/// (`coef` is one there).
-fn jvp_supported_term(
-    en: &JacEntry,
-    coef: &Expr,
-    vin: &str,
-    ctx: &Ctx,
-    wrt: Wrt,
-    strong: bool,
-    mask: Option<Value>,
-    support: bool,
-    hoisted: (&Expr, &Defs),
+    partial: bool,
+    defs: Option<&Defs>,
 ) -> R<Option<Value>> {
     let b = &en.band;
     let shape_v = shape_of(ctx, &en.v);
-    let body = if support {
-        support_value(
-            b,
-            [
-                mask,
-                hoisted_coefficient_support(&b.coef, hoisted.0, hoisted.1),
-            ],
-        )
-    } else {
-        let mut prod = sop("*", vec![ser_expr(coef), sread(vin, ser_all(&b.cidx))]);
-        if strong {
-            prod = strong_zero(ser_expr(coef), prod);
+    let read = || sread(vin, ser_all(&b.cidx));
+    let leaf = |x: &Expr| {
+        let mut body = sop("*", vec![ser_expr(x), read()]);
+        if partial {
+            body = strong_zero(read(), body);
         }
-        on_support(prod, [mask])
+        if strong {
+            body = strong_zero(ser_expr(x), body);
+        }
+        body
+    };
+    let body = match defs {
+        Some(defs) => guard_fold(&leaf, &b.coef, coef, defs),
+        None => leaf(coef),
     };
     let shape_u = shape_of(ctx, &en.u);
     let val = if has_names(b) {
@@ -816,9 +804,6 @@ fn jvp_supported_term(
         conj.extend(ghost_conjuncts(b, &en.v, &b.cidx, &shape_v, wrt)?);
         let mut bodynames = names_of(std::iter::once(coef).chain(&b.cidx));
         bodynames.extend(row_names(b));
-        if support {
-            bodynames.extend(b.contracted.iter().map(|(n, _, _)| n.clone()));
-        }
         let out: Vec<Value> = if shape_u.is_empty() {
             Vec::new()
         } else {
@@ -1190,10 +1175,12 @@ fn vjp_term_read(
 }
 
 #[allow(clippy::too_many_arguments)]
-/// `coef` is the band's hoisted coefficient, as is `hoisted.0` for a
-/// support term (whose `coef` is one); `hoisted.1` the hoisted observed's
-/// definitions.
-fn vjp_supported_term(
+/// [`vjp_term_read`] with the coefficient's guards folded in (§9.1,
+/// [`guard_fold`]). `coef` is the band's hoisted coefficient, `defs` the
+/// hoisted observed's definitions. `strong`: the term is strong in the
+/// cotangent read: a guard can make it zero, or its node has no full support
+/// (§9.1).
+fn vjp_folded_term(
     en: &JacEntry,
     coef: &Expr,
     lam: Value,
@@ -1201,32 +1188,20 @@ fn vjp_supported_term(
     wrt: Wrt,
     taken: &HashSet<String>,
     strong: bool,
-    mask: Option<Value>,
-    support: bool,
-    hoisted: (&Expr, &Defs),
+    defs: &Defs,
 ) -> R<Option<Value>> {
     let b = &en.band;
     let mut bodynames = free_variables(coef);
     bodynames.extend(row_names(b));
-    let body = if support {
-        bodynames.extend(b.contracted.iter().map(|(n, _, _)| n.clone()));
-        support_value(
-            b,
-            [
-                mask,
-                hoisted_coefficient_support(&b.coef, hoisted.0, hoisted.1),
-            ],
-        )
-    } else {
-        let mut prod = sop("*", vec![ser_expr(coef), lam.clone()]);
+    let leaf = |x: &Expr| {
+        let prod = sop("*", vec![ser_expr(x), lam.clone()]);
         if strong {
-            prod = strong_zero(lam, prod);
+            strong_zero(lam.clone(), prod)
+        } else {
+            prod
         }
-        on_support(
-            prod,
-            [mask, hoisted_coefficient_support(&b.coef, coef, hoisted.1)],
-        )
     };
+    let body = guard_fold(&leaf, &b.coef, coef, defs);
     scatter_term(
         b,
         coef,
@@ -1601,37 +1576,32 @@ fn guarded_nodes<S: AsRef<str>>(
     out
 }
 
-/// Structural path support is independent of stage data and cancellation.
-pub(crate) fn on_support(body: Value, masks: impl IntoIterator<Item = Option<Value>>) -> Value {
-    let tests: Vec<_> = masks
-        .into_iter()
-        .flatten()
-        .map(|mask| sop(">", vec![mask, json!(0.0)]))
-        .collect();
-    if tests.is_empty() {
-        body
-    } else {
-        sop("ifelse", vec![sand(tests), body, json!(0.0)])
-    }
-}
+// Structural support (§9.1): a product term whose path has no structural
+// connection is exactly zero, whatever its other factors. A cell of a node's
+// tangent or cotangent that no path reaches holds an exact zero, so a read of
+// a node without full support is tested on the value it reads (strong in the
+// read, `strong_zero`); a coefficient's inactive branch is folded into the
+// term (`guard_fold`).
 
-fn support_read(masks: &IoMap, v: &str, idx: impl FnOnce() -> Vec<Value>) -> Option<Value> {
-    masks.get(v).map(|nm| sread(nm, idx()))
-}
-
-/// The support of a coefficient written directly in an adjoint definition.
-pub(crate) fn coefficient_support(coef: &Expr) -> Option<Value> {
-    hoisted_coefficient_support(coef, coef, &Defs::new())
-}
-
+/// A clipped band may keep a coefficient guard when the condition is not
+/// decidable over its box. Track its branches, without treating
+/// cancellation or a numerical zero of an otherwise live coefficient as
+/// absent.
+///
 /// `h` is `coef` as the document writes it (its hoisted form, §9.1): the
 /// same tree with repeated subtrees read from the hoisted observed whose
-/// definitions are `defs`. Each condition is taken from it, so a mask reads
+/// definitions are `defs`. Each condition is taken from it, so a test reads
 /// a hoisted condition rather than repeating it.
-fn hoisted_coefficient_support(coef: &Expr, h: &Expr, defs: &Defs) -> Option<Value> {
+fn coefficient_support_hoisted(coef: &Expr, h: &Expr, defs: &Defs) -> Option<Value> {
+    coefficient_support_expr(coef, h, defs)
+        .as_ref()
+        .map(serialize_coefficient_support)
+}
+
+fn coefficient_support_expr(coef: &Expr, h: &Expr, defs: &Defs) -> Option<Expr> {
     match coef {
-        Expr::Integer(0) => return Some(json!(0.0)),
-        Expr::Number(x) if *x == 0.0 => return Some(json!(0.0)),
+        Expr::Integer(0) => return Some(Expr::Number(0.0)),
+        Expr::Number(x) if *x == 0.0 => return Some(Expr::Number(0.0)),
         _ => {}
     }
     let Expr::Operator(n) = coef else {
@@ -1645,37 +1615,62 @@ fn hoisted_coefficient_support(coef: &Expr, h: &Expr, defs: &Defs) -> Option<Val
         n.args
             .iter()
             .zip(&hn.args)
-            .map(|(c, h)| hoisted_coefficient_support(c, h, defs))
+            .map(|(c, h)| coefficient_support_expr(c, h, defs))
     };
     match n.op.as_str() {
         "ifelse" => {
-            let yes = hoisted_coefficient_support(&n.args[1], &hn.args[1], defs);
-            let no = hoisted_coefficient_support(&n.args[2], &hn.args[2], defs);
+            let yes = coefficient_support_expr(&n.args[1], &hn.args[1], defs);
+            let no = coefficient_support_expr(&n.args[2], &hn.args[2], defs);
             if yes.is_none() && no.is_none() {
                 return None;
             }
-            Some(sop(
+            Some(op(
                 "ifelse",
                 vec![
-                    ser_expr(&hn.args[0]),
-                    yes.unwrap_or_else(|| json!(1.0)),
-                    no.unwrap_or_else(|| json!(1.0)),
+                    hn.args[0].clone(),
+                    yes.unwrap_or(Expr::Number(1.0)),
+                    no.unwrap_or(Expr::Number(1.0)),
                 ],
             ))
         }
-        "*" => {
-            let ms: Vec<_> = each().flatten().collect();
-            if ms.is_empty() {
-                None
-            } else {
-                Some(sfold("*", ms))
-            }
-        }
+        "*" => each().flatten().reduce(|a, b| op("*", vec![a, b])),
         "+" | "-" => {
             let ms = each().collect::<Option<Vec<_>>>()?;
-            Some(sfold("+", ms))
+            ms.into_iter().reduce(|a, b| op("+", vec![a, b]))
         }
-        _ => hoisted_coefficient_support(&n.args[0], &hn.args[0], defs),
+        _ => coefficient_support_expr(&n.args[0], &hn.args[0], defs),
+    }
+}
+
+fn serialize_coefficient_support(mask: &Expr) -> Value {
+    match mask {
+        // Keep the mask's generated 0.0 and 1.0 literals as floats.
+        Expr::Number(x) => json!(x),
+        Expr::Operator(n) if n.op == "ifelse" => sop(
+            "ifelse",
+            vec![
+                ser_expr(&n.args[0]),
+                serialize_coefficient_support(&n.args[1]),
+                serialize_coefficient_support(&n.args[2]),
+            ],
+        ),
+        Expr::Operator(n) => sop(
+            &n.op,
+            n.args.iter().map(serialize_coefficient_support).collect(),
+        ),
+        _ => unreachable!("coefficient support uses only operators and floats"),
+    }
+}
+
+fn support_conditions(out: &mut Vec<Expr>, mask: &Expr) {
+    if let Expr::Operator(n) = mask {
+        if n.op == "ifelse" {
+            out.push(n.args[0].clone());
+        } else {
+            for arg in &n.args {
+                support_conditions(out, arg);
+            }
+        }
     }
 }
 
@@ -1703,26 +1698,117 @@ fn hoisted_form<'e>(
     }
 }
 
-/// Read every bound name when the mask term replaces the actual reads with
-/// constants. Each range test is true on every point of the band's box.
-fn support_value(b: &Band, masks: impl IntoIterator<Item = Option<Value>>) -> Value {
-    let checks: Vec<_> = b
-        .ridx
-        .iter()
-        .zip(&b.rows)
-        .filter_map(|(r, (_, hi))| match r {
-            RIdx::Name(n) => Some((n, hi)),
-            RIdx::Fixed(_) => None,
-        })
-        .chain(b.contracted.iter().map(|(n, _, hi)| (n, hi)))
-        .map(|(n, hi)| sop("<=", vec![json!(n), json!(hi)]))
-        .collect();
-    let one = if checks.is_empty() {
-        json!(1.0)
-    } else {
-        sop("ifelse", vec![sand(checks), json!(1.0), json!(0.0)])
+/// A term `leaf(h)` (the product of a band's hoisted coefficient `h` and the
+/// reads it scales) with the coefficient's guards folded in (§9.1): each
+/// guard's condition, read from `h`, selects the term with the guard
+/// replaced by its branch, and an inactive literal-zero branch is the
+/// literal zero. `ifelse(c, a, 0) · λ` is `ifelse(c, a · λ, 0)`; a guard
+/// factor of a product, a negation or a quotient's numerator takes the whole
+/// term into its branches. Every live branch computes the operations
+/// `leaf(h)` does with the guard's value, so the folded term has the same
+/// value bits wherever the coefficient is live. Where `h` reads the guard
+/// from a hoisted observed, the conditions are read from its definition
+/// ([`hoisted_form`]) and each live branch is `leaf(h)`, which has the
+/// branch's value there. An `ifelse` with two live branches, and a sum whose
+/// every term holds a guard, are tested once on the coefficient's support
+/// instead (`ifelse(s > 0, leaf(h), 0)`, [`coefficient_support`]).
+pub(crate) fn guard_fold(
+    leaf: &dyn Fn(&Expr) -> Value,
+    coef: &Expr,
+    h: &Expr,
+    defs: &Defs,
+) -> Value {
+    if is_zero(coef) {
+        return json!(0.0);
+    }
+    if !holds_guard(coef) {
+        return leaf(h);
+    }
+    let Expr::Operator(n) = coef else {
+        return leaf(h);
     };
-    on_support(one, masks)
+    match h {
+        Expr::Operator(m) if m.op == n.op && m.args.len() == n.args.len() => {
+            fold_node(leaf, coef, n, h, m, defs)
+        }
+        _ => {
+            let whole = |_: &Expr| leaf(h);
+            fold_node(&whole, coef, n, h, hoisted_form(n, h, defs), defs)
+        }
+    }
+}
+
+/// [`guard_fold`] of `coef` (node `n`) at its hoisted form `hn`.
+fn fold_node(
+    leaf: &dyn Fn(&Expr) -> Value,
+    coef: &Expr,
+    n: &ExpressionNode,
+    h: &Expr,
+    hn: &ExpressionNode,
+    defs: &Defs,
+) -> Value {
+    match n.op.as_str() {
+        "+" | "-" => support_gate(leaf, coef, h, defs),
+        // both branches live: one test of the term rather than a copy in each
+        "ifelse" if !is_zero(&n.args[1]) && !is_zero(&n.args[2]) => {
+            support_gate(leaf, coef, h, defs)
+        }
+        "ifelse" => sop(
+            "ifelse",
+            vec![
+                ser_expr(&hn.args[0]),
+                guard_fold(leaf, &n.args[1], &hn.args[1], defs),
+                guard_fold(leaf, &n.args[2], &hn.args[2], defs),
+            ],
+        ),
+        "*" => {
+            if n.args.iter().any(is_zero) {
+                json!(0.0)
+            } else {
+                fold_factors(leaf, n, hn.args.clone(), defs, 0)
+            }
+        }
+        "/" => {
+            let den = &hn.args[1];
+            let quot = |x: &Expr| leaf(&op("/", vec![x.clone(), den.clone()]));
+            guard_fold(&quot, &n.args[0], &hn.args[0], defs)
+        }
+        _ => {
+            let o = hn.op.as_str();
+            let un = |x: &Expr| leaf(&op(o, vec![x.clone()]));
+            guard_fold(&un, &n.args[0], &hn.args[0], defs)
+        }
+    }
+}
+
+/// `leaf(h)` where the coefficient has structural support, else zero.
+fn support_gate(leaf: &dyn Fn(&Expr) -> Value, coef: &Expr, h: &Expr, defs: &Defs) -> Value {
+    match coefficient_support_hoisted(coef, h, defs) {
+        None => leaf(h),
+        Some(sup) => sop(
+            "ifelse",
+            vec![sop(">", vec![sup, json!(0.0)]), leaf(h), json!(0.0)],
+        ),
+    }
+}
+
+/// The product of `hargs` with the guards of factors `j` onward folded in.
+fn fold_factors(
+    leaf: &dyn Fn(&Expr) -> Value,
+    n: &ExpressionNode,
+    hargs: Vec<Expr>,
+    defs: &Defs,
+    j: usize,
+) -> Value {
+    let Some(k) = (j..n.args.len()).find(|&i| holds_guard(&n.args[i])) else {
+        return leaf(&op("*", hargs));
+    };
+    let branch = |x: &Expr| {
+        let mut a = hargs.clone();
+        a[k] = x.clone();
+        fold_factors(leaf, n, a, defs, k + 1)
+    };
+    guard_fold(&branch, &n.args[k], &hargs[k], defs)
 }
 
 fn unguarded_box(b: &Band) -> bool {
@@ -1770,120 +1856,58 @@ pub(crate) fn covers_column(b: &Band, ci: &[Expr], shape: &[i64]) -> bool {
     true
 }
 
-fn mask_node(
-    masks: &mut IoMap,
-    o: &str,
-    prefix: &str,
-    mut terms: Vec<Value>,
-    extra: Vec<Value>,
-    d: &mut Doc<'_, '_>,
-    taken: &mut HashSet<String>,
-) {
-    terms.extend(extra);
-    let name = fresh(taken, &format!("{prefix}_{o}"));
-    let rhs = if terms.is_empty() {
-        zeros(&shape_of(&d.ctx, o))
-    } else {
-        sfold("+", terms)
-    };
-    d.node(&name, o, rhs);
-    masks.insert(o.to_owned(), name);
-}
-
-/// A missing mask means a single incoming band covers the whole node.
-#[allow(clippy::too_many_arguments)]
-fn tangent_support<S: AsRef<str>>(
-    d: &mut Doc<'_, '_>,
-    taken: &mut HashSet<String>,
+/// The nodes whose tangent can have a cell with no support path, in `nodes`
+/// order. A single fully covering band, unguarded and read from an input or
+/// a node with full support, proves full support for the node, regardless
+/// of the other bands.
+fn tangent_partial<S: AsRef<str>>(
     list: &[&JacEntry],
-    coefs: &[Expr],
-    defs: &Defs,
     nodes: &[S],
     byrow: &HashMap<&str, Vec<usize>>,
-    axis: impl Fn(&JacEntry) -> Wrt,
-) -> R<IoMap> {
-    let mut masks = IoMap::new();
+    ctx: &Ctx,
+) -> HashSet<String> {
+    let mut partial = HashSet::new();
     for o in nodes {
         let o = o.as_ref();
         let ids = byrow.get(o).map_or(&[][..], Vec::as_slice);
-        if ids.iter().any(|&k| {
+        let full = ids.iter().any(|&k| {
             let en = list[k];
-            !masks.contains_key(&en.v)
+            !partial.contains(&en.v)
                 && !holds_guard(&en.band.coef)
-                && covers_rows(&en.band, &shape_of(&d.ctx, o))
-                && column_inside(&en.band, &en.band.cidx, &shape_of(&d.ctx, &en.v))
-        }) {
-            continue;
+                && covers_rows(&en.band, &shape_of(ctx, o))
+                && column_inside(&en.band, &en.band.cidx, &shape_of(ctx, &en.v))
+        });
+        if !full {
+            partial.insert(o.to_owned());
         }
-        let mut terms = Vec::new();
-        for &k in ids {
-            let en = list[k];
-            let mask = support_read(&masks, &en.v, || ser_all(&en.band.cidx));
-            if let Some(t) = jvp_supported_term(
-                en,
-                &Expr::Integer(1),
-                "",
-                &d.ctx,
-                axis(en),
-                false,
-                mask,
-                true,
-                (&coefs[k], defs),
-            )? {
-                terms.push(t);
-            }
-        }
-        mask_node(&mut masks, o, "_vdot_support", terms, Vec::new(), d, taken);
     }
-    Ok(masks)
+    partial
 }
 
-/// `covered(o, masks)`: whether use nodes cover node `o`, and `extra(o)`
-/// the support terms they give its mask (adjoint_refs.rs).
-fn cotangent_support<S: AsRef<str>>(
-    d: &mut Doc<'_, '_>,
-    taken: &mut HashSet<String>,
-    (list, coefs, defs): (&[&JacEntry], &[Expr], &Defs),
+/// The same for a cotangent, over `nodes` in reverse node order.
+/// `covered(o, partial)`: whether use nodes cover node `o` (adjoint_refs.rs).
+fn cotangent_partial<S: AsRef<str>>(
+    list: &[&JacEntry],
     nodes: &[S],
     bycol: &HashMap<&str, Vec<usize>>,
-    covered: impl Fn(&str, &IoMap) -> R<bool>,
-    extra: impl Fn(&str) -> R<Vec<Value>>,
-) -> R<IoMap> {
-    let mut masks = IoMap::new();
+    ctx: &Ctx,
+    covered: impl Fn(&str, &HashSet<String>) -> R<bool>,
+) -> R<HashSet<String>> {
+    let mut partial = HashSet::new();
     for o in nodes {
         let o = o.as_ref();
         let ids = bycol.get(o).map_or(&[][..], Vec::as_slice);
-        if ids.iter().any(|&k| {
+        let full = ids.iter().any(|&k| {
             let en = list[k];
-            !masks.contains_key(&en.u)
+            !partial.contains(&en.u)
                 && !holds_guard(&en.band.coef)
-                && covers_column(&en.band, &en.band.cidx, &shape_of(&d.ctx, o))
-        }) || covered(o, &masks)?
-        {
-            continue;
+                && covers_column(&en.band, &en.band.cidx, &shape_of(ctx, o))
+        }) || covered(o, &partial)?;
+        if !full {
+            partial.insert(o.to_owned());
         }
-        let mut terms = Vec::new();
-        for &k in ids {
-            let en = list[k];
-            let mask = support_read(&masks, &en.u, || rho(&en.band));
-            if let Some(t) = vjp_supported_term(
-                en,
-                &Expr::Integer(1),
-                Value::Null,
-                &d.ctx,
-                Wrt::States,
-                taken,
-                false,
-                mask,
-                true,
-                (&coefs[k], defs),
-            )? {
-                terms.push(t);
-            }
-        }
-        mask_node(&mut masks, o, "_vbar_support", terms, extra(o)?, d, taken);
     }
-    Ok(masks)
+    Ok(partial)
 }
 
 /// The nodes `seeds` reach through the direct bands of the pass, themselves
@@ -1939,23 +1963,22 @@ fn gather_sum(
     ctx: &Ctx,
     like: &str,
     strong: impl Fn(&JacEntry) -> bool,
-    masks: &IoMap,
+    partial: &HashSet<String>,
+    defs: &Defs,
 ) -> R<Value> {
     let mut terms = Vec::new();
     for &k in ks {
         let en = list[k];
         let (nm, axis) = dir(en)?;
-        let mask = support_read(masks, &en.v, || ser_all(&en.band.cidx));
-        if let Some(t) = jvp_supported_term(
+        if let Some(t) = jvp_term(
             en,
             &coefs[k],
             &nm,
             ctx,
             axis,
             strong(en),
-            mask,
-            false,
-            (&coefs[k], &Defs::new()),
+            partial.contains(&en.v),
+            Some(defs),
         )? {
             terms.push(t);
         }
@@ -2043,8 +2066,13 @@ fn jvp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, 
     let wrt = pp.wrt;
     let list = pp.band_list();
     let bands: Vec<&Band> = list.iter().map(|en| &en.band).collect();
+    let mut byrow: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (k, en) in list.iter().enumerate() {
+        byrow.entry(en.u.as_str()).or_default().push(k);
+    }
+    // Folding can reuse the coefficient's condition in the same term (§9.1).
     let (mut d, coefs, defs) =
-        product_base(sv, model, &bands, opts, Some(pp.st.ctx.clone()), false)?;
+        product_base(sv, model, &bands, opts, Some(pp.st.ctx.clone()), Some(&[]))?;
     let mut taken = doc_names(&d.doc, &d.model);
     let vin: IoMap = column_vars(sv, wrt, opts.forcing)?
         .into_iter()
@@ -2068,19 +2096,12 @@ fn jvp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, 
     for (c, nm) in &vin {
         d.declare(nm, c, None);
     }
-    let mut byrow: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (k, en) in list.iter().enumerate() {
-        byrow.entry(en.u.as_str()).or_default().push(k);
-    }
     let dir = |en: &JacEntry| -> R<(String, Wrt)> {
         let node = pp.is_node(&en.v);
         let nm = lookup(&vdot, &vin, node, &en.v)?.to_string();
         Ok((nm, if node { Wrt::States } else { wrt }))
     };
-    let axis = |en: &JacEntry| if pp.is_node(&en.v) { Wrt::States } else { wrt };
-    let masks = tangent_support(
-        &mut d, &mut taken, &list, &coefs, &defs, &pp.nodes, &byrow, axis,
-    )?;
+    let partial = tangent_partial(&list, &pp.nodes, &byrow, &d.ctx);
     for o in &pp.nodes {
         let ks = byrow.get(o.as_str()).map_or(&[][..], Vec::as_slice);
         let rhs = gather_sum(
@@ -2091,23 +2112,23 @@ fn jvp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, 
             &d.ctx,
             o,
             |en| strong_gather(pp, en),
-            &masks,
+            &partial,
+            &defs,
         )?;
         d.node(&vdot[o], o, rhs);
     }
     let owner: Vec<&str> = pp.rows.iter().map(|en| en.u.as_str()).collect();
     d.outputs(&out, &owner, |k, ctx| {
         let (nm, axis) = dir(list[k])?;
-        jvp_supported_term(
+        jvp_term(
             list[k],
             &coefs[k],
             &nm,
             ctx,
             axis,
             strong_gather(pp, list[k]),
-            support_read(&masks, &list[k].v, || ser_all(&list[k].band.cidx)),
-            false,
-            (&coefs[k], &defs),
+            partial.contains(&list[k].v),
+            None,
         )
     })?;
     let io = JvpIo {
@@ -2131,7 +2152,7 @@ fn vjp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, 
         &bands,
         opts,
         Some(pp.st.ctx.clone()),
-        false,
+        Some(&bands),
         &reads,
     )?;
     d.ctx = uses_ctx(&d.ctx, &pp.uses);
@@ -2170,22 +2191,13 @@ fn vjp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, 
     let ushapes = d.ctx.shapes.clone();
     let lands = |o: &str| landing.get(o).map_or(&[][..], Vec::as_slice);
     let ushape = |o: &str| ushapes.get(o).cloned().unwrap_or_default();
-    let covered = |o: &str, ms: &IoMap| -> R<bool> {
+    let covered = |o: &str, ps: &HashSet<String>| -> R<bool> {
         for (n, _, _) in lands(o) {
-            if !ms.contains_key(n)
-                && use_covers(refs.as_ref().unwrap(), &pp.uses[n], o, &ushape(o))?
-            {
+            if !ps.contains(n) && use_covers(refs.as_ref().unwrap(), &pp.uses[n], o, &ushape(o))? {
                 return Ok(true);
             }
         }
         Ok(false)
-    };
-    let sup = |o: &str| -> R<Vec<Value>> {
-        let ls = lands(o);
-        if ls.is_empty() {
-            return Ok(Vec::new());
-        }
-        use_support_terms(refs.as_ref().unwrap(), &pp.uses, ls, o, &ushape(o))
     };
     let adj = |c: &str| -> R<Vec<Value>> {
         lands(c)
@@ -2201,32 +2213,22 @@ fn vjp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, 
             })
             .collect()
     };
-    let masks = cotangent_support(
-        &mut d,
-        &mut taken,
-        (&list, &coefs, &defs),
-        &pp.rev,
-        &bycol,
-        covered,
-        sup,
-    )?;
+    let partial = cotangent_partial(&list, &pp.rev, &bycol, &d.ctx, covered)?;
     let term = |k: usize, a: Wrt, ctx: &Ctx| -> R<Option<Value>> {
         let en = list[k];
         let cot = sread(
             lookup(&vbar, &lam, pp.is_node(&en.u), &en.u)?,
             rho(&en.band),
         );
-        vjp_supported_term(
+        vjp_folded_term(
             en,
             &coefs[k],
             cot,
             ctx,
             a,
             &taken,
-            gn.contains(&en.u),
-            support_read(&masks, &en.u, || rho(&en.band)),
-            false,
-            (&coefs[k], &defs),
+            gn.contains(&en.u) || partial.contains(&en.u),
+            &defs,
         )
     };
     for o in &pp.rev {
@@ -2541,7 +2543,7 @@ fn hvp_reverse(
             .filter(|(k, _)| !in_sel(k))
             .map(|(_, en)| &en.band),
     );
-    let (mut d, coefs, defs) = product_base(sv, model, &bands, opts, Some(ctx), false)?;
+    let (mut d, coefs, defs) = product_base(sv, model, &bands, opts, Some(ctx), Some(&bands))?;
     let c2s = &coefs[..n2];
     let c1s = &coefs[n2..n2 + ns];
     let mut back: Vec<(&JacEntry, &Expr)> = Vec::new();
@@ -2633,19 +2635,45 @@ fn hvp_reverse(
     };
     let strong1 = |en: &JacEntry| strong_gather(p1, en);
     let g1 = guarded_nodes(&sel_e, &cnodes, None);
-    let axis1 = |en: &JacEntry| if node1(&en.v) { Wrt::States } else { a1 };
-    let tmasks = tangent_support(
-        &mut d, &mut taken, &sel_e, c1s, &defs, &tnodes, &byrow, axis1,
-    )?;
-    let cmasks = cotangent_support(
-        &mut d,
-        &mut taken,
-        (&sel_e, c1s, &defs),
-        &cnodes,
-        &bycol,
-        |_, _| Ok(false),
-        |_| Ok(Vec::new()),
-    )?;
+    let node2 = |v: &str| rows2.contains_key(v);
+    let mut at2: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut atback: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (k, en) in e2.iter().enumerate() {
+        at2.entry(scat(en)).or_default().push(k);
+    }
+    for (k, (en, _)) in back.iter().enumerate() {
+        atback.entry(en.v.as_str()).or_default().push(k);
+    }
+    // Structural support (§9.1): the nodes that can have a cell no path
+    // reaches, whose reads are strong
+    let tpartial = tangent_partial(&sel_e, &tnodes, &byrow, &d.ctx);
+    let cpartial = cotangent_partial(&sel_e, &cnodes, &bycol, &d.ctx, |_, _| Ok(false))?;
+    let mut hpartial: HashSet<String> = HashSet::new();
+    for o in &rev2 {
+        let shape = shape_of(&d.ctx, o);
+        let full2 = at2.get(o).into_iter().flatten().any(|&k| {
+            let en = &e2[k];
+            let (v, ci, sci) = if sym {
+                (&en.w, en.col2_idx(), en.col_idx())
+            } else {
+                (&en.v, en.col_idx(), en.col2_idx())
+            };
+            !cpartial.contains(&en.u)
+                && !tpartial.contains(v)
+                && !holds_guard(&en.band.coef)
+                && column_inside(&en.band, ci, &shape_of(&d.ctx, v))
+                && covers_column(&en.band, sci, &shape)
+        });
+        let fullback = atback.get(o.as_str()).into_iter().flatten().any(|&k| {
+            let (en, _) = back[k];
+            !hpartial.contains(&en.u)
+                && !holds_guard(&en.band.coef)
+                && covers_column(&en.band, &en.band.cidx, &shape)
+        });
+        if !full2 && !fullback {
+            hpartial.insert(o.clone());
+        }
+    }
     for i in 0..stages {
         let dir = |en: &JacEntry| -> R<(String, Wrt)> {
             let node = node1(&en.v);
@@ -2654,15 +2682,15 @@ fn hvp_reverse(
         };
         for o in &tnodes {
             let ks = byrow.get(o.as_str()).map_or(&[][..], Vec::as_slice);
-            let rhs = gather_sum(&sel_e, c1s, ks, dir, &d.ctx, o, strong1, &tmasks)?;
+            let rhs = gather_sum(&sel_e, c1s, ks, dir, &d.ctx, o, strong1, &tpartial, &defs)?;
             d.node(&vdot[i][o.as_str()], o, rhs);
         }
         for o in &cnodes {
             let mut terms = Vec::new();
             for &k in bycol.get(o.as_str()).map_or(&[][..], Vec::as_slice) {
                 let en = sel_e[k];
-                let strong = g1.contains(&en.u);
-                if let Some(t) = vjp_supported_term(
+                let strong = g1.contains(&en.u) || cpartial.contains(&en.u);
+                if let Some(t) = vjp_folded_term(
                     en,
                     &c1s[k],
                     cot(i, en)?,
@@ -2670,9 +2698,7 @@ fn hvp_reverse(
                     Wrt::States,
                     &taken,
                     strong,
-                    support_read(&cmasks, &en.u, || rho(&en.band)),
-                    false,
-                    (&c1s[k], &defs),
+                    &defs,
                 )? {
                     terms.push(t);
                 }
@@ -2685,7 +2711,6 @@ fn hvp_reverse(
             d.node(&vbar[i][o.as_str()], o, rhs);
         }
     }
-    let node2 = |v: &str| rows2.contains_key(v);
     // guards (§9.1): a second-order coefficient with a guard is strong over
     // a node's tangent it multiplies, and a cotangent a guard can make zero
     // is strong over the rest of its product
@@ -2699,7 +2724,7 @@ fn hvp_reverse(
         }
     };
     let zc = |en: &JacEntry2, v: &str| holds_guard(&en.band.coef) && node1(v);
-    let term2 = |k: usize, ctx: &Ctx, taken: &HashSet<String>, support: bool| -> R<Option<Value>> {
+    let term2 = |k: usize, ctx: &Ctx, taken: &HashSet<String>| -> R<Option<Value>> {
         let en = &e2[k];
         let b = &en.band;
         let coef = &c2s[k];
@@ -2711,8 +2736,6 @@ fn hvp_reverse(
         };
         let ga = if sym || node1(inv) { Wrt::States } else { a1 };
         let sa = if sym || node2(outv) { Wrt::States } else { a2 };
-        let cmask = support_read(&cmasks, &en.u, || rho(b));
-        let tmask = support_read(&tmasks, inv, || ser_all(gci));
         let shape1 = shape_of(ctx, inv);
         let g = if has_names(b) {
             ghost_conjuncts(b, inv, gci, &shape1, ga)?
@@ -2724,44 +2747,55 @@ fn hvp_reverse(
         let mut bodynames = names_of(std::iter::once(coef).chain(ci).chain(c2));
         bodynames.extend(row_names(b));
         let gz = g1.contains(&en.u);
-        let body = if support {
-            bodynames.extend(b.contracted.iter().map(|(n, _, _)| n.clone()));
-            support_value(
-                b,
-                [
-                    cmask.clone(),
-                    tmask.clone(),
-                    hoisted_coefficient_support(&b.coef, coef, &defs),
-                ],
-            )
-        } else if !sym {
+        // strong in a read of a node without full support (§9.1)
+        let cz = gz || cpartial.contains(&en.u);
+        let cots = (0..stages).map(|i| cot2(i, en)).collect::<R<Vec<_>>>()?;
+        let dirs = (0..stages)
+            .map(|i| dirr(i, inv, gci))
+            .collect::<R<Vec<_>>>()?;
+        let dz = |i: usize, p: Value| {
+            if tpartial.contains(inv) {
+                strong_zero(dirs[i].clone(), p)
+            } else {
+                p
+            }
+        };
+        // the term with second-order coefficient `x`; the coefficient's
+        // guards are folded in (§9.1)
+        let leaf = |x: &Expr| -> Value {
+            if sym {
+                return sfold(
+                    "+",
+                    (0..stages)
+                        .map(|i| {
+                            let p = sop("*", vec![cots[i].clone(), ser_expr(x), dirs[i].clone()]);
+                            sz(x, zc(en, &en.w), cz.then(|| cots[i].clone()), dz(i, p))
+                        })
+                        .collect(),
+                );
+            }
             let mm = sfold(
                 "+",
                 (0..stages)
                     .map(|i| {
-                        let p = sop("*", vec![cot2(i, en)?, dirr(i, &en.v, ci)?]);
-                        Ok(if gz { strong_zero(cot2(i, en)?, p) } else { p })
+                        let p = dz(i, sop("*", vec![cots[i].clone(), dirs[i].clone()]));
+                        if cz {
+                            strong_zero(cots[i].clone(), p)
+                        } else {
+                            p
+                        }
                     })
-                    .collect::<R<_>>()?,
+                    .collect(),
             );
+            let mz = cz || tpartial.contains(&en.v);
             sz(
-                coef,
+                x,
                 zc(en, &en.v),
-                gz.then(|| mm.clone()),
-                sop("*", vec![ser_expr(coef), mm.clone()]),
-            )
-        } else {
-            sfold(
-                "+",
-                (0..stages)
-                    .map(|i| {
-                        let p = sop("*", vec![cot2(i, en)?, ser_expr(coef), dirr(i, &en.w, c2)?]);
-                        let x = if gz { Some(cot2(i, en)?) } else { None };
-                        Ok(sz(coef, zc(en, &en.w), x, p))
-                    })
-                    .collect::<R<_>>()?,
+                mz.then(|| mm.clone()),
+                sop("*", vec![ser_expr(x), mm]),
             )
         };
+        let body = guard_fold(&leaf, &b.coef, coef, &defs);
         scatter_term(
             b,
             coef,
@@ -2770,18 +2804,7 @@ fn hvp_reverse(
             &shape_of(ctx, outv),
             sa,
             g,
-            if support {
-                body
-            } else {
-                on_support(
-                    body,
-                    [
-                        cmask,
-                        tmask,
-                        hoisted_coefficient_support(&b.coef, coef, &defs),
-                    ],
-                )
-            },
+            body,
             &bodynames,
             taken,
             Some(ctx),
@@ -2791,14 +2814,6 @@ fn hvp_reverse(
     // zero: a second-order band with a guard or read from a cotangent a
     // guard can make zero lands on it, or a back band with a guard or read
     // from such a node; the back terms read from it are strong in it
-    let mut at2: HashMap<String, Vec<usize>> = HashMap::new();
-    let mut atback: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (k, en) in e2.iter().enumerate() {
-        at2.entry(scat(en)).or_default().push(k);
-    }
-    for (k, (en, _)) in back.iter().enumerate() {
-        atback.entry(en.v.as_str()).or_default().push(k);
-    }
     let mut g2: HashSet<String> = HashSet::new();
     for o in &rev2 {
         let hit = at2.get(o).into_iter().flatten().any(|&k| {
@@ -2812,83 +2827,32 @@ fn hvp_reverse(
             g2.insert(o.clone());
         }
     }
-    let mut hmasks = IoMap::new();
-    let back_term = |k: usize,
-                     a: Wrt,
-                     ctx: &Ctx,
-                     taken: &HashSet<String>,
-                     hmasks: &IoMap,
-                     support: bool|
-     -> R<Option<Value>> {
+    let back_term = |k: usize, a: Wrt, ctx: &Ctx, taken: &HashSet<String>| -> R<Option<Value>> {
         let (en, coef) = back[k];
         let l = sread(io_name(&hbar, &en.u)?, rho(&en.band));
-        vjp_supported_term(
+        vjp_folded_term(
             en,
             coef,
             l,
             ctx,
             a,
             taken,
-            g2.contains(&en.u),
-            support_read(hmasks, &en.u, || rho(&en.band)),
-            support,
-            (coef, &defs),
+            g2.contains(&en.u) || hpartial.contains(&en.u),
+            &defs,
         )
     };
     let ctx = d.ctx.clone();
     for o in &rev2 {
         let i2 = at2.get(o).map_or(&[][..], Vec::as_slice);
         let ib = atback.get(o.as_str()).map_or(&[][..], Vec::as_slice);
-        let shape = shape_of(&ctx, o);
-        let full2 = i2.iter().any(|&k| {
-            let en = &e2[k];
-            let (v, ci, sci) = if sym {
-                (&en.w, en.col2_idx(), en.col_idx())
-            } else {
-                (&en.v, en.col_idx(), en.col2_idx())
-            };
-            !cmasks.contains_key(&en.u)
-                && !tmasks.contains_key(v)
-                && !holds_guard(&en.band.coef)
-                && column_inside(&en.band, ci, &shape_of(&ctx, v))
-                && covers_column(&en.band, sci, &shape)
-        });
-        let fullback = ib.iter().any(|&k| {
-            let (en, _) = back[k];
-            !hmasks.contains_key(&en.u)
-                && !holds_guard(&en.band.coef)
-                && covers_column(&en.band, &en.band.cidx, &shape)
-        });
-        if !full2 && !fullback {
-            let mut terms = Vec::new();
-            for &k in i2 {
-                if let Some(t) = term2(k, &ctx, &taken, true)? {
-                    terms.push(t);
-                }
-            }
-            for &k in ib {
-                if let Some(t) = back_term(k, Wrt::States, &ctx, &taken, &hmasks, true)? {
-                    terms.push(t);
-                }
-            }
-            mask_node(
-                &mut hmasks,
-                o,
-                "_hbar_support",
-                terms,
-                Vec::new(),
-                &mut d,
-                &mut taken,
-            );
-        }
         let mut terms = Vec::new();
         for &k in i2 {
-            if let Some(t) = term2(k, &ctx, &taken, false)? {
+            if let Some(t) = term2(k, &ctx, &taken)? {
                 terms.push(t);
             }
         }
         for &k in ib {
-            if let Some(t) = back_term(k, Wrt::States, &ctx, &taken, &hmasks, false)? {
+            if let Some(t) = back_term(k, Wrt::States, &ctx, &taken)? {
                 terms.push(t);
             }
         }
@@ -2915,9 +2879,9 @@ fn hvp_reverse(
     let a_back = if sym { Wrt::States } else { a2 };
     d.outputs_at(&out, &owner, |k, ctx| {
         if k < n2 {
-            term2(k, ctx, &taken, false)
+            term2(k, ctx, &taken)
         } else {
-            back_term(k - n2, a_back, ctx, &taken, &hmasks, false)
+            back_term(k - n2, a_back, ctx, &taken)
         }
     })?;
     let io = HvpIo {
@@ -3190,7 +3154,7 @@ fn jvp_sweeps(
     let model = "JvpEval";
     let all: Vec<&JacEntry> = rows.iter().chain(&ext.rec_rows).collect();
     let bands: Vec<&Band> = all.iter().map(|en| &en.band).collect();
-    let (mut d, coefs, _) = product_base(sv, model, &bands, opts, None, true)?;
+    let (mut d, coefs, _) = product_base(sv, model, &bands, opts, None, None)?;
     let mut taken = doc_names(&d.doc, &d.model);
     let vin: IoMap = column_vars(sv, wrt, opts.forcing)?
         .into_iter()
@@ -3228,8 +3192,17 @@ fn jvp_sweeps(
     d.outputs(&out, &owner, |k, ctx| {
         let en = &rows[k];
         match vdot.get(&en.v) {
-            Some(nm) => jvp_term(en, &coefs[k], nm, ctx, Wrt::States, false),
-            None => jvp_term(en, &coefs[k], io_name(&vin, &en.v)?, ctx, wrt, false),
+            Some(nm) => jvp_term(en, &coefs[k], nm, ctx, Wrt::States, false, false, None),
+            None => jvp_term(
+                en,
+                &coefs[k],
+                io_name(&vin, &en.v)?,
+                ctx,
+                wrt,
+                false,
+                false,
+                None,
+            ),
         }
     })?;
     let io = JvpIo {
@@ -3250,7 +3223,7 @@ fn vjp_sweeps(
     let model = "VjpEval";
     let all: Vec<&JacEntry> = rows.iter().chain(&ext.rec_rows).collect();
     let bands: Vec<&Band> = all.iter().map(|en| &en.band).collect();
-    let (mut d, coefs, _) = product_base(sv, model, &bands, opts, None, true)?;
+    let (mut d, coefs, _) = product_base(sv, model, &bands, opts, None, None)?;
     let mut taken = doc_names(&d.doc, &d.model);
     let lam: IoMap = view_states(sv, &observed_defs(sv)?)
         .into_iter()
@@ -3348,7 +3321,7 @@ fn hvp_sweeps(
     if !shared {
         bands.extend(back.iter().map(|en| &en.band));
     }
-    let (mut d, coefs, _) = product_base(sv, model, &bands, opts, None, true)?;
+    let (mut d, coefs, _) = product_base(sv, model, &bands, opts, None, None)?;
     let n2 = entries.len();
     let c2s = &coefs[..n2];
     let c1s = &coefs[n2..n2 + first.len()];

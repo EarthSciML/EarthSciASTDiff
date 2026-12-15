@@ -86,7 +86,9 @@ def jcax_name(taken, sz: int) -> str:
     return nm
 
 
-def hoist_observed(entries: list[JacEntry], sv: SysView, min_nodes: int = 12) -> Hoisted | None:
+def hoist_observed(
+    entries: list[JacEntry], sv: SysView, min_nodes: int = 12, *, support_conditions=None
+) -> Hoisted | None:
     """Extract repeated coefficient subtrees (≥ ``min_nodes`` AST nodes, ≥ 2
     occurrences; :func:`~earthsci_astdiff.cse.cse_templates`) and package
     each as an observed variable of the derived evaluation document.
@@ -94,12 +96,16 @@ def hoist_observed(entries: list[JacEntry], sv: SysView, min_nodes: int = 12) ->
     Returns ``None`` when there is nothing to hoist, or when a template's
     index names cannot be mapped consistently (the caller then emits the
     plain document); otherwise a :class:`Hoisted`."""
-    coefs = [en.band.coef for en in entries]
+    # Keep a direct product's filtered coefficients inside their terms.
+    inline = [support_conditions is not None and en.band.guard is not None for en in entries]
+    coefs = [0.0 if skip else en.band.coef for skip, en in zip(inline, entries, strict=True)]
     # Hoisted names must be fresh in the derived model's variable namespace.
     pfx = "Jcse"
     while any(str(k).startswith(pfx) for k in sv.variables):
         pfx += "x"
-    templates, rewritten = cse_templates(coefs, min_nodes=min_nodes, prefix=pfx)
+    templates, rewritten = cse_templates(
+        coefs, min_nodes=min_nodes, prefix=pfx, support_conditions=support_conditions
+    )
     if not templates:
         return None
     tnames = list(templates)
@@ -210,4 +216,8 @@ def hoist_observed(entries: list[JacEntry], sv: SysView, min_nodes: int = 12) ->
             )
         obs[n] = {"type": "unknown", "shape": [axis_for(e) for e in exts]}
         obs_eqs.append((n, {"op": "makearray", "args": [], "regions": regions, "values": values}))
-    return Hoisted(obs, obs_eqs, axes, [_deref(e, readmap) for e in rewritten], defs)
+    coefs = [
+        en.band.coef if skip else _deref(e, readmap)
+        for skip, en, e in zip(inline, entries, rewritten, strict=True)
+    ]
+    return Hoisted(obs, obs_eqs, axes, coefs, defs)

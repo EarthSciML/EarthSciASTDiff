@@ -66,14 +66,19 @@ consistently — the caller then emits the plain document). Otherwise:
                                        one cell, in the index names it is
                                        read with (itself reading the others)
 """
-function hoist_observed(entries::Vector{JacEntry}, sv::SysView; min_nodes::Int = 12)
-    coefs = ASTExpr[en.band.coef for en in entries]
+function hoist_observed(
+        entries::Vector{JacEntry}, sv::SysView; min_nodes::Int = 12, support_conditions = nothing
+    )
+    # A direct product's filter can protect reads outside the band's valid
+    # domain. Its coefficient must stay inside the filtered term.
+    inline = [support_conditions !== nothing && en.band.guard !== nothing for en in entries]
+    coefs = ASTExpr[skip ? NumExpr(0.0) : en.band.coef for (skip, en) in zip(inline, entries)]
     # Hoisted names must be fresh in the derived model's variable namespace.
     pfx = "Jcse"
     while any(startswith(k, pfx) for k in keys(sv.variables))
         pfx *= "x"
     end
-    templates, rewritten = cse_templates(coefs; min_nodes = min_nodes, prefix = pfx)
+    templates, rewritten = cse_templates(coefs; min_nodes = min_nodes, prefix = pfx, support_conditions)
     isempty(templates) && return nothing
     tnames = collect(keys(templates))
 
@@ -202,6 +207,9 @@ function hoist_observed(entries::Vector{JacEntry}, sv::SysView; min_nodes::Int =
     end
     return (
         obs = obs, obs_eqs = obs_eqs, axes = axes,
-        coefs = ASTExpr[_deref(e, readmap) for e in rewritten], defs = defs,
+        coefs = ASTExpr[
+            skip ? en.band.coef : _deref(e, readmap)
+                for (skip, en, e) in zip(inline, entries, rewritten)
+        ], defs = defs,
     )
 end

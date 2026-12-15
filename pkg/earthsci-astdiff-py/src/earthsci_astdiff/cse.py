@@ -122,7 +122,87 @@ class _CSEIndex:
             stack[-1][2].append(got)
 
 
-def cse_templates(exprs: list[Expr], min_nodes: int = 12, prefix: str = "jt"):
+def _conditional_subtrees(t, roots, min_nodes, conditions):
+    """Find subtrees read only through a lazy operand of some coefficient."""
+    n = len(t.reps)
+    eager_slots = [
+        1 if isinstance(r, ExprNode) and r.op in ("ifelse", "and", "or") else len(kids)
+        for r, kids in zip(t.reps, t.kids, strict=True)
+    ]
+    # Share reachability over all roots first. Only candidates reached both
+    # eagerly and lazily need a coefficient-specific check.
+    eager, lazy = [False] * (n + 1), [False] * (n + 1)
+    for root in roots:
+        eager[root] = True
+    for node in range(n, 0, -1):
+        kids, split = t.kids[node - 1], eager_slots[node - 1]
+        for k in kids[:split]:
+            eager[k] |= eager[node]
+            lazy[k] |= lazy[node]
+        for k in kids[split:]:
+            lazy[k] |= eager[node] or lazy[node]
+    inline, mixed = [False] * n, [False] * (n + 1)
+    for i, r in enumerate(t.reps):
+        if (
+            lazy[i + 1]
+            and t.nnodes[i] + (3 if i in conditions else 0) >= min_nodes
+            and isinstance(r, ExprNode)
+            and r.op != "apply_expression_template"
+        ):
+            inline[i] = not eager[i + 1]
+            mixed[i + 1] = eager[i + 1]
+    if not any(mixed):
+        return inline
+
+    # Cache which shared subgraphs can reach a mixed candidate. The eager
+    # walk needs only those candidates and the guards that can defer them.
+    contains_mixed, eager_work = [False] * (n + 1), [False] * (n + 1)
+    scan_root = [0] * (n + 1)
+    for i, kids in enumerate(t.kids):
+        split = eager_slots[i]
+        eager_kids = kids[:split]
+        contains_mixed[i + 1] = mixed[i + 1] or any(contains_mixed[k] for k in kids)
+        if any(contains_mixed[k] for k in kids[split:]):
+            scan_root[i + 1] = i + 1
+        elif split == 1:
+            # Without mixed candidates in the lazy operands, this root can reuse
+            # the result of its only eager child.
+            scan_root[i + 1] = scan_root[kids[0]]
+        elif any(scan_root[k] for k in eager_kids):
+            scan_root[i + 1] = i + 1
+        eager_work[i + 1] = (
+            mixed[i + 1] or scan_root[i + 1] != 0 or any(eager_work[k] for k in eager_kids)
+        )
+    visited = [0] * (n + 1)
+    for root in dict.fromkeys(scan_root[r] for r in roots):
+        if root == 0:
+            continue
+        stack, branches = [root], []
+        while stack:
+            k = stack.pop()
+            if visited[k] == root or not eager_work[k]:
+                continue
+            visited[k] = root
+            kids, split = t.kids[k - 1], eager_slots[k - 1]
+            stack.extend(kids[:split])
+            branches.extend(kids[split:])
+        while branches:
+            k = branches.pop()
+            if visited[k] == root or not contains_mixed[k]:
+                continue
+            visited[k] = root
+            inline[k - 1] |= mixed[k]
+            branches.extend(t.kids[k - 1])
+    return inline
+
+
+def cse_templates(
+    exprs: list[Expr],
+    min_nodes: int = 12,
+    prefix: str = "jt",
+    *,
+    support_conditions: tuple[Expr, ...] | None = None,
+):
     """Extract repeated subtrees by the rule of esm-jacobian-spec §4.1 (the
     reference's cse.jl). Every distinct subtree is visited once, largest
     first (ties in first-encounter order); its count is its number of
@@ -137,6 +217,20 @@ def cse_templates(exprs: list[Expr], min_nodes: int = 12, prefix: str = "jt"):
     # cannot contain one another: the tie order only decides names)
     order = sorted(range(n), key=lambda i: -t.nnodes[i])
     uses = [0] * n
+    # Count support reads that survive extraction of an enclosing guard.
+    # For repeated support tests, include the three other nodes of the ifelse.
+    conditions = set()
+    for cond in support_conditions or ():
+        i = t.child_id(cond) - 1
+        if uses[i]:
+            conditions.add(i)
+        uses[i] += 1
+    # Even an empty support list selects product observed hoisting.
+    inline = (
+        [False] * n
+        if support_conditions is None
+        else _conditional_subtrees(t, roots, min_nodes, conditions)
+    )
     for r in roots:
         uses[r - 1] += 1
     name: list[str | None] = [None] * n
@@ -144,12 +238,13 @@ def cse_templates(exprs: list[Expr], min_nodes: int = 12, prefix: str = "jt"):
     for i in order:
         # nothing from here on is large enough to extract, and a count only
         # decides extraction, so the rest need no counts
-        if t.nnodes[i] < min_nodes:
+        if t.nnodes[i] + (3 if conditions else 0) < min_nodes:
             break
         r = t.reps[i]
         cand = (
-            uses[i] >= 2
-            and t.nnodes[i] >= min_nodes
+            not inline[i]
+            and uses[i] >= 2
+            and t.nnodes[i] + (3 if i in conditions else 0) >= min_nodes
             and isinstance(r, ExprNode)
             and r.op != "apply_expression_template"
         )

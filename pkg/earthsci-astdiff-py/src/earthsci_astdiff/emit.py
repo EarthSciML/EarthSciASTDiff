@@ -850,14 +850,20 @@ def _zeros(ctx, name: str):
     return {"op": "makearray", "args": [], "regions": [[[1, n] for n in shape]], "values": [0.0]}
 
 
-def _hoist(doc: dict, m: dict, sv, entries: list, cse: bool, cse_min_nodes: int) -> list:
+def _hoist(
+    doc: dict, m: dict, sv, entries: list, cse: bool, cse_min_nodes: int, *, support_conditions=None
+):
     """With ``cse``, hoist repeated coefficient subtrees into observed of the
     derived model ``m`` (:func:`~earthsci_astdiff.eval_cse.hoist_observed`),
     so the evaluator computes each once per cell per call. Returns the
     coefficients the model reads and the hoisted observed's definitions."""
     from .eval_cse import hoist_observed
 
-    h = hoist_observed(entries, sv, min_nodes=cse_min_nodes) if cse else None
+    h = (
+        hoist_observed(entries, sv, min_nodes=cse_min_nodes, support_conditions=support_conditions)
+        if cse
+        else None
+    )
     if h is None:
         return [en.band.coef for en in entries], {}
     for nm, sz in h.axes.items():

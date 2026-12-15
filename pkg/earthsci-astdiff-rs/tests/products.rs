@@ -12,9 +12,9 @@ use std::fs;
 
 use earthsci_ast::{esm_problem, rhs_program, Compiler, ProblemOptions};
 use earthsci_astdiff::{
-    column_names, hvp_document, hvp_document_view, jacobian_bands2, jacobian_bands_view,
-    jacobian_columns, jvp_document, jvp_document_view, stable_json, sysview, vjp_document,
-    vjp_document_view, HvpForm, IoMap, ProductOptions, Wrt,
+    column_names, hoist_observed, hvp_document, hvp_document_view, jacobian_bands2,
+    jacobian_bands_view, jacobian_columns, jvp_document, jvp_document_view, stable_json, sysview,
+    vjp_document, vjp_document_view, Hoisted, HvpForm, IoMap, ProductOptions, Wrt,
 };
 use serde_json::{json, Value};
 
@@ -898,6 +898,157 @@ fn sweep_preserves_structural_zeros() {
         assert_eq!(val(&doc_cell(&io.hvp, "u[1]")), -0.25);
         for c in ["u[2]", "v[1]", "v[2]"] {
             assert_eq!(val(&doc_cell(&io.hvp, c)), 0.0, "{c}");
+        }
+    }
+}
+
+/// `g = ifelse(u > 1, u, 0)`: at cell 1 the guard is inactive, and the
+/// cotangent of `g[1]` is infinite (`sqrt` at zero). The guard's literal
+/// zero holds over it (§9.1): every product is exactly zero there.
+#[test]
+fn folded_guard_is_zero_over_a_nonfinite_cotangent() {
+    let file = load("product_support_folded");
+    let sv = sysview(&file, None).unwrap();
+    let opts = ProductOptions::default();
+    let (doc, io) = vjp_document_view(&sv, Wrt::States, &opts).unwrap();
+    let inputs = HashMap::from([(io.lam["s"].clone(), 1.0), (io.lam["r"].clone(), 1.0)]);
+    let val = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+    assert_eq!(val(&doc_cell(&io.vjp, "u[1]")), 0.0);
+    assert_eq!(val(&doc_cell(&io.vjp, "u[2]")), 4.0);
+
+    let (doc, io) = jvp_document_view(&sv, Wrt::States, &opts).unwrap();
+    let inputs = HashMap::from([
+        (doc_cell(&io.v, "u[1]"), 1.0),
+        (doc_cell(&io.v, "u[2]"), 1.0),
+    ]);
+    let val = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+    assert_eq!(val(&io.jvp["s"]), 0.0);
+    assert_eq!(val(&io.jvp["r"]), 4.0);
+
+    for form in [HvpForm::Contract, HvpForm::Symmetric] {
+        let (doc, io) = hvp_document_view(&sv, SS, 1, form, &opts).unwrap();
+        let inputs = HashMap::from([
+            (io.mu[0]["s"].clone(), 1.0),
+            (io.mu[0]["r"].clone(), 1.0),
+            (doc_cell(&io.w[0], "u[1]"), 1.0),
+            (doc_cell(&io.w[0], "u[2]"), 1.0),
+        ]);
+        let val = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+        assert_eq!(val(&doc_cell(&io.hvp, "u[1]")), 0.0);
+        assert_eq!(val(&doc_cell(&io.hvp, "u[2]")), 2.0);
+    }
+}
+
+#[test]
+fn inactive_coefficient_guards_zero_intermediate_tangents() {
+    let file = load("product_guarded_tangent");
+    let sv = sysview(&file, None).unwrap();
+    let opts = ProductOptions::default();
+    let (doc, io) = jvp_document_view(&sv, Wrt::States, &opts).unwrap();
+    let inputs = HashMap::from([(io.v["u"].clone(), 1.0)]);
+    for (u, want) in [(0.5, 0.0), (4.0, 0.5)] {
+        let val = eval_product(&doc, &io.model, &json!({"u": u}), &inputs, None, 0.0);
+        assert_eq!(val(&io.jvp["r"]), want);
+    }
+    for form in [HvpForm::Contract, HvpForm::Symmetric] {
+        let (doc, io) = hvp_document_view(&sv, SS, 1, form, &opts).unwrap();
+        let inputs = HashMap::from([(io.mu[0]["r"].clone(), 1.0), (io.w[0]["u"].clone(), 1.0)]);
+        for (u, want) in [(0.5, 0.0), (4.0, 0.25)] {
+            let val = eval_product(&doc, &io.model, &json!({"u": u}), &inputs, None, 0.0);
+            assert_eq!(val(&io.hvp["v"]), want);
+        }
+    }
+}
+
+#[test]
+fn vjp_keeps_shared_coefficient_conditions_inside_band_filters() {
+    let file = load("product_filtered_condition");
+    let sv = sysview(&file, None).unwrap();
+    let (doc, io) = vjp_document_view(&sv, Wrt::States, &ProductOptions::default()).unwrap();
+    let inputs = (1..=3)
+        .map(|i| (doc_cell(&io.lam, &format!("u[{i}]")), 1.0))
+        .collect();
+    let val = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+    for (name, expected) in [("u", [0.0, 1.0, 0.0]), ("v", [0.0, 2.0, 0.0])] {
+        let got = [1, 2, 3].map(|i| val(&doc_cell(&io.vjp, &format!("{name}[{i}]"))));
+        assert_eq!(got, expected);
+    }
+}
+
+#[test]
+fn direct_jvp_only_counts_emitted_support_tests() {
+    let file = load("product_support_guards");
+    let sv = sysview(&file, Some("Direct")).unwrap();
+    let (doc, _) = jvp_document_view(&sv, Wrt::States, &ProductOptions::default()).unwrap();
+    let inline = ProductOptions {
+        cse: false,
+        ..ProductOptions::default()
+    };
+    let (expected, _) = jvp_document_view(&sv, Wrt::States, &inline).unwrap();
+    assert_eq!(doc, expected);
+}
+
+#[test]
+fn vjp_keeps_nested_support_tests_inline() {
+    let file = load("product_support_guards");
+    let sv = sysview(&file, Some("Nested")).unwrap();
+    let (doc, _) = vjp_document_view(&sv, Wrt::States, &ProductOptions::default()).unwrap();
+    let inline = ProductOptions {
+        cse: false,
+        ..ProductOptions::default()
+    };
+    let (expected, _) = vjp_document_view(&sv, Wrt::States, &inline).unwrap();
+    assert_eq!(doc, expected);
+}
+
+#[test]
+fn hoist_observed_keeps_its_public_fields() {
+    let file = load("minmod_adv");
+    let sv = sysview(&file, None).unwrap();
+    let entries = jacobian_bands_view(&sv, Wrt::States, None).unwrap();
+    let Hoisted {
+        obs,
+        obs_eqs,
+        axes,
+        coefs,
+    } = hoist_observed(&entries, &sv, 12).unwrap();
+    let hoisted = Hoisted {
+        obs,
+        obs_eqs,
+        axes,
+        coefs,
+    };
+    assert!(!hoisted.obs.is_empty());
+    assert_eq!(hoisted.obs_eqs.len(), hoisted.obs.len());
+    assert_eq!(hoisted.coefs.len(), entries.len());
+}
+
+#[test]
+fn hvp_hoisted_clamp_support() {
+    let file = load("product_support_hoisted");
+    let sv = sysview(&file, None).unwrap();
+    for form in [HvpForm::Contract, HvpForm::Symmetric] {
+        let (doc, io) = hvp_document_view(&sv, SS, 1, form, &ProductOptions::default()).unwrap();
+        let inputs = HashMap::from([
+            (doc_cell(&io.mu[0], "u[2]"), 1.0),
+            (doc_cell(&io.mu[0], "v[1]"), f64::INFINITY),
+            (doc_cell(&io.mu[0], "v[3]"), f64::INFINITY),
+            (doc_cell(&io.w[0], "u[1]"), 1.0),
+            (doc_cell(&io.w[0], "u[2]"), 1.0),
+            (doc_cell(&io.w[0], "u[3]"), 1.0),
+        ]);
+        let val = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+        // Only cell 2 is inside the clamp. The Hessian column of v * o
+        // along u is (2v, 2u + 2v) there.
+        for (c, want) in [
+            ("u[1]", 0.0),
+            ("u[2]", 1.0),
+            ("u[3]", 0.0),
+            ("v[1]", 0.0),
+            ("v[2]", 3.0),
+            ("v[3]", 0.0),
+        ] {
+            assert_eq!(val(&doc_cell(&io.hvp, c)), want, "{c}");
         }
     }
 }

@@ -1,0 +1,27 @@
+{
+  "esm": "1.1.0",
+  "metadata": {"name": "ProductSupportFolded"},
+  "index_sets": {"cell": {"kind": "interval", "size": 2}},
+  "models": {
+    "Folded": {
+      "variables": {
+        "u": {"type": "unknown", "shape": ["cell"], "default": [0.5, 2.0]},
+        "g": {"type": "unknown", "shape": ["cell"]},
+        "s": {"type": "unknown", "default": 0.0},
+        "r": {"type": "unknown", "default": 0.0}
+      },
+      "equations": [
+        {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": 0.0},
+        {"lhs": "g", "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+          "ranges": {"i": {"from": "cell"}},
+          "expr": {"op": "ifelse", "args": [
+            {"op": ">", "args": [{"op": "index", "args": ["u", "i"]}, 1.0]},
+            {"op": "index", "args": ["u", "i"]}, 0.0]}}},
+        {"lhs": {"op": "D", "args": ["s"], "wrt": "t"},
+          "rhs": {"op": "sqrt", "args": [{"op": "index", "args": ["g", 1]}]}},
+        {"lhs": {"op": "D", "args": ["r"], "wrt": "t"},
+          "rhs": {"op": "*", "args": [{"op": "index", "args": ["g", 2]}, {"op": "index", "args": ["g", 2]}]}}
+      ]
+    }
+  }
+}

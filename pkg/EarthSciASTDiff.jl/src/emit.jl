@@ -668,8 +668,11 @@ _bands_sysview(input, model_name, data_sources) =
 # RHS call — the compile-time and duplicate-work control for limiter-heavy
 # (PPM-scale) coefficients. Returns the coefficients the model reads and the
 # hoisted observed's definitions (`hoist_observed`'s `defs`).
-function _hoist!(doc, m, sv::SysView, entries::Vector{JacEntry}, cse::Bool, cse_min_nodes::Int)
-    h = cse ? hoist_observed(entries, sv; min_nodes = cse_min_nodes) : nothing
+function _hoist!(
+        doc, m, sv::SysView, entries::Vector{JacEntry}, cse::Bool, cse_min_nodes::Int;
+        support_conditions = nothing
+    )
+    h = cse ? hoist_observed(entries, sv; min_nodes = cse_min_nodes, support_conditions) : nothing
     h === nothing && return ASTExpr[en.band.coef for en in entries], Dict{String, ASTExpr}()
     for (nm, sz) in h.axes
         doc["index_sets"][nm] =
