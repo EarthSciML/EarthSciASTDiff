@@ -60,6 +60,20 @@ def _sfold(o: str, xs: list):
     return xs[0] if len(xs) == 1 else _sop(o, *xs)
 
 
+def _sum_terms(terms: list, ctx, like: str):
+    """Bound the array operands an eager evaluator keeps live (§9.1)."""
+    if not terms:
+        return _zeros(ctx, like)
+    arity = 16
+    if len(terms) <= arity or not ctx.shapes.get(like):
+        return _sfold("+", terms)
+    acc = _sop("+", *terms[:arity])
+    for start in range(arity, len(terms), arity - 1):
+        # The preceding chunk is the first operand, preserving the left fold.
+        acc = _sop("+", acc, *terms[start : start + arity - 1])
+    return acc
+
+
 def _sand(cs: list):
     return cs[0] if len(cs) == 1 else _sop("and", *cs)
 
@@ -635,7 +649,7 @@ def _outputs(m: dict, sv: SysView, ctx, outs: dict[str, str], term, owner: list)
             t = term(k)
             if t is not None:
                 terms.append(t)
-        _declare(m, sv, ctx, nm, c, _sfold("+", terms) if terms else None)
+        _declare(m, sv, ctx, nm, c, _sum_terms(terms, ctx, c))
 
 
 # ── the pass of a product document (§9.1): direct bands and nodes ───────────
@@ -951,7 +965,7 @@ def _mask_node(masks, o, name, term, ids, doc, m, sv, ctx, taken):
         if val is not None:
             terms.append(val)
     nm = masks[o] = _fresh(taken, f"{name}_{o}")
-    _node(doc, m, sv, ctx, nm, o, _scatter_sum(terms, ctx, o))
+    _node(doc, m, sv, ctx, nm, o, _sum_terms(terms, ctx, o))
 
 
 def _tangent_support(doc, m, sv, ctx, taken, lst, nodes, byrow, axis):
@@ -1049,11 +1063,7 @@ def _gather_sum(lst, coefs, ks, dir, axis, ctx, like: str, strong, masks):
         )
         if t is not None:
             terms.append(t)
-    return _sfold("+", terms) if terms else _zeros(ctx, like)
-
-
-def _scatter_sum(terms: list, ctx, like: str):
-    return _sfold("+", terms) if terms else _zeros(ctx, like)
+    return _sum_terms(terms, ctx, like)
 
 
 def _jvp_document(
@@ -1159,7 +1169,7 @@ def _vjp_document(
             t = term(k, "states")
             if t is not None:
                 terms.append(t)
-        _node(doc, m, sv, ctx, vbar[o], o, _scatter_sum(terms, ctx, o))
+        _node(doc, m, sv, ctx, vbar[o], o, _sum_terms(terms, ctx, o))
     _outputs(
         m,
         sv,
@@ -1344,7 +1354,7 @@ def _hvp_reverse(
                 )
                 if t is not None:
                     terms.append(t)
-            _node(doc, m, sv, ctx, vbar[i][o], o, _scatter_sum(terms, ctx, o))
+            _node(doc, m, sv, ctx, vbar[i][o], o, _sum_terms(terms, ctx, o))
 
     def cot(i, en):
         return _sread(vbar[i][en.u] if node1(en.u) else mu[i][en.u], _rho(en.band))
@@ -1518,7 +1528,7 @@ def _hvp_reverse(
             t = back_term(k, "states")
             if t is not None:
                 terms.append(t)
-        _node(doc, m, sv, ctx, hbar[o], o, _scatter_sum(terms, ctx, o))
+        _node(doc, m, sv, ctx, hbar[o], o, _sum_terms(terms, ctx, o))
     owner = [(k, scat(e2[k])) for k in range(n2) if not node2(scat(e2[k]))]
     owner += [(n2 + k, en.v) for k, (en, _) in enumerate(back) if not node2(en.v)]
     a_out = "states" if sym else a2
@@ -1680,7 +1690,7 @@ def _cot_source(v: str, entries: list, coefs: list, lam: dict, rev: dict, ext, c
         t = _vjp_term_read(en, c, _cot_read(en.band, en.u, lam, rev, ext), ctx, "states", taken)
         if t is not None:
             terms.append(t)
-    return _sfold("+", terms) if terms else _zeros(ctx, v)
+    return _sum_terms(terms, ctx, v)
 
 
 def _rec_names(taken: set[str], ext, tag: str) -> dict:
@@ -1874,7 +1884,7 @@ def _hvp_sweeps(
                 t = back_term(k)
                 if t is not None:
                     terms.append(t)
-        _observe(m, sv, hbar[v], v, _sfold("+", terms) if terms else _zeros(ctx, v))
+        _observe(m, sv, hbar[v], v, _sum_terms(terms, ctx, v))
         _observe(m, sv, hrev[v], v, _adjoint(rec, back, cbs, hrev[v], hbar[v]))
     owner = [(k, o) for k, o in enumerate(owner2)] + [(n2 + k, en.v) for k, en in enumerate(back)]
     _outputs(m, sv, ctx, out, lambda k: term2(k) if k < n2 else back_term(k - n2), owner)

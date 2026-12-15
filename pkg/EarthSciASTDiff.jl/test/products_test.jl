@@ -335,6 +335,17 @@ end
     end
 end
 
+@testset "product array sums carry a bounded partial sum" begin
+    terms = ["term$i" for i in 1:40]
+    ctx = (; shapes = Dict("array" => [2]))
+    fold = EarthSciASTDiff._sum_terms(terms, ctx, "array")
+    @test fold["args"][2:end] == terms[32:40]
+    fold = fold["args"][1]
+    @test fold["args"][2:end] == terms[17:31]
+    @test fold["args"][1]["args"] == terms[1:16]
+    @test EarthSciASTDiff._sum_terms(terms, ctx, "scalar")["args"] == terms
+end
+
 @testset "product documents preserve structural zeros through sweeps" begin
     file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "product_support.esm"))
     doc, io = jvp_document(file; model_name = "Support")

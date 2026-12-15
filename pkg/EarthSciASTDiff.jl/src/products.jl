@@ -18,6 +18,20 @@ function _sfold(op, xs)
     return length(xs) == 1 ? only(xs) : _sop(op, xs...)
 end
 
+# Bound the array operands an eager evaluator keeps live (§9.1). The
+# preceding chunk is the first operand, preserving the left fold.
+function _sum_terms(terms, ctx, like::String)
+    isempty(terms) && return _zeros(ctx, like)
+    arity = 16
+    (length(terms) <= arity || isempty(get(ctx.shapes, like, Int[]))) && return _sfold("+", terms)
+    acc = _sop("+", terms[1:arity]...)
+    for first in (arity + 1):(arity - 1):length(terms)
+        last = min(first + arity - 2, length(terms))
+        acc = _sop("+", acc, terms[first:last]...)
+    end
+    return acc
+end
+
 _sand(cs) = length(cs) == 1 ? only(cs) : _sop("and", cs...)
 
 # Every name of a derived document (§9.1): the variable and index-set names,
@@ -549,7 +563,7 @@ function _outputs!(m, sv, ctx, outs::OrderedDict{String, String}, term, owner)
             t = term(k)
             t === nothing || push!(terms, t)
         end
-        _declare!(m, sv, ctx, nm, c, isempty(terms) ? nothing : _sfold("+", terms))
+        _declare!(m, sv, ctx, nm, c, _sum_terms(terms, ctx, c))
     end
     return
 end
@@ -824,7 +838,7 @@ function _mask_node!(masks, o, name, term, ids, doc, m, sv, ctx, taken)
         val === nothing || push!(values, val)
     end
     nm = masks[o] = _iofresh!(taken, "$(name)_$o")
-    _node!(doc, m, sv, ctx, nm, o, isempty(values) ? _zeros(ctx, o) : _sfold("+", values))
+    _node!(doc, m, sv, ctx, nm, o, _sum_terms(values, ctx, o))
     return
 end
 
@@ -897,7 +911,7 @@ function _gather_sum(list, coefs, ks, dir, axis, ctx, like::String, strong, mask
         t = _jvp_term(en, coefs[k], dir(en), ctx, axis(en); strong = strong(en), mask)
         t === nothing || push!(terms, t)
     end
-    return isempty(terms) ? _zeros(ctx, like) : _sfold("+", terms)
+    return _sum_terms(terms, ctx, like)
 end
 
 # The §9.2 / §9.3 documents over a pass without an active recurrence.
@@ -967,7 +981,7 @@ function _vjp_document(sv::SysView, pp::_ProductPass, forcing; cse::Bool = true,
             t = term(k, :states)
             t === nothing || push!(terms, t)
         end
-        _node!(doc, m, sv, ctx, vbar[o], o, isempty(terms) ? _zeros(ctx, o) : _sfold("+", terms))
+        _node!(doc, m, sv, ctx, vbar[o], o, _sum_terms(terms, ctx, o))
     end
     _outputs!(
         m, sv, ctx, out, k -> term(k, wrt),
@@ -1136,7 +1150,7 @@ function _hvp_reverse(
                 t = _vjp_term_read(en, c1s[k], cr, ctx, :states, taken; strong = en.u in g1, mask, sweep = true)
                 t === nothing || push!(terms, t)
             end
-            _node!(doc, m, sv, ctx, vbar[i][o], o, isempty(terms) ? _zeros(ctx, o) : _sfold("+", terms))
+            _node!(doc, m, sv, ctx, vbar[i][o], o, _sum_terms(terms, ctx, o))
         end
     end
     cot(i, en) = _sread(node1(en.u) ? vbar[i][en.u] : mu[i][en.u], _rho(en.band))
@@ -1248,7 +1262,7 @@ function _hvp_reverse(
             t = back_term(k, :states)
             t === nothing || push!(terms, t)
         end
-        _node!(doc, m, sv, ctx, hbar[o], o, isempty(terms) ? _zeros(ctx, o) : _sfold("+", terms))
+        _node!(doc, m, sv, ctx, hbar[o], o, _sum_terms(terms, ctx, o))
     end
     owner = vcat(
         Tuple{Int, String}[(k, scat(e2[k])) for k in 1:n2 if !node2(scat(e2[k]))],
@@ -1379,7 +1393,7 @@ function _cot_source(v::String, entries, coefs, lam, rev, ext::ExtendedBands, ct
         t = _vjp_term_read(en, c, _cot_read(en.band, en.u, lam, rev, ext), ctx, :states, taken)
         t === nothing || push!(terms, t)
     end
-    return isempty(terms) ? _zeros(ctx, v) : _sfold("+", terms)
+    return _sum_terms(terms, ctx, v)
 end
 
 _rec_names(taken::Set{String}, ext::ExtendedBands, tag::String) = OrderedDict{String, String}(
@@ -1561,7 +1575,7 @@ function _hvp_sweeps(
             t = back_term(k)
             t === nothing || push!(terms, t)
         end
-        _observe!(m, sv, hbar[v], v, isempty(terms) ? _zeros(ctx, v) : _sfold("+", terms))
+        _observe!(m, sv, hbar[v], v, _sum_terms(terms, ctx, v))
         _observe!(m, sv, hrev[v], v, _adjoint(rec, back, cbs, hrev[v], hbar[v]))
     end
     owner = vcat(

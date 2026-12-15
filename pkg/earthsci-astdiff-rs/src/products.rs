@@ -102,7 +102,10 @@ pub enum HvpForm {
 }
 
 fn sop(o: &str, args: Vec<Value>) -> Value {
-    json!({"op": o, "args": args})
+    Value::Object(Map::from_iter([
+        ("op".into(), Value::String(o.into())),
+        ("args".into(), Value::Array(args)),
+    ]))
 }
 
 /// `index(v, idx…)`, or the bare name for a scalar read.
@@ -125,6 +128,28 @@ fn sfold(o: &str, mut xs: Vec<Value>) -> Value {
     } else {
         sop(o, xs)
     }
+}
+
+/// Bound the array operands an eager evaluator keeps live (§9.1).
+fn sum_terms(terms: Vec<Value>, ctx: &Ctx, like: &str) -> Value {
+    const ARITY: usize = 16;
+    let shape = ctx.shapes.get(like).map_or(&[][..], Vec::as_slice);
+    if terms.is_empty() {
+        return zeros(shape);
+    }
+    if terms.len() <= ARITY || shape.is_empty() {
+        return sfold("+", terms);
+    }
+    let mut terms = terms.into_iter();
+    let mut acc = sop("+", terms.by_ref().take(ARITY).collect());
+    while terms.len() > 0 {
+        // The preceding chunk is the first operand, preserving the left fold.
+        let mut args = Vec::with_capacity(ARITY);
+        args.push(acc);
+        args.extend(terms.by_ref().take(ARITY - 1));
+        acc = sop("+", args);
+    }
+    acc
 }
 
 fn sand(mut cs: Vec<Value>) -> Value {
@@ -361,8 +386,8 @@ impl Doc<'_, '_> {
                     terms.push(t);
                 }
             }
-            let rhs = (!terms.is_empty()).then(|| sfold("+", terms));
-            self.declare(nm, c, rhs);
+            let rhs = sum_terms(terms, &self.ctx, c);
+            self.declare(nm, c, Some(rhs));
         }
         Ok(())
     }
@@ -1592,11 +1617,7 @@ fn mask_node(
     taken: &mut HashSet<String>,
 ) {
     let name = fresh(taken, &format!("{prefix}_{o}"));
-    let rhs = if terms.is_empty() {
-        zeros(&shape_of(&d.ctx, o))
-    } else {
-        sfold("+", terms)
-    };
+    let rhs = sum_terms(terms, &d.ctx, o);
     d.node(&name, o, rhs);
     masks.insert(o.to_owned(), name);
 }
@@ -1752,11 +1773,7 @@ fn gather_sum(
             terms.push(t);
         }
     }
-    Ok(if terms.is_empty() {
-        zeros(&shape_of(ctx, like))
-    } else {
-        sfold("+", terms)
-    })
+    Ok(sum_terms(terms, ctx, like))
 }
 
 // ── the documents ───────────────────────────────────────────────────────────
@@ -1967,11 +1984,7 @@ fn vjp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, 
                 terms.push(t);
             }
         }
-        let rhs = if terms.is_empty() {
-            zeros(&shape_of(&d.ctx, o))
-        } else {
-            sfold("+", terms)
-        };
+        let rhs = sum_terms(terms, &d.ctx, o);
         d.node(&vbar[o], o, rhs);
     }
     let owner: Vec<(usize, &str)> = list
@@ -2396,11 +2409,7 @@ fn hvp_reverse(
                     terms.push(t);
                 }
             }
-            let rhs = if terms.is_empty() {
-                zeros(&shape_of(&d.ctx, o))
-            } else {
-                sfold("+", terms)
-            };
+            let rhs = sum_terms(terms, &d.ctx, o);
             d.node(&vbar[i][o.as_str()], o, rhs);
         }
     }
@@ -2591,11 +2600,7 @@ fn hvp_reverse(
                 terms.push(t);
             }
         }
-        let rhs = if terms.is_empty() {
-            zeros(&shape_of(&ctx, o))
-        } else {
-            sfold("+", terms)
-        };
+        let rhs = sum_terms(terms, &ctx, o);
         d.node(&hbar[o], o, rhs);
     }
     let scats: Vec<String> = e2.iter().map(scat).collect();
@@ -2847,11 +2852,7 @@ fn cot_source(
             terms.push(t);
         }
     }
-    Ok(if terms.is_empty() {
-        zeros(&shape_of(ctx, v))
-    } else {
-        sfold("+", terms)
-    })
+    Ok(sum_terms(terms, ctx, v))
 }
 
 /// Fresh names `_<tag><stage>_<V>` for every recurrence, in order.
@@ -3234,11 +3235,7 @@ fn hvp_sweeps(
                 }
             }
         }
-        let src = if terms.is_empty() {
-            zeros(&shape_of(&ctx, v))
-        } else {
-            sfold("+", terms)
-        };
+        let src = sum_terms(terms, &ctx, v);
         d.observe(&hbar[v], v, src);
         let a = adjoint(rec, &back, cbs, &hrev[v], &hbar[v])?;
         d.observe(&hrev[v], v, a);

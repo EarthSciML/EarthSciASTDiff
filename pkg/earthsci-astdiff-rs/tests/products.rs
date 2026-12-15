@@ -179,7 +179,7 @@ fn eval_product(
     params: Option<&Value>,
     t: f64,
 ) -> impl Fn(&str) -> f64 {
-    let file = earthsci_ast::load_document(doc).unwrap();
+    let file = earthsci_ast::load_string(&stable_json(doc)).unwrap();
     let opts = ProblemOptions {
         compiler: Some(Compiler::Interpreter),
         ..Default::default()
@@ -633,6 +633,68 @@ fn param_chain(n: usize, l: usize) -> earthsci_ast::EsmFile {
     }
     m["equations"] = Value::Array(eqs);
     earthsci_ast::load_string(&d.to_string()).expect("variant loads")
+}
+
+#[test]
+fn wide_array_cotangent_parses_and_preserves_fold_order() {
+    const ROWS: usize = 530;
+    let array = json!({"type": "unknown", "shape": ["x"]});
+    let state = json!({"type": "unknown", "shape": ["x"], "default": 0.0});
+    let derivative = |name: &str| json!({"op": "D", "args": [name], "wrt": "t"});
+    let read = |name: &str| {
+        json!({"op": "faq", "args": [], "output_idx": ["i"],
+               "ranges": {"i": {"from": "x"}}, "expr": {"op": "index", "args": [name, "i"]}})
+    };
+    let mut variables =
+        serde_json::Map::from_iter([("u".into(), state.clone()), ("o".into(), array)]);
+    let mut equations = vec![
+        json!({"lhs": derivative("u"), "rhs": 0.0}),
+        json!({"lhs": "o", "rhs": read("u")}),
+    ];
+    for i in 0..ROWS {
+        let row = format!("r{i:03}");
+        equations.push(json!({"lhs": derivative(&row), "rhs": read("o")}));
+        variables.insert(row, state.clone());
+    }
+    let file = earthsci_ast::load_document(&json!({
+        "esm": "1.1.0", "metadata": {"name": "Wide array cotangent"},
+        "index_sets": {"x": {"kind": "interval", "size": 2}},
+        "models": {"M": {"variables": variables, "equations": equations}}
+    }))
+    .unwrap();
+    let sv = sysview(&file, None).unwrap();
+    let (doc, io) = vjp_document_view(&sv, Wrt::States, &ProductOptions::default()).unwrap();
+
+    // Terms 16–18 straddle the first chunk boundary. An independent sum of
+    // terms 17 onward would round away the small term before cancellation.
+    let inputs = HashMap::from([
+        (format!("{}[1]", io.lam["r015"]), 1e16),
+        (format!("{}[1]", io.lam["r016"]), -1e16),
+        (format!("{}[1]", io.lam["r017"]), 1.0),
+    ]);
+    let du = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+    assert_eq!(du(&format!("{}[1]", io.vjp["u"])), 1.0);
+
+    let cotangent = doc["models"][&io.model]["equations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|eq| eq["lhs"] == "_vbar_o")
+        .unwrap();
+    let mut fold = &cotangent["rhs"];
+    let mut terms = 1;
+    while fold["op"] == "+" {
+        let args = fold["args"].as_array().unwrap();
+        assert!(
+            (2..=16).contains(&args.len()),
+            "array sum arity: {}",
+            args.len()
+        );
+        assert!(args[1..].iter().all(|term| term["op"] != "+"));
+        terms += args.len() - 1;
+        fold = &args[0];
+    }
+    assert_eq!(terms, ROWS);
 }
 
 /// Each node's cotangent is formed once, so a product document grows with

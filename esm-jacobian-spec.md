@@ -2308,13 +2308,15 @@ source's `domain` and its data-fed parameters' `data` rules with the
   `join_ranges` range in place of its box, so an evaluator runs the term
   over the joined tuples only. A `filter` with one
   conjunct is that conjunct, with several an `and` of them in the order
-  written; with none the field is omitted. A `+` over terms (a `*` over
-  factors likewise) is ONE flat n-ary node with the terms in the order
-  given, never a nest of two-operand nodes; a single term is itself.
-  esm-spec §4.2 evaluates an n-ary `+` or `*` as the left fold of its
-  operands in the order written, so the flat node fixes the association
-  exactly as the left-nested binary chain did, with the same bits, at a
-  nesting depth of one rather than one per term.
+  written; with none the field is omitted. A scalar `+` over terms (or `*`
+  over factors) is one flat n-ary node in the order given. An array-valued
+  sum uses at most 16 operands per `+` node. The first node takes the first
+  16 terms, or all terms if fewer. Each subsequent node takes the preceding
+  node as its first operand followed by the next 15 terms, or all remaining
+  terms if fewer. This bounds how many arrays an eager evaluator holds for
+  the sum. A single term is itself.
+  esm-spec §4.2 evaluates each n-ary `+` or `*` as the left fold of its
+  operands in the order written, so both forms preserve the association.
 
 | Product | Model | Inputs | Outputs |
 |---|---|---|---|
