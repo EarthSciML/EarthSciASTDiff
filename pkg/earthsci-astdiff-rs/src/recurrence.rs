@@ -422,7 +422,9 @@ fn recognize_group(
     };
     let names: HashSet<&str> = g.iter().map(String::as_str).collect();
     // The source group can use a member's precision override. The emitted
-    // sweeps can use the document default, so prove exactness in both.
+    // sweeps can use the domain default, so prove exactness in both. For an
+    // external precision choice the domain comes from the RHS's flattened
+    // system (see sysview_flat).
     let (precision, max_exact) = if sv.domain.and_then(|d| d.element_type.as_deref())
         == Some("Float32")
         || g.iter()

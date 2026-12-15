@@ -204,6 +204,9 @@ pub fn column_names(columns: &[(String, Vec<i64>)]) -> Vec<String> {
 /// One [`JacEntry`] is returned for each (row variable, column variable) pair
 /// that occurs in the model; the derivative is symbolic, so it does not depend
 /// on the point where it is later evaluated.
+///
+/// For an RHS with externally selected working precision, use
+/// [`jacobian_bands_view`] with [`crate::sysview_flat`] of `rhs.flattened()`.
 pub fn jacobian_bands(
     file: &EsmFile,
     model_name: Option<&str>,

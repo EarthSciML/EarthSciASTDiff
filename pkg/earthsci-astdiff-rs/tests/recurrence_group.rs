@@ -13,10 +13,12 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use earthsci_ast::precision::Precision;
+use earthsci_ast::{rhs_program_with_options, Compiler, ProblemOptions, RhsOptions};
 use earthsci_astdiff::points::{cellname, foreach_point, outside};
 use earthsci_astdiff::{
     ctx_of, evaluation_document, jacobian_bands, jacobian_bands_view, jacobian_structure,
-    jvp_document, recurrences, sysview, vjp_document, ProductOptions, Wrt,
+    jvp_document, recurrences, sysview, sysview_flat, vjp_document, ProductOptions, Wrt,
 };
 use serde_json::{json, Value};
 
@@ -791,6 +793,57 @@ fn peer_subscripts_respect_float32_precision() {
         let err = jacobian_bands(&file(&doc), None, Wrt::States).unwrap_err();
         assert!(err.0.contains("exact in f32"), "{err}");
     }
+}
+
+#[test]
+fn peer_subscripts_respect_runtime_rhs_precision() {
+    if !evaluates_groups() {
+        return;
+    }
+    let mut doc = lag_three_with_cancellation(1i64 << 24);
+    doc["esm"] = json!("2.4.0");
+    let source = file(&doc);
+    let build = |precision| {
+        rhs_program_with_options(
+            &source,
+            (0.0, 1.0),
+            ProblemOptions {
+                compiler: Some(Compiler::Interpreter),
+                ..Default::default()
+            },
+            RhsOptions {
+                unspecified_evaluation: precision,
+            },
+        )
+        .unwrap()
+    };
+    let float64 = build(Precision::Float64);
+    let float32 = build(Precision::Float32);
+
+    // Give b[1] and b[2] distinct values. In f32, 5 + 2^24 rounds down
+    // and the original subscript at row 5 reads b[1]; in f64 it reads b[2].
+    for (prog, expected) in [(&float64, 1.0), (&float32, 2.0)] {
+        let (mut u, aux) = prog.default_state();
+        u.copy_from_slice(&[2.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+        let mut du = vec![0.0; u.len()];
+        prog.eval_into(
+            &u,
+            &aux,
+            &prog.parameter_vector(&HashMap::new()).unwrap(),
+            0.0,
+            &prog.default_forcing(),
+            &mut du,
+            &mut prog.new_workspace(),
+        )
+        .unwrap();
+        assert_eq!(du[4], expected);
+    }
+
+    let view64 = sysview_flat(float64.flattened()).unwrap();
+    jacobian_bands_view(&view64, Wrt::States, None).unwrap();
+    let view32 = sysview_flat(float32.flattened()).unwrap();
+    let err = jacobian_bands_view(&view32, Wrt::States, None).unwrap_err();
+    assert!(err.0.contains("exact in f32"), "{err}");
 }
 
 #[test]

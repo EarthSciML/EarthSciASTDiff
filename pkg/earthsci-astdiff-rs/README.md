@@ -16,3 +16,14 @@ let entries = earthsci_astdiff::jacobian_bands(&file, None, Wrt::States)?;
 let text = earthsci_astdiff::stable_json(
     &serde_json::Value::Array(entries.iter().map(serialize_band).collect()));
 ```
+
+When choosing working precision through EarthSciAST's `rhs_program_with_options`,
+differentiate the compiled RHS's flattened system. Its domain carries the resolved
+precision for recurrence subscript checks and derived evaluation and product documents.
+Use the same view for differentiation and document generation.
+
+```rust
+let view = earthsci_astdiff::sysview_flat(rhs.flattened())?
+    .with_data_sources(file.data_sources.as_ref());
+let entries = earthsci_astdiff::jacobian_bands_view(&view, Wrt::States, None)?;
+```
