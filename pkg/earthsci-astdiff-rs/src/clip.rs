@@ -756,49 +756,112 @@ pub(crate) fn index_box(b: &Band) -> HashMap<String, (i64, i64)> {
     bx
 }
 
+type IndexBounds = (i64, i64, bool, Vec<String>);
+
+pub(crate) enum IndexBoundsError {
+    Unknown,
+    Overflow,
+    Inexact,
+}
+
+/// Bounds when they can be proved and represented as `i64` endpoints.
+pub(crate) fn index_bounds(e: &Expr, bx: &HashMap<String, (i64, i64)>) -> Option<IndexBounds> {
+    checked_index_bounds(e, bx).ok()
+}
+
 /// Bounds `(lo, hi, exact, names read)` of an index expression over `bx`, by
-/// interval arithmetic over the integer `+`, `-`, `*` core; `None` outside
-/// it (a `const` gather, a division, …). The bounds always enclose every
-/// value; `exact` when they are also attained at corners of the box: an
-/// affine expression reading each name at most once.
-pub(crate) fn index_bounds(
+/// interval arithmetic over the integer `+`, `-`, `*` core. The bounds
+/// enclose every value and are exact when an affine expression reads each
+/// name at most once, so the endpoints are attained at corners of the box.
+pub(crate) fn checked_index_bounds(
     e: &Expr,
     bx: &HashMap<String, (i64, i64)>,
-) -> Option<(i64, i64, bool, Vec<String>)> {
-    match e {
-        Expr::Integer(n) => Some((*n, *n, true, Vec::new())),
-        Expr::Number(x) if x.fract() == 0.0 => Some((*x as i64, *x as i64, true, Vec::new())),
-        Expr::Variable(n) => bx.get(n).map(|&(lo, hi)| (lo, hi, true, vec![n.clone()])),
-        Expr::Operator(nd) if matches!(nd.op.as_str(), "+" | "-" | "*") && !nd.args.is_empty() => {
-            let parts: Vec<_> = nd
-                .args
-                .iter()
-                .map(|a| index_bounds(a, bx))
-                .collect::<Option<_>>()?;
-            let mut it = parts.into_iter();
-            let (mut lo, mut hi, mut ex, mut ns) = it.next()?;
-            if nd.op == "-" && nd.args.len() == 1 {
-                return Some((-hi, -lo, ex, ns));
+) -> Result<IndexBounds, IndexBoundsError> {
+    index_bounds_with(e, bx, &mut |_, _| {})
+}
+
+/// Also prove that every operand and intermediate result fits in the
+/// evaluator's range of consecutive, exactly representable integers.
+pub(crate) fn exact_index_bounds(
+    e: &Expr,
+    bx: &HashMap<String, (i64, i64)>,
+    max_exact: i64,
+) -> Result<IndexBounds, IndexBoundsError> {
+    let mut exact = true;
+    let bounds = index_bounds_with(e, bx, &mut |lo, hi| {
+        exact &= lo >= -max_exact && hi <= max_exact;
+    })?;
+    if exact {
+        Ok(bounds)
+    } else {
+        Err(IndexBoundsError::Inexact)
+    }
+}
+
+fn index_bounds_with(
+    e: &Expr,
+    bx: &HashMap<String, (i64, i64)>,
+    visit: &mut impl FnMut(i64, i64),
+) -> Result<IndexBounds, IndexBoundsError> {
+    use IndexBoundsError::{Overflow, Unknown};
+
+    let bounds = match e {
+        Expr::Integer(n) => Ok((*n, *n, true, Vec::new())),
+        Expr::Number(x) if x.fract() == 0.0 => {
+            // `i64::MAX as f64` rounds to 2^63, so the upper bound is exclusive.
+            if !(i64::MIN as f64..i64::MAX as f64).contains(x) {
+                return Err(Overflow);
             }
-            for (plo, phi, pex, pns) in it {
+            Ok((*x as i64, *x as i64, true, Vec::new()))
+        }
+        Expr::Variable(n) => bx
+            .get(n)
+            .map(|&(lo, hi)| (lo, hi, true, vec![n.clone()]))
+            .ok_or(Unknown),
+        Expr::Operator(nd) if matches!(nd.op.as_str(), "+" | "-" | "*") => {
+            let (first, rest) = nd.args.split_first().ok_or(Unknown)?;
+            let (mut lo, mut hi, mut ex, mut ns) = index_bounds_with(first, bx, visit)?;
+            if nd.op == "-" && rest.is_empty() {
+                (lo, hi) = (
+                    hi.checked_neg().ok_or(Overflow)?,
+                    lo.checked_neg().ok_or(Overflow)?,
+                );
+            }
+            for part in rest {
+                let (plo, phi, pex, pns) = index_bounds_with(part, bx, visit)?;
                 match nd.op.as_str() {
-                    "+" => (lo, hi) = (lo + plo, hi + phi),
-                    "-" => (lo, hi) = (lo - phi, hi - plo),
+                    "+" => {
+                        lo = lo.checked_add(plo).ok_or(Overflow)?;
+                        hi = hi.checked_add(phi).ok_or(Overflow)?;
+                    }
+                    "-" => {
+                        lo = lo.checked_sub(phi).ok_or(Overflow)?;
+                        hi = hi.checked_sub(plo).ok_or(Overflow)?;
+                    }
                     _ => {
                         // affine only while one factor is a constant
                         ex &= ns.is_empty() || pns.is_empty();
-                        let c = [lo * plo, lo * phi, hi * plo, hi * phi];
-                        (lo, hi) = (*c.iter().min()?, *c.iter().max()?);
+                        let c = [
+                            lo.checked_mul(plo).ok_or(Overflow)?,
+                            lo.checked_mul(phi).ok_or(Overflow)?,
+                            hi.checked_mul(plo).ok_or(Overflow)?,
+                            hi.checked_mul(phi).ok_or(Overflow)?,
+                        ];
+                        (lo, hi) = (*c.iter().min().unwrap(), *c.iter().max().unwrap());
                     }
                 }
+                // An n-ary arithmetic node evaluates as a left fold.
+                visit(lo, hi);
                 ex &= pex;
                 ns.extend(pns);
             }
             let unique = ns.iter().collect::<HashSet<_>>().len() == ns.len();
-            Some((lo, hi, ex && unique, ns))
+            Ok((lo, hi, ex && unique, ns))
         }
-        _ => None,
-    }
+        _ => Err(Unknown),
+    }?;
+    visit(bounds.0, bounds.1);
+    Ok(bounds)
 }
 
 #[cfg(test)]

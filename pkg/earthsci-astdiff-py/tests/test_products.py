@@ -576,6 +576,56 @@ def test_mixed_product_does_not_differentiate_unrelated_state_rows(valid_dir):
     assert val(io["hvp"]["p"]) == 0.0
 
 
+def test_wide_array_cotangent_is_one_flat_sum_in_order():
+    """A cotangent that sums 1,000 terms is one flat `+` in row order, and
+    evaluates as the left fold: rows 16-18 hold ``1e16, -1e16, 1``, which give
+    ``1`` in that order and ``0`` in any order that adds the ``1`` first."""
+    rows = [f"r{i:04}" for i in range(1000)]
+    array = {"type": "unknown", "shape": ["x"]}
+    state = {**array, "default": 0.0}
+
+    def derivative(name):
+        return {"op": "D", "args": [name], "wrt": "t"}
+
+    def read(name):
+        return {
+            "op": "faq",
+            "args": [],
+            "output_idx": ["i"],
+            "ranges": {"i": {"from": "x"}},
+            "expr": {"op": "index", "args": [name, "i"]},
+        }
+
+    source = {
+        "esm": "1.1.0",
+        "metadata": {"name": "Wide array cotangent"},
+        "index_sets": {"x": {"kind": "interval", "size": 2}},
+        "models": {
+            "M": {
+                "variables": {"o": array, **dict.fromkeys(["u", *rows], state)},
+                "equations": [
+                    {"lhs": derivative("u"), "rhs": 0.0},
+                    {"lhs": "o", "rhs": read("u")},
+                    *({"lhs": derivative(row), "rhs": read("o")} for row in rows),
+                ],
+            }
+        },
+    }
+    doc, io = vjp_document(ea.load_string(stable_json(source)))
+    equations = doc["models"][io["model"]]["equations"]
+    fold = next(eq["rhs"] for eq in equations if eq["lhs"] == "_vbar_o")
+    assert fold["op"] == "+"
+    assert len(fold["args"]) == len(rows)
+    assert all(not isinstance(t, dict) or t["op"] != "+" for t in fold["args"])
+
+    inputs = {
+        io["lam"][row] + "[1]": value
+        for row, value in zip(rows[15:18], [1e16, -1e16, 1.0], strict=True)
+    }
+    result = _eval_product(doc, io["model"], {}, inputs, 0.0)
+    assert result(io["vjp"]["u"] + "[1]") == 1.0
+
+
 def _param_chain(valid_dir, n_par: int, n_lev: int):
     d = json.loads((valid_dir / "param_chain.esm").read_text())
     m = d["models"]["Chain"]

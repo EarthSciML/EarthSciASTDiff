@@ -120,11 +120,16 @@ pub(crate) fn sread(v: &str, idx: Vec<Value>) -> Value {
     sop("index", args)
 }
 
-/// An `op` over terms as a left fold, so the association is fixed (§9.1).
-pub(crate) fn sfold(o: &str, xs: Vec<Value>) -> Value {
-    let mut it = xs.into_iter();
-    let first = it.next().expect("a fold over at least one term");
-    it.fold(first, |a, b| sop(o, vec![a, b]))
+/// An n-ary `op` (`+` or `*`) over terms, flat and in the order given:
+/// esm-spec evaluates it as the left fold over `args`, so the association is
+/// fixed (§9.1). One term is itself; there is no fold of no term.
+pub(crate) fn sfold(o: &str, mut xs: Vec<Value>) -> Value {
+    assert!(!xs.is_empty(), "a fold over at least one term");
+    if xs.len() == 1 {
+        xs.pop().expect("one term")
+    } else {
+        sop(o, xs)
+    }
 }
 
 fn sand(mut cs: Vec<Value>) -> Value {
@@ -3021,27 +3026,42 @@ fn tangent(
         let conds = ghost_exprs(b, c, &b.cidx, &ci, &shape, w)?;
         Ok(Some((eread(nm, ci), conds)))
     };
-    let e = forward_sweep(rec, &own_refs, &cols, target, &col, &Expr::Number(0.0))?;
+    // the sweep variable of `rec` itself, or of a group peer it reads
+    let carried = |c: &str| {
+        if c == rec.name {
+            Some(target.to_string())
+        } else {
+            sweeps.get(c).cloned()
+        }
+    };
+    let e = forward_sweep(rec, &own_refs, &cols, &carried, &col, &Expr::Number(0.0))?;
     Ok(ser_expr(&e))
 }
 
-/// The adjoint sweep variable of `rec` (`target`, reversed axis) fed by the
-/// cotangent source `src` (a variable of `rec`'s shape): `rec`'s self
-/// bands among `rows`.
+/// The adjoint sweep variable of `rec` (`targets[rec]`, reversed axis) fed
+/// by the cotangent source `src` (a variable of `rec`'s shape): `rec`'s
+/// self bands among `rows`, and the bands on `rec` of each member of its
+/// group (esm-spec §4.3.1.2), which read that member's adjoint sweep.
 fn adjoint(
     rec: &Recurrence,
     rows: &[&JacEntry],
     coefs: &[Expr],
-    target: &str,
+    targets: &IoMap,
     src: &str,
 ) -> R<Value> {
-    let own: Vec<Band> = rows
+    let own: Vec<(Band, &str, &str)> = rows
         .iter()
         .zip(coefs)
-        .filter(|(en, _)| en.u == rec.name && en.v == rec.name)
-        .map(|(en, c)| with_coef(&en.band, c))
-        .collect();
-    let refs: Vec<&Band> = own.iter().collect();
+        .filter(|(en, _)| en.v == rec.name && rec.carries(&en.u))
+        .map(|(en, c)| {
+            Ok((
+                with_coef(&en.band, c),
+                en.u.as_str(),
+                io_name(targets, &en.u)?,
+            ))
+        })
+        .collect::<R<_>>()?;
+    let refs: Vec<(&Band, &str, &str)> = own.iter().map(|(b, u, t)| (b, *u, *t)).collect();
     let frame: Vec<Expr> = rec
         .frame
         .iter()
@@ -3050,7 +3070,6 @@ fn adjoint(
     let e = adjoint_sweep(
         rec,
         &refs,
-        target,
         reversed_read(rec, src, frame),
         &Expr::Number(0.0),
     )?;
@@ -3081,8 +3100,11 @@ fn cot_source(
     taken: &HashSet<String>,
 ) -> R<Value> {
     let mut terms = Vec::new();
+    // a member of `v`'s group (or `v` itself) reaches `v` inside the
+    // adjoint sweep, not through its source
+    let carried = |u: &str| ext.recurrence(v).is_some_and(|r| r.carries(u));
     for (en, c) in entries.iter().zip(coefs) {
-        if en.v != v || en.u == v {
+        if en.v != v || carried(&en.u) {
             continue;
         }
         let l = cot_read(&en.band, &en.u, lam, rev, ext)?;
@@ -3201,7 +3223,7 @@ fn vjp_sweeps(
         let v = &rec.name;
         let src = cot_source(v, &all, &coefs, &lam, &vrev, ext, &d.ctx, &taken)?;
         d.observe(&vbar[v], v, src);
-        let e = adjoint(rec, &all[nrow..], &coefs[nrow..], &vrev[v], &vbar[v])?;
+        let e = adjoint(rec, &all[nrow..], &coefs[nrow..], &vrev, &vbar[v])?;
         d.observe(&vrev[v], v, e);
     }
     let owner: Vec<&str> = all.iter().map(|en| en.v.as_str()).collect();
@@ -3355,7 +3377,7 @@ fn hvp_sweeps(
             d.observe(&vdot[i][v], v, t);
             let src = cot_source(v, &first, c1s, &mu[i], &vrev[i], e1, &d.ctx, &taken)?;
             d.observe(&vbar[i][v], v, src);
-            let a = adjoint(rec, &first[nrow..], &c1s[nrow..], &vrev[i][v], &vbar[i][v])?;
+            let a = adjoint(rec, &first[nrow..], &c1s[nrow..], &vrev[i], &vbar[i][v])?;
             d.observe(&vrev[i][v], v, a);
         }
     }
@@ -3471,7 +3493,7 @@ fn hvp_sweeps(
             }
         }
         for k in 0..back.len() {
-            if back[k].v == *v && back[k].u != *v {
+            if back[k].v == *v && !rec.carries(&back[k].u) {
                 if let Some(t) = back_term(k, &ctx)? {
                     terms.push(t);
                 }
@@ -3483,7 +3505,7 @@ fn hvp_sweeps(
             sfold("+", terms)
         };
         d.observe(&hbar[v], v, src);
-        let a = adjoint(rec, &back, cbs, &hrev[v], &hbar[v])?;
+        let a = adjoint(rec, &back, cbs, &hrev, &hbar[v])?;
         d.observe(&hrev[v], v, a);
     }
     let mut owner: Vec<&str> = owner2.clone();

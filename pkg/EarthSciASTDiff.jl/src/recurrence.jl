@@ -47,9 +47,10 @@ _faq(output_idx, ranges, expr::ASTExpr) = OpExpr(
     expr_body = expr
 )
 
-# A left fold of binary `+` (§9.1), `zero` for no term.
+# A flat n-ary `+` over the terms in order, evaluated as their left fold
+# (§9.1); the one term itself, `zero` for no term.
 _plus_fold(terms, zero::ASTExpr) =
-    isempty(terms) ? zero : foldl((a, t) -> op("+", a, t), terms)
+    isempty(terms) ? zero : length(terms) == 1 ? only(terms) : op("+", terms...)
 
 _frame_ranges(rec::Recurrence) =
     Tuple{String, Int, Int}[(f, lo, hi) for (f, (lo, hi)) in zip(rec.frame, rec.rows)]

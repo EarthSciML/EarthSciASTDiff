@@ -7,6 +7,11 @@
 //! then either materialized — composed with the transfer recurrence
 //! `T = (I − G)⁻¹` of the line (the block's `auxiliary`, §4.5) — or left
 //! matrix-free as tangent and adjoint sweeps in the product documents (§9.7).
+//! A recurrence GROUP (esm-spec §4.3.1.2) — several observeds that read one
+//! another strictly earlier along one shared axis, or at the cell being
+//! written in a fixed within-cell order — is carried the same way, its
+//! members together: one block transfer `T_PQ` per member pair, itself a
+//! group, and tangent and adjoint sweeps that read their peers' sweeps.
 //! Everything here is an AST: the sweeps are ESM recurrences that
 //! EarthSciAST executes.
 
@@ -19,7 +24,9 @@ use earthsci_ast::{Expr, ExpressionNode};
 
 use crate::bands::{merge_bands, normalize_band, range_of, subst_free, Band, BandError, Ctx};
 use crate::branches::{canon_lits, simp, SimpMemo};
-use crate::clip::{index_bounds, index_box, RIdx};
+use crate::clip::{
+    checked_index_bounds, exact_index_bounds, index_bounds, index_box, IndexBoundsError, RIdx,
+};
 use crate::helpers::{free_vars, mul, op};
 use crate::inline::{all_names, binders};
 use crate::jacobian::JacEntry;
@@ -38,6 +45,12 @@ pub struct Recurrence {
     pub rows: Vec<(i64, i64)>,
     pub dim: usize,
     pub shape: Vec<String>,
+    /// The members of `name`'s recurrence group (esm-spec §4.3.1.2), `name`
+    /// among them, in within-cell order: a member another reads at the cell
+    /// being written comes before it, ties in equation order. Empty for a
+    /// single-variable recurrence (§4.3.1.1). Every member shares the frame,
+    /// `rows` and `dim`.
+    pub group: Vec<String>,
 }
 
 impl Recurrence {
@@ -48,6 +61,22 @@ impl Recurrence {
 
     fn lo(&self) -> i64 {
         self.rows[self.dim].0
+    }
+
+    /// Whether `v` is this recurrence itself or a member of its group: a
+    /// column the sweep along the axis carries rather than a source.
+    pub fn carries(&self, v: &str) -> bool {
+        v == self.name || self.group.iter().any(|m| m == v)
+    }
+
+    /// The recurrences carried together with this one: its group's members
+    /// in within-cell order, or itself alone.
+    pub fn members(&self) -> Vec<String> {
+        if self.group.is_empty() {
+            vec![self.name.clone()]
+        } else {
+            self.group.clone()
+        }
     }
 }
 
@@ -93,13 +122,14 @@ fn faq(output_idx: Vec<String>, ranges: Vec<(String, i64, i64)>, expr: Expr) -> 
     })
 }
 
-/// A left fold of binary `+` (§9.1), `zero` for no term.
-pub(crate) fn plus_fold(terms: Vec<Expr>, zero: Expr) -> Expr {
-    let mut it = terms.into_iter();
-    let Some(first) = it.next() else {
-        return zero;
-    };
-    it.fold(first, |a, b| op("+", vec![a, b]))
+/// A flat n-ary `+` over the terms in order, evaluated as their left fold
+/// (§9.1); the one term itself, `zero` for no term.
+pub(crate) fn plus_fold(mut terms: Vec<Expr>, zero: Expr) -> Expr {
+    match terms.len() {
+        0 => zero,
+        1 => terms.pop().expect("one term"),
+        _ => op("+", terms),
+    }
 }
 
 // ── recognition ─────────────────────────────────────────────────────────────
@@ -136,30 +166,485 @@ fn is_candidate(def: &Expr, v: &str) -> bool {
 }
 
 /// Every recurrence of the view, in equation order: each observed whose
-/// definition reads itself, with its frame and axis read off the
-/// definition. A self-read the producer cannot place on one axis is
-/// refused (EarthSciAST rejects such a document anyway; the producer never
+/// definition reads itself, and each member of a recurrence group (esm-spec
+/// §4.3.1.2: observeds that read one another one cell back), with its frame
+/// and axis read off the definition. A self-read the producer cannot place
+/// on one axis is refused, and so is a group that is not well founded
+/// (EarthSciAST rejects such a document anyway; the producer never
 /// guesses).
 pub fn recurrences(sv: &SysView, obs: &HashMap<String, Expr>, ctx: &Ctx) -> R<Vec<Recurrence>> {
+    let order: Vec<String> = sv
+        .equations
+        .iter()
+        .filter_map(defined_name)
+        .filter(|n| obs.contains_key(n))
+        .collect();
+    let mut grouped: HashMap<String, Recurrence> = HashMap::new();
+    for g in group_candidates(obs, ctx, &order) {
+        for r in recognize_group(&g, obs, sv, ctx, &order)? {
+            grouped.insert(r.name.clone(), r);
+        }
+    }
     let mut out: Vec<Recurrence> = Vec::new();
-    for eq in sv.equations.iter() {
-        let Some(n) = defined_name(eq) else { continue };
-        let Some(def) = obs.get(&n) else { continue };
-        if out.iter().any(|r| r.name == n) || !is_candidate(def, &n) {
+    for n in &order {
+        if out.iter().any(|r| r.name == *n) {
             continue;
         }
-        out.push(recognize(&n, def, sv, ctx)?);
+        if let Some(r) = grouped.remove(n) {
+            out.push(r);
+            continue;
+        }
+        let def = &obs[n];
+        if !is_candidate(def, n) {
+            continue;
+        }
+        out.push(recognize(n, def, sv, ctx)?);
     }
     Ok(out)
 }
 
+// ── recurrence groups (esm-spec §4.3.1.2) ───────────────────────────────────
+
+struct MemberRead<'a> {
+    target: &'a str,
+    args: &'a [Expr],
+    scopes: Vec<&'a ExpressionNode>,
+}
+
+/// Indexed reads of group members with their enclosing faq scopes, and
+/// the first name read bare. A faq binding a name hides it beneath.
+fn member_reads<'a>(
+    e: &'a Expr,
+    names: &HashSet<&str>,
+    scopes: &mut Vec<&'a ExpressionNode>,
+    reads: &mut Vec<MemberRead<'a>>,
+    bare: &mut Option<String>,
+) {
+    match e {
+        Expr::Variable(n) if bare.is_none() && names.contains(n.as_str()) => {
+            *bare = Some(n.clone());
+        }
+        Expr::Operator(n) => {
+            if n.op == "faq" {
+                let b = binders(n);
+                let inner = names
+                    .iter()
+                    .copied()
+                    .filter(|x| !b.iter().any(|y| y == x))
+                    .collect();
+                scopes.push(n);
+                // The operand list repeats the arrays read by the body.
+                for c in n.expr.iter().chain(&n.filter).chain(&n.key) {
+                    member_reads(c, &inner, scopes, reads, bare);
+                }
+                scopes.pop();
+                return;
+            }
+            if n.op == "index" {
+                if let Some(Expr::Variable(t)) = n.args.first() {
+                    if names.contains(t.as_str()) {
+                        reads.push(MemberRead {
+                            target: t,
+                            args: &n.args[1..],
+                            scopes: scopes.clone(),
+                        });
+                        for x in &n.args[1..] {
+                            member_reads(x, names, scopes, reads, bare);
+                        }
+                        return;
+                    }
+                }
+            }
+            n.for_each_child(&mut |c| member_reads(c, names, scopes, reads, bare));
+        }
+        _ => {}
+    }
+}
+
+/// The recurrence group candidates of the observed graph (esm-spec
+/// §4.3.1.2 *Recognition*): every strongly connected component of two or
+/// more observeds, self-edges dropped, whose members are all array-shaped,
+/// whose internal edges are each carried by an `index` read, and which has
+/// at least one read whose index is not a bare name. Each component in
+/// equation order. A component that is no candidate is left to the cycle
+/// checks downstream, as EarthSciAST leaves it to `observed_cycle`.
+fn group_candidates(obs: &HashMap<String, Expr>, ctx: &Ctx, order: &[String]) -> Vec<Vec<String>> {
+    // the edges among array-shaped observeds (a scalar member disqualifies
+    // a component, so a scalar never needs to be a node)
+    let arrayed: Vec<&String> = order
+        .iter()
+        .filter(|n| ctx.shapes.get(*n).is_some_and(|s| !s.is_empty()))
+        .collect();
+    if arrayed.len() < 2 {
+        return Vec::new();
+    }
+    let at: HashMap<&str, usize> = arrayed
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.as_str(), i))
+        .collect();
+    let succ: Vec<Vec<usize>> = arrayed
+        .iter()
+        .map(|n| {
+            let mut s: Vec<usize> = free_vars(&obs[*n])
+                .iter()
+                .filter_map(|m| at.get(m.as_str()).copied())
+                .filter(|&j| arrayed[j] != *n)
+                .collect();
+            s.sort_unstable();
+            s
+        })
+        .collect();
+    let mut out = Vec::new();
+    for comp in tarjan(&succ) {
+        if comp.len() < 2 {
+            continue;
+        }
+        let names: HashSet<&str> = comp.iter().map(|&i| arrayed[i].as_str()).collect();
+        // every member's reads of the component
+        let mut carried: HashSet<(&str, &str)> = HashSet::new();
+        let mut offset = false;
+        for &i in &comp {
+            let (mut reads, mut bare) = (Vec::new(), None);
+            member_reads(
+                &obs[arrayed[i]],
+                &names,
+                &mut Vec::new(),
+                &mut reads,
+                &mut bare,
+            );
+            for read in reads {
+                if read.args.iter().any(|a| !matches!(a, Expr::Variable(_))) {
+                    offset = true;
+                }
+                carried.insert((arrayed[i].as_str(), read.target));
+            }
+        }
+        // every internal edge has an index read behind it
+        let all_carried = comp.iter().all(|&i| {
+            succ[i]
+                .iter()
+                .filter(|j| comp.contains(j))
+                .all(|&j| carried.contains(&(arrayed[i].as_str(), arrayed[j].as_str())))
+        });
+        if !offset || !all_carried {
+            continue;
+        }
+        let mut members: Vec<String> = comp.iter().map(|&i| arrayed[i].clone()).collect();
+        members.sort_by_key(|m| at[m.as_str()]);
+        out.push(members);
+    }
+    out.sort_by_key(|g| at[g[0].as_str()]);
+    out
+}
+
+/// Tarjan's strongly connected components of the graph `succ`, iteratively
+/// (an observed graph can be deeper than the call stack).
+fn tarjan(succ: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let n = succ.len();
+    let mut index = vec![usize::MAX; n];
+    let mut low = vec![0usize; n];
+    let mut on = vec![false; n];
+    let mut stack: Vec<usize> = Vec::new();
+    let mut out = Vec::new();
+    let mut next = 0usize;
+    for root in 0..n {
+        if index[root] != usize::MAX {
+            continue;
+        }
+        // (node, next successor position)
+        let mut call: Vec<(usize, usize)> = vec![(root, 0)];
+        index[root] = next;
+        low[root] = next;
+        next += 1;
+        stack.push(root);
+        on[root] = true;
+        while let Some(&mut (v, ref mut pos)) = call.last_mut() {
+            if *pos < succ[v].len() {
+                let w = succ[v][*pos];
+                *pos += 1;
+                if index[w] == usize::MAX {
+                    index[w] = next;
+                    low[w] = next;
+                    next += 1;
+                    stack.push(w);
+                    on[w] = true;
+                    call.push((w, 0));
+                } else if on[w] {
+                    low[v] = low[v].min(index[w]);
+                }
+                continue;
+            }
+            call.pop();
+            if let Some(&(u, _)) = call.last() {
+                low[u] = low[u].min(low[v]);
+            }
+            if low[v] == index[v] {
+                let mut comp = Vec::new();
+                while let Some(w) = stack.pop() {
+                    on[w] = false;
+                    comp.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                out.push(comp);
+            }
+        }
+    }
+    out
+}
+
+/// A frame: output index names and their ranges.
+type Frame = (Vec<String>, Vec<(i64, i64)>);
+
+/// The members of group candidate `g` as recurrences (esm-spec §4.3.1.2
+/// *Well-foundedness*): one frame (the same `output_idx` and ranges), one
+/// recurrence axis that every offset read moves along with every other index
+/// the identity, no bare read of a member, and same-cell reads between
+/// members that are acyclic. Refused otherwise, naming the group: the band
+/// calculus never guesses (EarthSciAST rejects such a document too).
+fn recognize_group(
+    g: &[String],
+    obs: &HashMap<String, Expr>,
+    sv: &SysView,
+    ctx: &Ctx,
+    order: &[String],
+) -> R<Vec<Recurrence>> {
+    let label = g
+        .iter()
+        .map(|m| format!("`{m}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let fail = |why: String| {
+        BandError(format!(
+            "recurrence group {label}: {why} (esm-spec §4.3.1.2)"
+        ))
+    };
+    let names: HashSet<&str> = g.iter().map(String::as_str).collect();
+    // The source group can use a member's precision override. The emitted
+    // sweeps can use the domain default, so prove exactness in both. For an
+    // external precision choice the domain comes from the RHS's flattened
+    // system (see sysview_flat).
+    let (precision, max_exact) = if sv.domain.and_then(|d| d.element_type.as_deref())
+        == Some("Float32")
+        || g.iter()
+            .any(|v| sv.variables.get(v).and_then(|v| v.element_type.as_deref()) == Some("Float32"))
+    {
+        ("f32", 1i64 << f32::MANTISSA_DIGITS)
+    } else {
+        ("f64", 1i64 << f64::MANTISSA_DIGITS)
+    };
+    // the group's frame: its output indices and their ranges
+    let mut frame: Option<Frame> = None;
+    let mut dims: Vec<usize> = Vec::new();
+    // same-cell reads: (reader, read)
+    let mut same: Vec<(usize, usize)> = Vec::new();
+    for (p, v) in g.iter().enumerate() {
+        let def = &obs[v];
+        let ext = ctx.shapes.get(v).cloned().unwrap_or_default();
+        let Expr::Operator(n) = def else {
+            return Err(fail(format!(
+                "`{v}` is not defined by a faq over its frame"
+            )));
+        };
+        let fr = match (&n.op[..], &n.output_idx) {
+            ("faq", Some(o)) if !o.is_empty() && o.len() == ext.len() => o.clone(),
+            _ => {
+                return Err(fail(format!(
+                    "`{v}` is not defined by a faq over its frame"
+                )))
+            }
+        };
+        if fr.iter().any(|x| x.parse::<i64>().is_ok()) {
+            return Err(fail(format!(
+                "`{v}` has a singleton output index, not a frame symbol"
+            )));
+        }
+        let empty = HashMap::new();
+        let ranges = n.ranges.as_ref().unwrap_or(&empty);
+        let rows: Vec<(i64, i64)> = fr
+            .iter()
+            .enumerate()
+            .map(|(m, f)| match ranges.get(f) {
+                Some(r) => range_of(r, ctx),
+                None => Ok((1, ext[m])),
+            })
+            .collect::<R<_>>()?;
+        match &frame {
+            None => frame = Some((fr.clone(), rows.clone())),
+            Some((f0, r0)) => {
+                if *f0 != fr || *r0 != rows {
+                    return Err(fail(format!(
+                        "`{v}` does not share the frame of `{}` \
+                         (recurrence_group_axis_mismatch)",
+                        g[0]
+                    )));
+                }
+            }
+        }
+        let (mut reads, mut bare) = (Vec::new(), None);
+        member_reads(def, &names, &mut Vec::new(), &mut reads, &mut bare);
+        if let Some(b) = bare {
+            return Err(fail(format!("`{v}` reads member `{b}` bare, at no cell")));
+        }
+        for MemberRead {
+            target: t,
+            args,
+            scopes,
+        } in reads
+        {
+            if args.len() != fr.len() {
+                return Err(fail(format!(
+                    "`{v}` reads `{t}` without indexing every frame dimension"
+                )));
+            }
+            if scopes
+                .iter()
+                .skip(1)
+                .any(|n| binders(n).iter().any(|x| fr.contains(x)))
+            {
+                return Err(fail(format!(
+                    "`{v}` reads `{t}` under a shadowed frame index"
+                )));
+            }
+            let moved: Vec<usize> = args
+                .iter()
+                .enumerate()
+                .filter(|(m, a)| !matches!(a, Expr::Variable(x) if *x == fr[*m]))
+                .map(|(m, _)| m)
+                .collect();
+            if moved.is_empty() {
+                if t == v {
+                    return Err(fail(format!("`{v}` reads its own cell")));
+                }
+                let q = g.iter().position(|x| x == t).expect("a member");
+                same.push((p, q));
+            }
+            if t != v && moved.len() == 1 {
+                let m = moved[0];
+                let mut bounds: HashMap<_, _> =
+                    fr.iter().cloned().zip(rows.iter().copied()).collect();
+                for n in scopes {
+                    for name in binders(n) {
+                        if let Some(range) = n.ranges.as_ref().and_then(|r| r.get(&name)) {
+                            bounds.remove(&name);
+                            if let Ok(b) = range_of(range, ctx) {
+                                bounds.insert(name, b);
+                            }
+                        } else if !fr.contains(&name) {
+                            bounds.remove(&name);
+                        }
+                    }
+                }
+                // Removing the frame term can cancel rounded operations in
+                // the source or create new intermediate values in the lag.
+                let lag_bounds = exact_index_bounds(&args[m], &bounds, max_exact)
+                    .and_then(|_| axis_lag(&fr[m], &args[m], &bounds))
+                    .and_then(|l| exact_index_bounds(&l, &bounds, max_exact));
+                match lag_bounds {
+                    Ok((lo, _, _, _)) if lo >= 1 => {}
+                    Err(IndexBoundsError::Overflow) => {
+                        return Err(fail(format!(
+                            "`{v}` reads peer `{t}` along `{}` with subscript or lag bounds \
+                             that overflow i64",
+                            fr[m]
+                        )));
+                    }
+                    Err(IndexBoundsError::Inexact) => {
+                        return Err(fail(format!(
+                            "`{v}` reads peer `{t}` along `{}` with subscript or lag arithmetic \
+                             that is not provably exact in {precision}",
+                            fr[m]
+                        )));
+                    }
+                    _ => {
+                        return Err(fail(format!(
+                            "`{v}` reads peer `{t}` at a lag along `{}` that is not provably strictly earlier",
+                            fr[m]
+                        )));
+                    }
+                }
+            }
+            for m in moved {
+                if !dims.contains(&m) {
+                    dims.push(m);
+                }
+            }
+        }
+    }
+    let (fr, rows) = frame.expect("a group has members");
+    let dim = match dims[..] {
+        [d] => d,
+        [] => return Err(fail("no read moves along an axis".into())),
+        _ => {
+            return Err(fail(
+                "its reads move along more than one axis (recurrence_group_axis_mismatch)".into(),
+            ))
+        }
+    };
+    // within-cell order: a member read at the cell being written first, ties
+    // in equation order (Kahn's algorithm over the same-cell reads)
+    let pos: HashMap<&str, usize> = order
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.as_str(), i))
+        .collect();
+    let mut indeg = vec![0usize; g.len()];
+    for (p, _) in &same {
+        indeg[*p] += 1;
+    }
+    let mut done = vec![false; g.len()];
+    let mut within: Vec<String> = Vec::with_capacity(g.len());
+    while within.len() < g.len() {
+        let next = (0..g.len())
+            .filter(|&i| !done[i] && indeg[i] == 0)
+            .min_by_key(|&i| pos[g[i].as_str()]);
+        let Some(i) = next else {
+            let cyc: Vec<String> = (0..g.len())
+                .filter(|&i| !done[i])
+                .map(|i| format!("`{}`", g[i]))
+                .collect();
+            return Err(fail(format!(
+                "same-cell reads between {} form a cycle (recurrence_not_wellfounded)",
+                cyc.join(", ")
+            )));
+        };
+        done[i] = true;
+        within.push(g[i].clone());
+        for (p, q) in &same {
+            if *q == i {
+                indeg[*p] -= 1;
+            }
+        }
+    }
+    g.iter()
+        .map(|v| {
+            let shape = declared_shape(sv, v, fr.len())
+                .ok_or_else(|| fail(format!("`{v}` needs a declared shape for its frame")))?;
+            Ok(Recurrence {
+                name: v.clone(),
+                frame: fr.clone(),
+                rows: rows.clone(),
+                dim,
+                shape,
+                group: within.clone(),
+            })
+        })
+        .collect()
+}
+
+fn declared_shape(sv: &SysView, name: &str, rank: usize) -> Option<Vec<String>> {
+    sv.variables
+        .get(name)?
+        .shape
+        .as_ref()
+        .filter(|s| s.len() == rank)
+        .cloned()
+}
+
 fn recognize(v: &str, def: &Expr, sv: &SysView, ctx: &Ctx) -> R<Recurrence> {
     let fail = |why: &str| BandError(format!("recurrence `{v}`: {why} (esm-spec §4.3.1.1)"));
-    let shape: Vec<String> = sv
-        .variables
-        .get(v)
-        .and_then(|x| x.shape.clone())
-        .unwrap_or_default();
     let ext = ctx.shapes.get(v).cloned().unwrap_or_default();
     let Expr::Operator(n) = def else {
         return Err(fail("its definition is not a faq over its frame"));
@@ -168,6 +653,8 @@ fn recognize(v: &str, def: &Expr, sv: &SysView, ctx: &Ctx) -> R<Recurrence> {
         ("faq", Some(o)) if !o.is_empty() && o.len() == ext.len() => o.clone(),
         _ => return Err(fail("its definition is not a faq over its frame")),
     };
+    let shape = declared_shape(sv, v, frame.len())
+        .ok_or_else(|| fail("it needs a declared shape for its frame"))?;
     if frame.iter().any(|x| x.parse::<i64>().is_ok()) {
         return Err(fail("a singleton output index is not a frame symbol"));
     }
@@ -204,6 +691,7 @@ fn recognize(v: &str, def: &Expr, sv: &SysView, ctx: &Ctx) -> R<Recurrence> {
             rows,
             dim: d,
             shape,
+            group: Vec::new(),
         }),
         [] => Err(fail("a self-read reads its own cell")),
         _ => Err(fail("self-reads move along more than one axis")),
@@ -254,13 +742,23 @@ pub(crate) fn active(
 /// rule through them would not terminate. Refused, naming the cycle
 /// (recurrence.jl `_check_uncoupled`).
 pub(crate) fn check_uncoupled(act: &[Recurrence], rec_rows: &[JacEntry]) -> R<()> {
-    let mut deps: HashMap<&str, Vec<&str>> =
-        act.iter().map(|r| (r.name.as_str(), Vec::new())).collect();
+    // a group (esm-spec §4.3.1.2) is one node: the reads between its
+    // members are carried by its one transfer, never composed member by
+    // member
+    let node: HashMap<&str, &str> = act
+        .iter()
+        .map(|r| {
+            let rep = r.group.first().map_or(r.name.as_str(), String::as_str);
+            (r.name.as_str(), rep)
+        })
+        .collect();
+    let mut deps: HashMap<&str, Vec<&str>> = node.values().map(|n| (*n, Vec::new())).collect();
     for en in rec_rows {
-        if en.u != en.v && deps.contains_key(en.v.as_str()) {
-            if let Some(d) = deps.get_mut(en.u.as_str()) {
-                d.push(en.v.as_str());
-            }
+        let (Some(u), Some(v)) = (node.get(en.u.as_str()), node.get(en.v.as_str())) else {
+            continue;
+        };
+        if u != v {
+            deps.get_mut(u).expect("a node").push(v);
         }
     }
     for d in deps.values_mut() {
@@ -299,7 +797,7 @@ pub(crate) fn check_uncoupled(act: &[Recurrence], rec_rows: &[JacEntry]) -> R<()
     let mut state = HashMap::new();
     let mut path = Vec::new();
     for r in act {
-        visit(&r.name, &deps, &mut state, &mut path)?;
+        visit(node[r.name.as_str()], &deps, &mut state, &mut path)?;
     }
     Ok(())
 }
@@ -325,8 +823,44 @@ pub(crate) fn lag(rec: &Recurrence, b: &Band) -> R<Expr> {
     Ok(l)
 }
 
+/// The lag of a band of member `rec`'s definition with respect to column
+/// `col`, a member of the same group (esm-spec §4.3.1.2) or `rec` itself:
+/// [`lag`] for a self band; for a peer, recognition has proved each read
+/// strictly earlier or identified it as an explicit same-cell read.
+pub(crate) fn member_lag(rec: &Recurrence, col: &str, b: &Band) -> R<Expr> {
+    if col == rec.name {
+        lag(rec, b)
+    } else {
+        peer_lag(rec, b)
+    }
+}
+
+/// The lag of a band between two members of one group (either may be
+/// `rec`, whose frame and axis every member shares): non-negative.
+fn peer_lag(rec: &Recurrence, b: &Band) -> R<Expr> {
+    let l = lag_expr(rec, b)?;
+    if let Expr::Integer(i) = simp(&l) {
+        if i < 0 {
+            return Err(BandError(format!(
+                "recurrence group of `{}`: a read between members at lag {i} along `{}` \
+                 is later on its axis (esm-spec §4.3.1.2)",
+                rec.name, rec.frame[rec.dim]
+            )));
+        }
+        return Ok(int(i));
+    }
+    Ok(l)
+}
+
 /// The lag expression of [`lag`], before its sign check.
 fn lag_expr(rec: &Recurrence, b: &Band) -> R<Expr> {
+    if b.join.is_some() {
+        // The sweep term's contraction cannot carry a relational join.
+        return Err(BandError(format!(
+            "recurrence `{}`: joined recurrence bands are not supported",
+            rec.name
+        )));
+    }
     let fail = || {
         BandError(format!(
             "recurrence `{}`: a self-read is not `{}` minus a lag along its axis \
@@ -359,27 +893,92 @@ fn lag_expr(rec: &Recurrence, b: &Band) -> R<Expr> {
             }
             Ok(simp(&op("-", vec![int(*k), c.clone()])))
         }
-        RIdx::Name(k) => {
-            let has = |e: &Expr| free_vars(e).contains(k);
-            let Expr::Operator(n) = c else {
-                return Err(fail());
-            };
-            match (&n.op[..], &n.args[..]) {
-                ("-", [Expr::Variable(x), a]) if x == k && !has(a) => Ok(a.clone()),
-                ("+", args) => {
-                    let (ks, rest): (Vec<&Expr>, Vec<&Expr>) = args
-                        .iter()
-                        .partition(|a| matches!(a, Expr::Variable(x) if x == k));
-                    if ks.len() != 1 || rest.iter().any(|a| has(a)) {
-                        return Err(fail());
+        RIdx::Name(k) => axis_lag(k, c, &index_box(b))
+            .map(|l| simp(&l))
+            .map_err(|_| fail()),
+    }
+}
+
+/// The frame coefficient and frame-independent offset of an affine subscript.
+fn axis_affine(
+    k: &str,
+    e: &Expr,
+    bounds: &HashMap<String, (i64, i64)>,
+) -> Result<(i64, Expr), IndexBoundsError> {
+    use IndexBoundsError::{Overflow, Unknown};
+
+    match e {
+        Expr::Variable(x) if x == k => Ok((1, int(0))),
+        Expr::Operator(n) => match (n.op.as_str(), n.args.as_slice()) {
+            ("+", args) if !args.is_empty() => {
+                let mut coef = 0i64;
+                let mut offsets = Vec::new();
+                for a in args {
+                    let (term, offset) = axis_affine(k, a, bounds)?;
+                    coef = coef.checked_add(term).ok_or(Overflow)?;
+                    if !matches!(offset, Expr::Integer(0)) {
+                        offsets.push(offset);
                     }
-                    let rest: Vec<Expr> = rest.into_iter().cloned().collect();
-                    Ok(simp(&op("-", vec![crate::helpers::add(rest)])))
                 }
-                _ => Err(fail()),
+                Ok((coef, plus_fold(offsets, int(0))))
             }
+            ("-", [a, b]) => {
+                let (ac, a) = axis_affine(k, a, bounds)?;
+                let (bc, b) = axis_affine(k, b, bounds)?;
+                let coef = ac.checked_sub(bc).ok_or(Overflow)?;
+                let offset = if matches!(b, Expr::Integer(0)) {
+                    a
+                } else {
+                    op("-", vec![a, b])
+                };
+                Ok((coef, offset))
+            }
+            ("*", [a, b]) => {
+                let (ac, a) = axis_affine(k, a, bounds)?;
+                let (bc, b) = axis_affine(k, b, bounds)?;
+                let scale = |coef: i64, factor: &Expr| {
+                    let (lo, hi, _, _) = checked_index_bounds(factor, bounds)?;
+                    if lo != hi {
+                        return Err(Unknown);
+                    }
+                    coef.checked_mul(lo).ok_or(Overflow)
+                };
+                let coef = match (ac, bc) {
+                    (0, 0) => 0,
+                    (0, bc) => scale(bc, &a)?,
+                    (ac, 0) => scale(ac, &b)?,
+                    _ => return Err(Unknown),
+                };
+                Ok((coef, op("*", vec![a, b])))
+            }
+            _ if free_vars(e).contains(k) => Err(Unknown),
+            _ => Ok((0, e.clone())),
+        },
+        _ => Ok((0, e.clone())),
+    }
+}
+
+/// Extract `k - subscript` without simplification so recognition can check
+/// the lag's intermediate arithmetic before folding it.
+fn axis_lag(
+    k: &str,
+    c: &Expr,
+    bounds: &HashMap<String, (i64, i64)>,
+) -> Result<Expr, IndexBoundsError> {
+    let (coef, offset) = axis_affine(k, c, bounds)?;
+    if coef != 1 {
+        return Err(IndexBoundsError::Unknown);
+    }
+    if matches!(offset, Expr::Integer(0)) {
+        return Ok(offset);
+    }
+    if let Expr::Operator(n) = &offset {
+        if let ("-", [Expr::Integer(0), lag]) = (n.op.as_str(), n.args.as_slice()) {
+            return Ok(lag.clone());
         }
     }
+    // EarthSciAST's affine recurrence checker accepts binary subtraction.
+    Ok(op("-", vec![int(0), offset]))
 }
 
 /// Whether `e` is an integer literal `≥ lo`.
@@ -459,8 +1058,27 @@ fn self_read(
     target: &str,
     extra: &[Expr],
 ) -> R<(Expr, Vec<Expr>)> {
-    let l = subst_free(&lag(rec, b)?, sigma);
+    lag_read(rec, b, &lag(rec, b)?, sigma, target, extra)
+}
+
+/// [`self_read`] at the lag `l0` (over the band's own names): a member of
+/// a group reads a peer's sweep variable this way. A literal lag 0 is a
+/// same-cell read, of the cell being written, with no condition.
+fn lag_read(
+    rec: &Recurrence,
+    b: &Band,
+    l0: &Expr,
+    sigma: &HashMap<String, Expr>,
+    target: &str,
+    extra: &[Expr],
+) -> R<(Expr, Vec<Expr>)> {
+    let l = subst_free(l0, sigma);
     let d = rec.dim;
+    if matches!(l, Expr::Integer(0)) {
+        let mut idx: Vec<Expr> = rec.frame.iter().map(|f| var(f)).collect();
+        idx.extend(extra.iter().cloned());
+        return Ok((index(target, idx), Vec::new()));
+    }
     let pos = op("-", vec![var(&rec.frame[d]), l.clone()]);
     let mut conds = Vec::new();
     if !lit_at_least(&l, 1) {
@@ -494,7 +1112,7 @@ pub(crate) fn forward_sweep(
     rec: &Recurrence,
     own: &[&Band],
     own_cols: &[&str],
-    target: &str,
+    target: &dyn Fn(&str) -> Option<String>,
     col: &ColRead,
     zero: &Expr,
 ) -> R<Expr> {
@@ -503,8 +1121,16 @@ pub(crate) fn forward_sweep(
     let mut terms = Vec::new();
     for (b, c) in own.iter().zip(own_cols) {
         let (sigma, mut conds) = place(rec, b, &at, &plain);
-        let read = if *c == rec.name {
-            let (r, cs) = self_read(rec, b, &sigma, target, &[])?;
+        let read = if rec.carries(c) {
+            // the sweep variable of `c`: this one, or a group peer's
+            let t = target(c).ok_or_else(|| {
+                BandError(format!(
+                    "recurrence `{}`: no sweep variable for `{c}`",
+                    rec.name
+                ))
+            })?;
+            let l0 = member_lag(rec, c, b)?;
+            let (r, cs) = lag_read(rec, b, &l0, &sigma, &t, &[])?;
             conds.extend(cs);
             r
         } else {
@@ -545,16 +1171,21 @@ pub(crate) fn forward_sweep(
 /// function of the actual axis position expression).
 pub(crate) fn adjoint_sweep(
     rec: &Recurrence,
-    own_self: &[&Band],
-    target: &str,
+    own: &[(&Band, &str, &str)],
     src: Expr,
     zero: &Expr,
 ) -> R<Expr> {
     let d = rec.dim;
     let actual = op("-", vec![int(rec.flip()), var(&rec.frame[d])]);
     let mut terms = vec![src];
-    for b in own_self {
-        let l0 = lag(rec, b)?;
+    for (b, row, target) in own {
+        // a band of member `row`'s definition on `rec`: `rec` itself, or a
+        // group peer whose reversed sweep `target` carries its cotangent
+        let l0 = if *row == rec.name {
+            lag(rec, b)?
+        } else {
+            peer_lag(rec, b)?
+        };
         // the other frame dimensions first: the lag may read them
         let mut at: Vec<Expr> = rec.frame.iter().map(|f| var(f)).collect();
         let mut plain = vec![true; at.len()];
@@ -572,13 +1203,16 @@ pub(crate) fn adjoint_sweep(
         at[d] = op("+", vec![actual.clone(), l.clone()]);
         plain[d] = false;
         let (sigma, mut conds) = place(rec, b, &at, &plain);
-        let pos = op("-", vec![var(&rec.frame[d]), l.clone()]);
-        if !lit_at_least(&l, 1) {
-            conds.push(op(">=", vec![l.clone(), int(1)]));
-        }
-        conds.push(op(">=", vec![pos.clone(), int(rec.lo())]));
         let mut idx: Vec<Expr> = rec.frame.iter().map(|f| var(f)).collect();
-        idx[d] = pos;
+        if !matches!(l, Expr::Integer(0)) {
+            // a same-cell read (lag 0) reads the cell being written
+            let pos = op("-", vec![var(&rec.frame[d]), l.clone()]);
+            if !lit_at_least(&l, 1) {
+                conds.push(op(">=", vec![l.clone(), int(1)]));
+            }
+            conds.push(op(">=", vec![pos.clone(), int(rec.lo())]));
+            idx[d] = pos;
+        }
         terms.push(term(b, &sigma, conds, index(target, idx), zero));
     }
     let ranges = rec
@@ -618,44 +1252,60 @@ fn source_names(sv: &SysView) -> HashSet<String> {
     t
 }
 
-/// The transfer variable of each recurrence: `_tr_<V>`, `_` appended until
+/// The transfer variables, keyed `(row recurrence, source recurrence)`: for
+/// a single recurrence `V` the one `(V, V)`, `_tr_<V>`; for each member `P`
+/// of a group (esm-spec §4.3.1.2) one per member `Q`, `_tr_<P>_<Q>` (the
+/// block `∂P / ∂(source of Q)` of the group's transfer). `_` appended until
 /// clear of every name of the source and of the names before it.
-pub(crate) fn transfer_names(sv: &SysView, recs: &[Recurrence]) -> HashMap<String, String> {
+pub(crate) fn transfer_names(
+    sv: &SysView,
+    recs: &[Recurrence],
+) -> HashMap<(String, String), String> {
     let mut taken = source_names(sv);
-    recs.iter()
-        .map(|r| {
-            let mut nm = format!("_tr_{}", r.name);
-            while taken.contains(&nm) {
-                nm.push('_');
+    let mut out = HashMap::new();
+    let mut fresh = |base: String| {
+        let mut nm = base;
+        while taken.contains(&nm) {
+            nm.push('_');
+        }
+        taken.insert(nm.clone());
+        nm
+    };
+    for r in recs {
+        if r.group.is_empty() {
+            let nm = fresh(format!("_tr_{}", r.name));
+            out.insert((r.name.clone(), r.name.clone()), nm);
+        } else {
+            for q in &r.group {
+                let nm = fresh(format!("_tr_{}_{}", r.name, q));
+                out.insert((r.name.clone(), q.clone()), nm);
             }
-            taken.insert(nm.clone());
-            (r.name.clone(), nm)
-        })
-        .collect()
+        }
+    }
+    out
 }
 
-/// The self bands of `rec`, from its definition with every other observed
-/// inlined (no recurrence): the line operator `G`, independent of the axis
-/// a pass differentiates for. Inlined as a row's right-hand side is
-/// (`inline_row`), so a cell read in it aligns by index-set name; `scalars`
-/// are the view's declared scalars that are not observed.
-fn self_bands(
+/// The bands of `rec`'s definition on its carried columns, in within-cell
+/// order (just its self bands for a single recurrence). The definition is
+/// inlined as a row's right-hand side so a cell read aligns by index-set name.
+fn member_bands(
     rec: &Recurrence,
     obs: &HashMap<String, Expr>,
     recs: &[Recurrence],
     ctx: &Ctx,
     scalars: &HashSet<String>,
-) -> R<Vec<Band>> {
+) -> R<Vec<(String, Band)>> {
     let mut map = obs.clone();
     for r in recs {
         map.remove(&r.name);
     }
+    let cols = rec.members();
     // only the observed that move with the recurrence itself, and those a
     // column index of the definition reads (`inlinable_observed`'s clause 2,
     // so a lag through a constant observed is still a literal): the rest
     // have a zero derivative with respect to it and stay reads, so the
     // definition is never unfolded through the whole observed graph
-    let mut keep = crate::system::moving_observed(&map, &HashSet::from([rec.name.clone()]));
+    let mut keep = crate::system::moving_observed(&map, &cols.iter().cloned().collect());
     crate::system::subscript_observed(&mut keep, obs, &[], std::slice::from_ref(&rec.name));
     map.retain(|k, _| keep.contains(k));
     let def = crate::jacobian::inline_row(
@@ -668,18 +1318,25 @@ fn self_bands(
         scalars,
     )?;
     let shape = ctx.shapes.get(&rec.name).cloned().unwrap_or_default();
-    // through `ref_bands`: the definition may hold operator references
-    Ok(merge_bands(crate::operator_refs::ref_bands(
-        &def, &rec.name, ctx, &shape, true,
-    )?)
-    .iter()
-    .map(normalize_band)
-    .collect())
+    let fv = free_vars(&def);
+    let mut out = Vec::new();
+    for c in cols {
+        if !fv.contains(&c) && c != rec.name {
+            continue;
+        }
+        // through `ref_bands`: the definition may hold operator references
+        for b in merge_bands(crate::operator_refs::ref_bands(
+            &def, &c, ctx, &shape, true,
+        )?) {
+            out.push((c.clone(), normalize_band(&b)));
+        }
+    }
+    Ok(out)
 }
 
 /// The output index name of the transfer recurrence's extra axis: `_tj`,
 /// `_j` appended until clear of the frame and of every name in `bs`.
-fn transfer_j(rec: &Recurrence, bs: &[Band]) -> String {
+fn transfer_j<'b>(rec: &Recurrence, bs: impl IntoIterator<Item = &'b Band>) -> String {
     let mut taken: HashSet<String> = rec.frame.iter().cloned().collect();
     for b in bs {
         all_names(&b.coef, &mut taken);
@@ -703,7 +1360,8 @@ fn transfer_j(rec: &Recurrence, bs: &[Band]) -> String {
 /// Lower triangular on each line (zero for `j > k`). `scalars` names the
 /// view's variables declared without a shape that are not observed (an
 /// elementwise observed read at a cell in the definition reads them
-/// unchanged).
+/// unchanged). For a recurrence group use [`auxiliary`], which emits the
+/// coupled transfer definitions.
 pub fn transfer_definition(
     rec: &Recurrence,
     obs: &HashMap<String, Expr>,
@@ -712,8 +1370,14 @@ pub fn transfer_definition(
     tname: &str,
     scalars: &HashSet<String>,
 ) -> R<Expr> {
-    let bs = self_bands(rec, obs, recs, ctx, scalars)?;
-    let j = transfer_j(rec, &bs);
+    if !rec.group.is_empty() {
+        return Err(BandError(format!(
+            "recurrence `{}` belongs to a group; use auxiliary for its group transfer",
+            rec.name
+        )));
+    }
+    let bs = member_bands(rec, obs, recs, ctx, scalars)?;
+    let j = transfer_j(rec, bs.iter().map(|(_, b)| b));
     let d = rec.dim;
     let at: Vec<Expr> = rec.frame.iter().map(|f| var(f)).collect();
     let plain = vec![true; at.len()];
@@ -722,7 +1386,7 @@ pub fn transfer_definition(
         "ifelse",
         vec![op("==", vec![var(&rec.frame[d]), var(&j)]), int(1), int(0)],
     )];
-    for b in &bs {
+    for (_, b) in &bs {
         let (sigma, mut conds) = place(rec, b, &at, &plain);
         let (r, cs) = self_read(rec, b, &sigma, tname, &[var(&j)])?;
         conds.extend(cs);
@@ -738,6 +1402,64 @@ pub fn transfer_definition(
     let mut out = rec.frame.clone();
     out.push(j);
     Ok(canon_lits(&faq(out, ranges, plus_fold(terms, zero))))
+}
+
+/// The transfer recurrences of a group (esm-spec §4.3.1.2) for source
+/// member `q`: one per member `P` (`names[(P, q)]`), together a recurrence
+/// group over the frame plus one output index `j` on the axis,
+///
+/// ```text
+/// T_Pq[o, k, j] = [P == q][k == j] + Σ_R Σ_{bands of P on R} coef · T_Rq[o, k − lag, j]
+/// ```
+///
+/// so `T_Pq[o, k, j] = ∂P[o, k] / ∂(source of q at [o, j])`. A band at lag 0
+/// (a same-cell read of an earlier member) reads `T_Rq` at the cell being
+/// written, which the within-cell order has already published. `bands` are
+/// each member's [`member_bands`], `j` the extra index shared by every
+/// member (one frame per group).
+fn group_transfer_definitions(
+    members: &[&Recurrence],
+    bands: &HashMap<String, Vec<(String, Band)>>,
+    q: &str,
+    names: &HashMap<(String, String), String>,
+    j: &str,
+) -> R<Vec<(String, Expr)>> {
+    let zero = int(0);
+    let mut out = Vec::new();
+    for rec in members {
+        let d = rec.dim;
+        let at: Vec<Expr> = rec.frame.iter().map(|f| var(f)).collect();
+        let plain = vec![true; at.len()];
+        let mut terms = Vec::new();
+        if rec.name == q {
+            terms.push(op(
+                "ifelse",
+                vec![op("==", vec![var(&rec.frame[d]), var(j)]), int(1), int(0)],
+            ));
+        }
+        for (c, b) in &bands[&rec.name] {
+            let (sigma, mut conds) = place(rec, b, &at, &plain);
+            let l0 = member_lag(rec, c, b)?;
+            let t = &names[&(c.clone(), q.to_string())];
+            let (r, cs) = lag_read(rec, b, &l0, &sigma, t, &[var(j)])?;
+            conds.extend(cs);
+            terms.push(term(b, &sigma, conds, r, &zero));
+        }
+        let mut ranges: Vec<(String, i64, i64)> = rec
+            .frame
+            .iter()
+            .zip(&rec.rows)
+            .map(|(f, (lo, hi))| (f.clone(), *lo, *hi))
+            .collect();
+        ranges.push((j.to_string(), rec.rows[d].0, rec.rows[d].1));
+        let mut o = rec.frame.clone();
+        o.push(j.to_string());
+        out.push((
+            names[&(rec.name.clone(), q.to_string())].clone(),
+            canon_lits(&faq(o, ranges, plus_fold(terms, zero.clone()))),
+        ));
+    }
+    Ok(out)
 }
 
 /// The transfer band of `rec`: row `V` over its whole frame, column `V`'s
@@ -942,9 +1664,9 @@ fn compose(
 
 /// The span of index expression `e` over `b`'s box (its row and contracted
 /// names): the interval bounds of the `+ - *` core ([`index_bounds`], the
-/// bounds §9.1's extent decision uses); `None` outside it or when `e` reads
-/// another name. The bounds always enclose `e`'s values, so a comparison
-/// they decide holds (or fails) at every point.
+/// bounds §9.1's extent decision uses). When available, the bounds enclose
+/// every value of `e`, so a comparison they decide holds or fails at every
+/// point.
 fn span(e: &Expr, b: &Band) -> Option<(i64, i64)> {
     index_bounds(e, &index_box(b)).map(|(lo, hi, _, _)| (lo, hi))
 }
@@ -1072,8 +1794,9 @@ fn tidy(b: Band) -> Option<Band> {
 /// bands of the state equations (columns: the axis's targets and the active
 /// recurrences) and the bands of the recurrences' own definitions (rows: a
 /// recurrence). `row_eq[k]` is the equation `rows[k]` came from (two
-/// equations may share a state), and `transfer` the transfer variable name
-/// of EVERY recurrence of the view (so a name never depends on which
+/// equations may share a state), and `transfer` the transfer variable names
+/// of EVERY recurrence of the view, keyed `(row, source)` as
+/// [`transfer_names`] gives them (so a name never depends on which
 /// recurrences are active). Without an active recurrence `rows` is the
 /// ordinary band list and the rest is empty.
 #[derive(Clone, Debug, Default)]
@@ -1082,7 +1805,7 @@ pub struct ExtendedBands {
     pub rows: Vec<JacEntry>,
     pub rec_rows: Vec<JacEntry>,
     pub row_eq: Vec<usize>,
-    pub transfer: HashMap<String, String>,
+    pub transfer: HashMap<(String, String), String>,
 }
 
 impl ExtendedBands {
@@ -1192,11 +1915,57 @@ fn total(
     if let Some(t) = composition.totals.get(&rec.name) {
         return Ok(t.clone());
     }
-    let tb = transfer_band(rec, &ext.transfer[&rec.name]);
     let shape = ctx.shapes.get(&rec.name).cloned().unwrap_or_default();
     let mut out = Vec::new();
-    for en in ext.rec_rows.iter().filter(|en| en.u == rec.name) {
-        if en.v == rec.name {
+    // each carried source: `rec` itself, or every member of its group
+    // (esm-spec §4.3.1.2), whose direct bands reach `rec` through the
+    // group's transfer block `∂rec / ∂(source of q)`
+    for q in rec.members() {
+        let key = (rec.name.clone(), q.clone());
+        let tname = ext.transfer.get(&key).ok_or_else(|| {
+            BandError(format!(
+                "recurrence `{}`: no transfer from `{q}` (is every member of its group active?)",
+                rec.name
+            ))
+        })?;
+        let tb = transfer_band(rec, tname);
+        total_through(
+            rec,
+            &q,
+            &tb,
+            &shape,
+            ext,
+            ctx,
+            composition,
+            structure,
+            &mut out,
+        )?;
+    }
+    if structure {
+        out = crate::coalesce::coalesce_entries(out, ctx.refs.as_deref())?;
+    }
+    let out: Rc<[_]> = out.into();
+    composition.totals.insert(rec.name.clone(), out.clone());
+    Ok(out)
+}
+
+/// The direct bands of carried source `q` (`rec` or a member of its group)
+/// on columns outside the group, through another recurrence's total first,
+/// composed with the transfer band `tb` onto rows `rec`.
+#[allow(clippy::too_many_arguments)]
+fn total_through(
+    rec: &Recurrence,
+    q: &str,
+    tb: &Band,
+    shape: &[i64],
+    ext: &ExtendedBands,
+    ctx: &Ctx,
+    composition: &mut Materialization,
+    structure: bool,
+    out: &mut Vec<JacEntry>,
+) -> R<()> {
+    for en in ext.rec_rows.iter().filter(|en| en.u == q) {
+        if rec.carries(&en.v) {
             continue; // the line operator itself: inside T
         }
         let direct: Vec<JacEntry> = match ext.recurrence(&en.v) {
@@ -1218,7 +1987,7 @@ fn total(
             }
         };
         for d in direct {
-            if let Some(b) = compose(&tb, &d.band, &shape, &mut composition.coefficients)? {
+            if let Some(b) = compose(tb, &d.band, shape, &mut composition.coefficients)? {
                 out.push(JacEntry {
                     u: rec.name.clone(),
                     v: d.v,
@@ -1227,12 +1996,7 @@ fn total(
             }
         }
     }
-    if structure {
-        out = crate::coalesce::coalesce_entries(out, ctx.refs.as_deref())?;
-    }
-    let out: Rc<[_]> = out.into();
-    composition.totals.insert(rec.name.clone(), out.clone());
-    Ok(out)
+    Ok(())
 }
 
 /// The `auxiliary` definitions a band list reads (spec §4.5): for each
@@ -1256,18 +2020,58 @@ pub fn auxiliary(
         .flat_map(|en| free_vars(&en.band.coef))
         .collect();
     let mut out = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
     for rec in &recs {
-        let t = &names[&rec.name];
-        if !read.contains(t) {
+        if rec.group.is_empty() {
+            let mut shape = rec.shape.clone();
+            shape.push(rec.shape[rec.dim].clone());
+            let t = &names[&(rec.name.clone(), rec.name.clone())];
+            if !read.contains(t) {
+                continue;
+            }
+            out.push((
+                t.clone(),
+                shape,
+                transfer_definition(rec, obs, &recs, ctx, t, &scalars)?,
+            ));
             continue;
         }
-        let mut shape = rec.shape.clone();
-        shape.push(rec.shape[rec.dim].clone());
-        out.push((
-            t.clone(),
-            shape,
-            transfer_definition(rec, obs, &recs, ctx, t, &scalars)?,
-        ));
+        // a group (esm-spec §4.3.1.2), once: for each source member `q` some
+        // coefficient reads a block of, every member's block of `q` (they
+        // read one another)
+        if !seen.insert(rec.group[0].as_str()) {
+            continue;
+        }
+        let members: Vec<&Recurrence> = rec
+            .group
+            .iter()
+            .map(|m| recs.iter().find(|r| r.name == *m).expect("a member"))
+            .collect();
+        let sources: Vec<&String> = rec
+            .group
+            .iter()
+            .filter(|q| {
+                members
+                    .iter()
+                    .any(|p| read.contains(&names[&(p.name.clone(), (*q).clone())]))
+            })
+            .collect();
+        if sources.is_empty() {
+            continue;
+        }
+        let mut bands: HashMap<String, Vec<(String, Band)>> = HashMap::new();
+        for p in &members {
+            bands.insert(p.name.clone(), member_bands(p, obs, &recs, ctx, &scalars)?);
+        }
+        let j = transfer_j(rec, bands.values().flatten().map(|(_, b)| b));
+        for q in sources {
+            let defs = group_transfer_definitions(&members, &bands, q, &names, &j)?;
+            for (p, (t, def)) in members.iter().zip(defs) {
+                let mut shape = p.shape.clone();
+                shape.push(p.shape[p.dim].clone());
+                out.push((t, shape, def));
+            }
+        }
     }
     Ok(out)
 }
