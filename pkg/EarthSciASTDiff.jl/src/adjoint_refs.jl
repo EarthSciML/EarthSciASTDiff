@@ -271,9 +271,9 @@ end
 # `r` is kept composed: its cells start at 1, every argument that reads a
 # column of the pass is that column's bare name at the extents the
 # definition's parameter takes (a scalar for a value parameter), not a
-# forcing buffer, and the definition has an adjoint definition there. No
-# generic coefficient may become literal zero when bound to the arguments.
-# At least one argument reads a column.
+# forcing buffer, and the definition has an adjoint definition there. The
+# use stays composed when binding a bare coefficient parameter gives a
+# literal zero or a guard. At least one argument reads a column.
 function _use_node!(U::_Uses, st::_Steps, L::RefLayer, r::OpExpr)
     k = skey(r)
     hit = get(U.bykey, k, nothing)
@@ -303,18 +303,22 @@ function _make_use(U::_Uses, st::_Steps, L::RefLayer, r::OpExpr, k::String)
     ext, org = _ref_extents(L, D, B, ctx)
     all(==(1), org) || return nothing
     args = Tuple{String, String, String}[]
+    bound_inactive = Dict{String, Bool}()
     for (p, c) in active
         want = p in D.array ? collect(Int, Dict(sk)[p]) : Int[]
         get(ctx.shapes, c, Int[]) == want || return nothing
-        # Binding can turn a bare parameter coefficient into zero. Compose
-        # this use so that band is dropped before it can mark cells supported.
-        bound_zero = any(_def_bands!(L, D, sk, p, true)) do b
+        # The generic adjoint's support cannot see a zero or a guard
+        # introduced by an argument. Compose so the sweep can use that support.
+        needs_composition = any(_def_bands!(L, D, sk, p, true)) do b
             b.coef isa VarExpr || return false
             n = b.coef.name
-            return haskey(B, n) && !(n in b.ridx) && !any(c -> c[1] == n, b.contracted) &&
-                iszero_lit(_simp(B[n]))
+            haskey(B, n) && !(n in b.ridx) && !any(c -> c[1] == n, b.contracted) || return false
+            return get!(bound_inactive, n) do
+                coef = _simp(B[n])
+                iszero_lit(coef) || _holds_guard(coef)
+            end
         end
-        bound_zero && return nothing
+        needs_composition && return nothing
         T = _adjoint_def!(L, D, sk, p)
         T === nothing && return nothing
         push!(args, (p, c, T))

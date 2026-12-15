@@ -2448,9 +2448,10 @@ in place of composing its bands into each band that reads it:
   with the column's extents those of D's parameter (an array parameter's
   argument extents; a scalar for a value parameter), and not a target of
   the `forcing` axis, and D's adjoint definition (§3.6) with respect to
-  that parameter is defined. If binding and simplifying a generic band
-  coefficient with respect to that parameter turns it into a literal zero,
-  the reference stays composed. At least one argument reads a column.
+  that parameter is defined. If a generic band coefficient is a bare
+  parameter and simplifying its argument gives a literal zero or introduces
+  a coefficient guard (§4.5), the reference stays composed so the sweep
+  uses the bound coefficient's support. At least one argument reads a column.
   One reference is one use node wherever it is read (the same array).
   The use nodes a band of the pass reaches are named `D_use<n>` (D the
   definition), `n` counting D's use nodes in the code-point order of their

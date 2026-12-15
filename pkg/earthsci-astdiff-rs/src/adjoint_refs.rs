@@ -548,6 +548,7 @@ fn make_use(u: &Uses, st: &Steps, l: &RefLayer, r: &Expr, k: &str) -> R<Option<U
         return Ok(None);
     }
     let mut args = Vec::new();
+    let mut bound_inactive = HashMap::new();
     for (p, c) in active {
         let want = if d.array.contains(p) {
             sk_extents(&sk, p)
@@ -557,20 +558,23 @@ fn make_use(u: &Uses, st: &Steps, l: &RefLayer, r: &Expr, k: &str) -> R<Option<U
         if ctx.shapes.get(c).cloned().unwrap_or_default() != want {
             return Ok(None);
         }
-        // Binding can turn a bare parameter coefficient into zero. Compose
-        // this use so that band is dropped before it can mark cells supported.
+        // The generic adjoint's support cannot see a zero or a guard
+        // introduced by an argument. Compose so the sweep can use that support.
         let bands = l.def_bands(&d, &sk, p, true)?;
         if bands.iter().any(|band| {
             let Expr::Variable(n) = &band.coef else {
                 return false;
             };
-            b.get(n).is_some_and(|arg| {
+            b.get_key_value(n).is_some_and(|(n, arg)| {
                 !band
                     .ridx
                     .iter()
                     .any(|r| matches!(r, RIdx::Name(i) if i == n))
                     && !band.contracted.iter().any(|(i, _, _)| i == n)
-                    && is_zero(&simp(arg))
+                    && *bound_inactive.entry(n.as_str()).or_insert_with(|| {
+                        let coef = simp(arg);
+                        is_zero(&coef) || holds_guard(&coef)
+                    })
             })
         }) {
             return Ok(None);

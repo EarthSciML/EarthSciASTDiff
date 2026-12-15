@@ -450,18 +450,56 @@ end
     end
 end
 
-@testset "adjoint use composes when a binding zeros a coefficient" begin
+@testset "adjoint use preserves support under coefficient bindings" begin
+    path = joinpath(_PRODUCT_DIR, "..", "valid", "adjoint_bound_zero.esm")
+    source = EarthSciASTDiff.JSON3.read(read(path, String), Dict{String, Any})
+    model = source["models"]["M"]
+    bindings = model["equations"][2]["rhs"]["bindings"]
+    gate = Dict("op" => "ifelse", "args" => [Dict("op" => ">", "args" => ["q", 0]), 2, 0])
+    for (s, q, want, use_adjoint) in (
+            (0, 0, 0.0, false),
+            (Dict("op" => "-", "args" => [1, 1]), 0, 0.0, false),
+            (2, 0, Inf, true),
+            (Dict("op" => "/", "args" => [0, 0]), 0, NaN, true),
+            (gate, 0, 0.0, false),
+            (gate, 1, Inf, false),
+        )
+        bindings["s"] = s
+        model["variables"]["q"]["default"] = q
+        file = EarthSciAST.load_string(stable_json(source))
+        doc, io = vjp_document(file; cse = false)
+        u2 = isnan(want) ? 4.0 : 0.0  # Isolate NaN from the quotient with a finite sqrt derivative.
+        val = _eval_product(doc, io.model, Dict("u[2]" => u2), Dict(io.lam["u"] * "[$i]" => 2.0 for i in 1:2), 0.0)
+        @test val(io.vjp["u"] * "[1]") == 0.0
+        @test isequal(val(io.vjp["u"] * "[2]"), want)
+        ops = get(doc["models"][io.model], "operators", Dict())
+        @test any(n -> startswith(n, "Gate.vjp_x"), keys(ops)) == use_adjoint
+    end
+end
+
+@testset "adjoint eligibility classifies a shared binding once" begin
     path = joinpath(_PRODUCT_DIR, "..", "valid", "adjoint_bound_zero.esm")
     source = EarthSciASTDiff.JSON3.read(read(path, String), Dict{String, Any})
     bindings = source["models"]["M"]["equations"][2]["rhs"]["bindings"]
-    for (s, use_adjoint) in ((0, false), (Dict("op" => "-", "args" => [1, 1]), false), (2, true))
-        bindings["s"] = s
-        file = EarthSciAST.load_string(stable_json(source))
-        doc, io = vjp_document(file; cse = false)
-        val = _eval_product(doc, io.model, Dict(), Dict(io.lam["u"] * "[$i]" => 2.0 for i in 1:2), 0.0)
-        @test [val(io.vjp["u"] * "[$i]") for i in 1:2] == [0.0, use_adjoint ? Inf : 0.0]
-        ops = get(doc["models"][io.model], "operators", Dict())
-        @test any(n -> startswith(n, "Gate.vjp_x"), keys(ops)) == use_adjoint
+    bindings["s"] = Dict("op" => "+", "args" => fill(Dict("op" => "-", "args" => ["q"]), 512))
+    sv = sysview(EarthSciAST.load_string(stable_json(source)), "M")
+    st = EarthSciASTDiff._product_steps(sv, :states, nothing, EarthSciASTDiff._rec_info(sv))
+    L = st.ctx.refs
+    rhs = only(eq.rhs for eq in sv.equations if EarthSciASTDiff.lhs_state(eq) !== nothing)
+    r = only(EarthSciASTDiff._use_candidates(L, rhs))
+    k = EarthSciASTDiff.skey(r)
+    U = EarthSciASTDiff._Uses(:states, Set{String}())
+    EarthSciASTDiff._with_layer(L) do
+        make_use() = EarthSciASTDiff._make_use(U, st, L, r, k)
+        x = make_use()
+        @test x !== nothing
+        single = @allocated make_use()
+        # Keep adjoint generation cached and vary just the bands the scan sees.
+        bs = EarthSciASTDiff._def_bands!(L, x.D, x.sk, "x", true)
+        band = only(b for b in bs if b.coef isa VarExpr && b.coef.name == "s")
+        append!(bs, fill(band, 64))
+        @test make_use() !== nothing
+        @test (@allocated make_use()) < 4 * single
     end
 end
 

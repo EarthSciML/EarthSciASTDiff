@@ -266,15 +266,20 @@ fn adjoint_support_omits_normalized_zero_bands() {
 }
 
 #[test]
-fn adjoint_use_composes_when_a_binding_zeros_a_coefficient() {
+fn adjoint_use_preserves_support_under_coefficient_bindings() {
     let path = root().join("tests/valid/adjoint_bound_zero.esm");
     let mut source: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
-    for (s, use_adjoint) in [
-        (json!(0), false),
-        (json!({"op": "-", "args": [1, 1]}), false),
-        (json!(2), true),
+    let gate = json!({"op": "ifelse", "args": [{"op": ">", "args": ["q", 0]}, 2, 0]});
+    for (s, q, want, use_adjoint) in [
+        (json!(0), 0, 0.0, false),
+        (json!({"op": "-", "args": [1, 1]}), 0, 0.0, false),
+        (json!(2), 0, f64::INFINITY, true),
+        (json!({"op": "/", "args": [0, 0]}), 0, f64::NAN, true),
+        (gate.clone(), 0, 0.0, false),
+        (gate, 1, f64::INFINITY, false),
     ] {
         source["models"]["M"]["equations"][1]["rhs"]["bindings"]["s"] = s;
+        source["models"]["M"]["variables"]["q"]["default"] = json!(q);
         let file = earthsci_ast::load_document(&source).unwrap();
         let sv = sysview(&file, None).unwrap();
         let opts = ProductOptions {
@@ -285,12 +290,16 @@ fn adjoint_use_composes_when_a_binding_zeros_a_coefficient() {
         let inputs = (1..=2)
             .map(|i| (format!("{}[{i}]", io.lam["u"]), 2.0))
             .collect();
-        let val = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+        // Isolate NaN from the quotient with a finite sqrt derivative.
+        let u2 = if want.is_nan() { 4.0 } else { 0.0 };
+        let val = eval_product(&doc, &io.model, &json!({"u[2]": u2}), &inputs, None, 0.0);
         assert_eq!(val(&format!("{}[1]", io.vjp["u"])), 0.0);
-        assert_eq!(
-            val(&format!("{}[2]", io.vjp["u"])),
-            if use_adjoint { f64::INFINITY } else { 0.0 }
-        );
+        let got = val(&format!("{}[2]", io.vjp["u"]));
+        if want.is_nan() {
+            assert!(got.is_nan(), "expected NaN, got {got}");
+        } else {
+            assert_eq!(got, want);
+        }
         let has_adjoint = doc["models"][&io.model]["operators"]
             .as_object()
             .is_some_and(|ops| ops.keys().any(|n| n.starts_with("Gate.vjp_x")));

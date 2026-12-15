@@ -6,7 +6,8 @@
     "M": {
       "variables": {
         "u": {"type": "unknown", "shape": ["cell"], "default": [4.0, 0.0]},
-        "o": {"type": "unknown", "shape": ["cell"]}
+        "o": {"type": "unknown", "shape": ["cell"]},
+        "q": {"type": "parameter", "default": 0.0}
       },
       "operators": {
         "Gate": {"params": ["x", "s"], "body": {
