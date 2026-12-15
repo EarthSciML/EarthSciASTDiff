@@ -302,7 +302,7 @@
         "python": "recurrences",
         "rust": "recurrences"
       },
-      "notes": "The causal self-reference recurrences of a view (spec \u00a74.5), with frame and axis. A recurrence's `dim` follows each language's own indexing: 1-based in Julia, 0-based in Python and Rust (the emitted `recurrences` field of a pair block is 1-based in every binding)."
+      "notes": "The causal self-reference recurrences of a view (spec \u00a74.5), with frame and axis; in Rust also each member of an esm-spec \u00a74.3.1.2 recurrence group, with the group's members in within-cell order (`group`, empty for a single recurrence). A recurrence's `dim` follows each language's own indexing: 1-based in Julia, 0-based in Python and Rust (the emitted `recurrences` field of a pair block is 1-based in every binding)."
     },
     {
       "name": "scatter_plan",
