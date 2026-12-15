@@ -103,6 +103,7 @@ include("structure.jl")      # structure detection + jac_prototype
 include("factorization.jl")  # factorization-info interface + block-diagonal plan
 include("second_order.jl")   # second-order bands (§4.4)
 include("products.jl")       # product documents: Jv, Jᵀλ, hvp as ESM documents (§9)
+include("adjoint_refs.jl")   # use nodes and adjoint definitions of the reverse sweep (§3.6, §9.3)
 include("scatter.jl")        # scatter plans: band fields → consumer storage layouts
 
 end # module

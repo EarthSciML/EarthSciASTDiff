@@ -109,6 +109,11 @@ let name = "coupled_chem_advection"
         path = joinpath(root, "tests", "goldens", "$name$tag.bands.json")
         write(path, stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in entries]))
         println("wrote ", path)
+        # the `Jᵀλ` document reads each stencil use through its adjoint
+        # definition (spec §3.6, §9.1 use nodes, §9.3 adjoint terms)
+        vpath = joinpath(root, "tests", "goldens", "$name$tag.vjp.evaldoc.json")
+        write(vpath, stable_json(first(vjp_document(flat; wrt = wrt))))
+        println("wrote ", vpath)
     end
 end
 # one stencil definition used at two binding shapes (spec §3.6): derived band
