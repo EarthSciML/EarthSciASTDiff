@@ -10,8 +10,13 @@ _sop(op, args...) = OrderedDict{String, Any}("op" => op, "args" => Any[args...])
 # `index(v, idx…)`, or the bare name for a scalar read.
 _sread(v::String, idx) = isempty(idx) ? v : _sop("index", v, idx...)
 
-# A `+` over terms as a left fold, so the association is fixed (§9.1).
-_sfold(op, xs) = foldl((a, b) -> _sop(op, a, b), xs)
+# An n-ary `+` (or `*`) over terms, flat and in the order given: esm-spec
+# evaluates it as the left fold over `args`, so the association is fixed
+# (§9.1). One term is itself; there is no fold of no term.
+function _sfold(op, xs)
+    isempty(xs) && throw(ArgumentError("a fold over no term"))
+    return length(xs) == 1 ? only(xs) : _sop(op, xs...)
+end
 
 _sand(cs) = length(cs) == 1 ? only(cs) : _sop("and", cs...)
 

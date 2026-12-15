@@ -336,6 +336,40 @@ end
     end
 end
 
+@testset "a 1,000-term cotangent is one flat sum folded in order" begin
+    # Rows 16–18 hold `1e16, -1e16, 1`: `1` as the left fold in row order, `0`
+    # in any order that adds the `1` before the cancellation.
+    rows = ["r" * lpad(i, 4, '0') for i in 0:999]
+    arr = Dict("type" => "unknown", "shape" => ["x"])
+    state = Dict("type" => "unknown", "shape" => ["x"], "default" => 0.0)
+    deriv(n) = Dict("op" => "D", "args" => [n], "wrt" => "t")
+    read(n) = Dict(
+        "op" => "faq", "args" => [], "output_idx" => ["i"],
+        "ranges" => Dict("i" => Dict("from" => "x")),
+        "expr" => Dict("op" => "index", "args" => [n, "i"])
+    )
+    vars = Dict{String, Any}("o" => arr, "u" => state)
+    eqs = Any[Dict("lhs" => deriv("u"), "rhs" => 0.0), Dict("lhs" => "o", "rhs" => read("u"))]
+    for r in rows
+        vars[r] = state
+        push!(eqs, Dict("lhs" => deriv(r), "rhs" => read("o")))
+    end
+    src = Dict(
+        "esm" => "1.1.0", "metadata" => Dict("name" => "Wide array cotangent"),
+        "index_sets" => Dict("x" => Dict("kind" => "interval", "size" => 2)),
+        "models" => Dict("M" => Dict("variables" => vars, "equations" => eqs))
+    )
+    doc, io = vjp_document(EarthSciAST.load_string(EarthSciASTDiff.JSON3.write(src)))
+    m = io.model
+    sum = only(eq["rhs"] for eq in doc["models"][m]["equations"] if eq["lhs"] == "_vbar_o")
+    @test sum["op"] == "+"
+    @test length(sum["args"]) == length(rows)
+    @test all(t -> !(t isa AbstractDict) || t["op"] != "+", sum["args"])
+    inputs = Dict(io.lam[r] * "[1]" => v for (r, v) in zip(rows[16:18], (1.0e16, -1.0e16, 1.0)))
+    du = _eval_product(doc, m, Dict{String, Float64}(), inputs, 0.0)
+    @test du(io.vjp["u"] * "[1]") === 1.0
+end
+
 @testset "product documents preserve structural zeros through sweeps" begin
     file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "product_support.esm"))
     doc, io = jvp_document(file; model_name = "Support")
