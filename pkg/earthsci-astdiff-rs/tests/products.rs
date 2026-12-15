@@ -745,12 +745,10 @@ fn param_chain(n: usize, l: usize) -> earthsci_ast::EsmFile {
     earthsci_ast::load_string(&d.to_string()).expect("variant loads")
 }
 
-/// A cotangent that sums 1,000 terms is one flat `+` with the terms in row
-/// order. It is written as text, loads through `earthsci_ast::load_string`
-/// (whose JSON reader has a nesting limit a nested sum would exceed), and
-/// evaluates as the left fold: rows 16–18 hold `1e16, -1e16, 1`, which give
-/// `1` in that order and `0` in any order that adds the `1` before the
-/// cancellation.
+/// A cotangent that sums 1,000 terms is one flat `+` in equation order and
+/// loads through `earthsci_ast::load_string` despite its JSON nesting limit.
+/// The left fold yields `1` in equation order (`1e16, -1e16, 1`) and `0` in
+/// name order (`1e16, 1, -1e16`).
 #[test]
 fn wide_array_cotangent_is_one_flat_sum_in_order() {
     const ROWS: usize = 1_000;
@@ -767,11 +765,13 @@ fn wide_array_cotangent_is_one_flat_sum_in_order() {
         json!({"lhs": derivative("u"), "rhs": 0.0}),
         json!({"lhs": "o", "rhs": read("u")}),
     ];
+    let row_start = equations.len();
     for i in 0..ROWS {
         let row = format!("r{i:04}");
         equations.push(json!({"lhs": derivative(&row), "rhs": read("o")}));
         variables.insert(row, state.clone());
     }
+    equations.swap(row_start + 16, row_start + 17);
     let file = earthsci_ast::load_document(&json!({
         "esm": "1.1.0", "metadata": {"name": "Wide array cotangent"},
         "index_sets": {"x": {"kind": "interval", "size": 2}},
@@ -795,8 +795,8 @@ fn wide_array_cotangent_is_one_flat_sum_in_order() {
 
     let inputs = HashMap::from([
         (format!("{}[1]", io.lam["r0015"]), 1e16),
-        (format!("{}[1]", io.lam["r0016"]), -1e16),
-        (format!("{}[1]", io.lam["r0017"]), 1.0),
+        (format!("{}[1]", io.lam["r0017"]), -1e16),
+        (format!("{}[1]", io.lam["r0016"]), 1.0),
     ]);
     let du = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
     assert_eq!(
