@@ -665,6 +665,51 @@ trailing parameters, sorted; each reference binds them to their own names).
   composed with the arguments' bands — inner row names read the outer
   column indices, coefficients multiply, contractions concatenate, and the
   inner row box joins the guard, decided over the outer box (§2.2).
+- **Adjoint definition** (the transpose of an array definition's bands,
+  written by a `Jᵀλ` document, §9.3). For an array definition D, a
+  parameter `p` and a binding shape, `D.vjp_p@<shape>` (`<shape>` as above)
+  is a definition over the parameters of D its body reads, in D's order,
+  followed by one cotangent parameter.
+  In its name, `p` escapes `%`, `.` and `@` as `%25`, `%2E` and `%40`,
+  respectively, so scoped parameters can be recovered from the name.
+  Its cotangent parameter is `cot`, with `_` appended until clear of D's
+  parameter names and of the names read by its nonzero bands for `p`
+  (row and contracted names and names in their coefficients, column indices
+  and `where`). Use output-index names `_j1 … _jn` (one per dimension of
+  `p`), each with `_` appended until clear of the same names and of `cot`.
+  Bands with a literal-zero coefficient after normalization are omitted
+  from both the definition and its structural support. Each remaining
+  band `k` of D with respect to `p` at that shape (in order, coefficients
+  written generically, `D.d_p.b<k>@<shape>` with its own parameter and
+  index names) contributes `a_k · index(cot, ρ_k)` (`ifelse(index(cot,
+  ρ_k) == 0, 0, a_k · index(cot, ρ_k))` in `D.vjp_p.strong@<shape>`, §9.1
+  guards), under the gate of its coefficient's inactive branches (§9.1,
+  structural support), to the cells of `p` its column indices read:
+  - `p` an array parameter of extents `n` (in the binding shape): each
+    column index must be a distinct row name `r_d` shifted by an integer
+    literal `c_d` (`r_d`, `r_d + c_d`, `r_d - c_d`) or an integer literal,
+    so cell `J` reads row point `r_d = J_d - c_d` (§9.3's gather form). The
+    band's cells are its box shifted by `c` and clipped to `n`; a band
+    with an empty range or no cell in extent contributes nothing. A
+    contribution reading other row names or contracted names is reduced
+    by a scalar `faq` over them (`output_idx: []`, ranges the band's,
+    row names before contracted names), and a contracted name the
+    coefficient does not read leaves the definition undefined. The body
+    is a `makearray` of `0.0` over `n` with one further region per cell of
+    the grid the band boxes' bounds cut `n` into that some box holds, in
+    lexicographic order of their lower corners: a `faq` with output
+    indices `_j1 … _jn` over the cell whose `expr` is the sum of the
+    contributions of the bands holding it, in band order.
+  - `p` a value parameter: the sum of the band contributions in band
+    order, each reduced over its names by a scalar `faq` when it has any.
+
+  Both sums use one flat n-ary `+` for multiple terms, as in §9.1.
+
+  Its description is `the transpose of ∂D/∂p`. It is defined only when
+  some band contributes, and no band has a `where`, a join or a column
+  index of another form; otherwise a use of D is composed (§9.1, use
+  nodes). Like every derived definition, a document that names one can be
+  read again: the definition is regenerated from its name.
 - **A reference whose bindings read an index bound around it** (an enclosing
   `faq`'s output or contracted name, as `D(k = k)` inside a row's `faq`
   over `k`) is an intermediate array over those indices, followed by its
@@ -2392,6 +2437,48 @@ state equation's direct bands in equation order, then each node's own,
 nodes in node order: the entries `k` of §9.2 and §9.3, and the base's
 coefficients in that order.
 
+**Use nodes (`Jᵀλ` only).** In the pass of a `Jᵀλ` document (§9.3; not
+§9.2, §9.4 or §9.7), an array operator reference (§3.6) whose arguments
+read the pass's columns only by bare name is itself a node, a **use node**,
+in place of composing its bands into each band that reads it:
+
+- *Candidates.* The candidates of a row (a state equation's right-hand
+  side or a column observed's definition, as its direct bands read it,
+  with the column index observed inlined) are its array references read
+  outside the bindings of every reference and whose bindings read no index
+  bound around them (§3.6); a reference that also occurs inside a binding,
+  or under an index its bindings read, is not one in that row. Each
+  distinct reference once, in the code-point order of its canonical JSON.
+- *Eligibility.* A candidate with definition D is a use node when its
+  cells start at 1 in every dimension, every argument that reads a column
+  of the pass (a target or a column observed) is that column's bare name,
+  with the column's extents those of D's parameter (an array parameter's
+  argument extents; a scalar for a value parameter), and not a target of
+  the `forcing` axis, and D's adjoint definition (§3.6) with respect to
+  that parameter is defined. If a generic band coefficient is a bare
+  parameter and simplifying its argument gives a literal zero or introduces
+  a coefficient guard (§4.5), the reference stays composed so the sweep
+  uses the bound coefficient's support. At least one argument reads a column.
+  One reference is one use node wherever it is read (the same array).
+  The use nodes a band of the pass reaches are named `D_use<n>` (D the
+  definition), `n` counting D's use nodes in the code-point order of their
+  references' canonical JSON, each with `_` appended until clear of the
+  system's variable and index-set names and of every use-node name made
+  before it (definitions in code-point order).
+- *Its bands.* A row's direct bands then do not compose through its use
+  nodes: each use node is a column of the row, after its other columns, in
+  candidate order, with the bands of the right-hand side with respect to
+  the reference read as an intermediate array (§3.6), merged and
+  normalized. A use node has no direct bands of its own; its
+  *dependencies* are its argument columns that are nodes, and those column
+  observed are nodes of the pass. The band list, node order and reverse
+  node order take use nodes as any other node.
+- *Kept composed.* A use node that no single band covers (it would need a
+  support mask), and one landing on a node that needs a support mask
+  through a band of D whose cells are not a box (structural support,
+  below), is not one: the pass is built again with that reference
+  composed, until none is.
+
 **Tangents and cotangents.** A node `o` is not an input, and in the terms
 below a column that is a node reads its **tangent** `_vdot_<o>` where a
 target reads the direction input, and a row that is a node reads its
@@ -2426,7 +2513,10 @@ column is a node has its tangent term (§9.2's `a · v`) strong in the
 coefficient `a`. A node a guard can make zero — one onto which a band whose
 coefficient holds a guard lands, or a band whose row is such a node,
 decided in reverse node order — has every term read from its cotangent
-(§9.3's `a · λ`, with the cotangent read for `λ`) strong in that read.
+(§9.3's `a · λ`, with the cotangent read for `λ`) strong in that read. A
+use node landing on a node (§9.3) is read as such a band: a node onto
+which a use node a guard can make zero lands is one too, and the use
+node's adjoint terms are then its strong adjoint definition's.
 
 **Structural support.** A node cell with no tangent or cotangent path
 contributes zero even when another factor is nonfinite. Track support
@@ -2440,7 +2530,16 @@ the incoming cotangent of that node is nonfinite. A structural support test
 depends on path existence independently of the input values and any cancellation
 between live terms. The reference emits support observed
 `_vdot_support_<o>`, `_vbar_support_<o>` and `_hbar_support_<o>` where
-a single incoming band cannot prove full coverage, in sweep order. The first
+a single incoming band cannot prove full coverage, in sweep order. A use
+node landing on a node (§9.3) proves full coverage when the union of the
+boxes its definition's bands reach covers the node, each box the cells a
+band without `where` or join reads (each column index a distinct row
+name shifted by an integer literal, or a literal, over the band's box
+clipped to the node's extents); when the node needs a mask regardless, its
+use nodes add, after the bands' support terms, one term per distinct box
+(use nodes in node order, then their parameters, then the bands, in
+order): a `makearray` of `0.0` over the node's shape with `1.0` over the
+box (`1.0` for a scalar node). The first
 two sets of masks are shared across stages of §9.4. A second-order term
 requires support on both of its first-pass reads, and the second-pass
 support follows the second-order and back bands.
@@ -2506,6 +2605,25 @@ term is the filtered sum over the entry's points (on `wrt: "time"`,
 `_lam_R_k` is `_vbar_<o>` when `R_k` is a node `o` (§9.1); the intermediates
 are each node's `_vbar_<o>`, in reverse node order, so each reads only
 cotangents already defined: the reverse sweep through the observed graph.
+
+**Adjoint terms.** A use node (§9.1) `x`, a reference to D with bindings
+`B`, lands on each column its arguments name: after the terms of the bands
+whose column is `C` (an output's or a node's), each use node landing on
+`C` (in node order, then D's parameters in order) adds the term
+
+```
+apply_operator{ name: D.vjp_p@<shape>, bindings: { q: B[q] for each parameter q
+                of D the adjoint definition reads, cot: _vbar_<x> } }
+```
+
+for each parameter `p` whose argument is `C` (§3.6; `D.vjp_p.strong@<shape>`
+when a guard can make `x`'s cotangent zero, §9.1). It is the sum of the
+terms the bands composed through `x` would write, reassociated: each band
+of D is contracted with `x`'s cotangent once, whatever number of bands
+read `x`, so a definition applied to many fields writes its transposed
+stencil once and each field reads it by reference. The observed those
+bindings read are kept in the document's base as a coefficient's are
+(§9.1).
 
 None of the conjuncts compares a contracted name with the node's own output
 index by `<`, `<=`, `>` or `>=`, so the node is not a scan (esm-spec
