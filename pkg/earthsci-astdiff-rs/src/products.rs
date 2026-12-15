@@ -120,11 +120,16 @@ pub(crate) fn sread(v: &str, idx: Vec<Value>) -> Value {
     sop("index", args)
 }
 
-/// An `op` over terms as a left fold, so the association is fixed (§9.1).
-pub(crate) fn sfold(o: &str, xs: Vec<Value>) -> Value {
-    let mut it = xs.into_iter();
-    let first = it.next().expect("a fold over at least one term");
-    it.fold(first, |a, b| sop(o, vec![a, b]))
+/// An n-ary `op` (`+` or `*`) over terms, flat and in the order given:
+/// esm-spec evaluates it as the left fold over `args`, so the association is
+/// fixed (§9.1). One term is itself; there is no fold of no term.
+pub(crate) fn sfold(o: &str, mut xs: Vec<Value>) -> Value {
+    assert!(!xs.is_empty(), "a fold over at least one term");
+    if xs.len() == 1 {
+        xs.pop().expect("one term")
+    } else {
+        sop(o, xs)
+    }
 }
 
 fn sand(mut cs: Vec<Value>) -> Value {

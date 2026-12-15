@@ -698,10 +698,12 @@ trailing parameters, sorted; each reference binds them to their own names).
     is a `makearray` of `0.0` over `n` with one further region per cell of
     the grid the band boxes' bounds cut `n` into that some box holds, in
     lexicographic order of their lower corners: a `faq` with output
-    indices `_j1 … _jn` over the cell whose `expr` is the left fold of the
+    indices `_j1 … _jn` over the cell whose `expr` is the sum of the
     contributions of the bands holding it, in band order.
-  - `p` a value parameter: the left fold of each band's contribution,
-    reduced over its names by a scalar `faq` when it has any.
+  - `p` a value parameter: the sum of the band contributions in band
+    order, each reduced over its names by a scalar `faq` when it has any.
+
+  Both sums use one flat n-ary `+` for multiple terms, as in §9.1.
 
   Its description is `the transpose of ∂D/∂p`. It is defined only when
   some band contributes, and no band has a `where`, a join or a column
@@ -1573,7 +1575,7 @@ sweep body (here and in §9.7), at frame point `F`:
   order above), summed over the band's contracted names by a scalar `faq`
   (`output_idx: []`, the contracted ranges) when it has any.
 
-The body is a left fold of binary `+` over its terms in band order (the
+The body is one n-ary `+` over its terms in band order (§9.1; the
 `ifelse(k == j, …)` first); `T_V`'s zero is the integer `0`, and its whole
 definition takes wire-canonical literals (§4). Each `ifelse` selects its
 branch before evaluating it (esm-spec §4.3.1.1), so no guarded self-read is
@@ -2402,8 +2404,13 @@ source's `domain` and its data-fed parameters' `data` rules with the
   `join_ranges` range in place of its box, so an evaluator runs the term
   over the joined tuples only. A `filter` with one
   conjunct is that conjunct, with several an `and` of them in the order
-  written; with none the field is omitted. A `+` over terms is a nest of
-  binary `+` folded from the left.
+  written; with none the field is omitted. A `+` over terms (a `*` over
+  factors likewise) is ONE flat n-ary node with the terms in the order
+  given, never a nest of two-operand nodes; a single term is itself.
+  esm-spec §4.2 evaluates an n-ary `+` or `*` as the left fold of its
+  operands in the order written, so the flat node fixes the association
+  exactly as the left-nested binary chain did, with the same bits, at a
+  nesting depth of one rather than one per term.
 
 | Product | Model | Inputs | Outputs |
 |---|---|---|---|
@@ -2888,7 +2895,7 @@ observed: `{"type": "unknown", "shape": <V's declared shape>}` defined by a
 bare-LHS equation, generated after the inputs and before the outputs in the
 order below, its equation placed after the inputs' and before the outputs'.
 Every sweep is one `faq` over `V`'s frame (the frame names, the frame
-ranges) whose body is a left fold of binary `+` of terms (§4.5's term, zero
+ranges) whose body is one n-ary `+` of terms (§9.1; §4.5's term, zero
 `0.0`), and a recurrence column is read with the `states` ghost rule (§9.1)
 on every axis. `R` is a state, `C` a column variable of the axis, `V`, `W`
 recurrences, `i` a stage.
