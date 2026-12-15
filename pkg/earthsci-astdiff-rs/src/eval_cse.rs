@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 
 use crate::bands::Band;
 use crate::clip::RIdx;
-use crate::emit::cse_templates;
+use crate::emit::cse_templates_with_support;
 use crate::helpers::{map_expr_children, op, ser_expr};
 use crate::jacobian::JacEntry;
 use crate::system::SysView;
@@ -29,6 +29,9 @@ pub struct Hoisted {
     /// The entries' coefficients, rewritten to read the hoisted observed.
     pub coefs: Vec<Expr>,
 }
+
+/// Hoisted definitions at one cell, in the index names of their reads.
+pub(crate) type Defs = HashMap<String, Expr>;
 
 fn template_refs(e: &Expr, acc: &mut HashSet<String>) {
     let Expr::Operator(n) = e else { return };
@@ -64,24 +67,37 @@ fn deref(e: &Expr, readmap: &HashMap<String, Expr>) -> Expr {
 /// every band that uses it (the caller then emits the plain document).
 pub fn hoist_observed(entries: &[JacEntry], sv: &SysView, min_nodes: usize) -> Option<Hoisted> {
     let bands: Vec<&Band> = entries.iter().map(|en| &en.band).collect();
-    hoist_observed_bands(&bands, sv, min_nodes)
+    hoist_observed_bands(&bands, sv, min_nodes, None).map(|(hoisted, _)| hoisted)
 }
 
 /// [`hoist_observed`] over borrowed bands, so a caller holding bands of
 /// another entry type (the second-order product document) need not copy
-/// them.
+/// them. Also returns the definitions used to build product support tests.
 pub(crate) fn hoist_observed_bands(
     bands: &[&Band],
     sv: &SysView,
     min_nodes: usize,
-) -> Option<Hoisted> {
-    let coefs: Vec<Expr> = bands.iter().map(|b| b.coef.clone()).collect();
+    support_conditions: Option<&[Expr]>,
+) -> Option<(Hoisted, Defs)> {
+    // Keep a direct product's filtered coefficients inside their terms.
+    let inline = |b: &Band| support_conditions.is_some() && b.guard.is_some();
+    let coefs: Vec<Expr> = bands
+        .iter()
+        .map(|b| {
+            if inline(b) {
+                Expr::Integer(0)
+            } else {
+                b.coef.clone()
+            }
+        })
+        .collect();
     // Hoisted names must be fresh in the derived model's variable namespace.
     let mut pfx = "Jcse".to_string();
     while sv.variables.keys().any(|k| k.starts_with(&pfx)) {
         pfx.push('x');
     }
-    let (templates, rewritten) = cse_templates(&coefs, min_nodes, &pfx);
+    let (templates, rewritten) =
+        cse_templates_with_support(&coefs, min_nodes, &pfx, support_conditions);
     if templates.is_empty() {
         return None;
     }
@@ -233,8 +249,10 @@ pub(crate) fn hoist_observed_bands(
 
     let mut obs = Vec::new();
     let mut obs_eqs = Vec::new();
+    let mut defs = HashMap::new();
     for n in &live {
         let b = deref(body[n], &readmap);
+        defs.insert(n.to_string(), b.clone());
         if s[n].is_empty() {
             obs.push((n.to_string(), json!({"type": "unknown"})));
             obs_eqs.push((n.to_string(), ser_expr(&b)));
@@ -269,11 +287,24 @@ pub(crate) fn hoist_observed_bands(
                                             "regions": regions, "values": values}),
         ));
     }
-    let coefs = rewritten.iter().map(|e| deref(e, &readmap)).collect();
-    Some(Hoisted {
-        obs,
-        obs_eqs,
-        axes,
-        coefs,
-    })
+    let coefs = bands
+        .iter()
+        .zip(&rewritten)
+        .map(|(b, e)| {
+            if inline(b) {
+                b.coef.clone()
+            } else {
+                deref(e, &readmap)
+            }
+        })
+        .collect();
+    Some((
+        Hoisted {
+            obs,
+            obs_eqs,
+            axes,
+            coefs,
+        },
+        defs,
+    ))
 }

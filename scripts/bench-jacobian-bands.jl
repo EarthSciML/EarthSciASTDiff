@@ -11,7 +11,8 @@
 #
 #   --synthetic                 no document needed: a generated region-`ifelse`
 #                               chain, the exact shape `index(makearray…)`
-#                               lowering produces, timed per primitive.
+#                               lowering produces, timed per primitive, and
+#                               product CSE over bands sharing one condition.
 #   --esm PATH                  a real document. Repeat --metaparameters once
 #                               per rung; `--include`/`--select` reach a
 #                               sub-system (e.g. one half of a split).
@@ -52,10 +53,10 @@ function exponent(sizes, times)
     return sum((x .- xm) .* (y .- ym)) / max(sum((x .- xm) .^ 2), eps())
 end
 
-function report_ladder(label, sizes, times)
+function report_ladder(label, sizes, times; unit = "RHS nodes")
     say("")
-    say("$label   (size = RHS nodes)")
-    say(@sprintf("  %10s %12s %10s", "size", "seconds", "s/node"))
+    say("$label   (size = $unit)")
+    say(@sprintf("  %10s %12s %10s", "size", "seconds", "s/unit"))
     for i in eachindex(sizes)
         say(
             @sprintf(
@@ -126,6 +127,38 @@ function synthetic_bands(b::Int, site)
     return out
 end
 
+# The number of distinct bands and the size of their shared condition grow
+# together. One case has a mixed candidate in the shared condition alone.
+# The other reads it eagerly in the condition and lazily in each band.
+function shared_guard_coefs(k; mixed)
+    common = OpExpr("+", ASTExpr[VarExpr("x$j") for j in 1:12])
+    chain = mixed ? VarExpr("x") : OpExpr("ifelse", ASTExpr[VarExpr("flag"), common, IntExpr(0)])
+    for j in 1:k
+        chain = OpExpr("+", ASTExpr[chain, IntExpr(j)])
+    end
+    cond = OpExpr(">", ASTExpr[chain, common])
+    coefs = ASTExpr[
+        OpExpr("ifelse", ASTExpr[cond, mixed ? OpExpr("*", ASTExpr[common, IntExpr(j)]) : IntExpr(j), IntExpr(0)])
+            for j in 1:k
+    ]
+    return coefs, ASTExpr[cond for _ in 1:k]
+end
+
+function run_shared_guard_cse(ks)
+    for (mixed, label) in ((false, "small branches"), (true, "shared eager and lazy candidate"))
+        coefs, support = shared_guard_coefs(16; mixed)
+        ED.cse_templates(coefs; support_conditions = support)
+        times = Float64[]
+        for k in ks
+            coefs, support = shared_guard_coefs(k; mixed)
+            GC.gc()
+            push!(times, minimum(@elapsed(ED.cse_templates(coefs; support_conditions = support)) for _ in 1:3))
+        end
+        report_ladder("product CSE, $label", ks, times; unit = "bands")
+    end
+    return nothing
+end
+
 function run_synthetic(ks)
     say("=== synthetic region-chain ladder ===")
     site = ED.Site(OpExpr("index", ASTExpr[VarExpr("u"), VarExpr("i")]))
@@ -154,6 +187,7 @@ function run_synthetic(ks)
     report_ladder("dscalar", sizes, td)
     report_ladder("simplify_branches", sizes, ts)
     report_ladder("merge_bands", bs, tm)
+    run_shared_guard_cse(ks)
     return nothing
 end
 

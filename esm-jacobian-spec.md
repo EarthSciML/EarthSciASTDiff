@@ -2569,31 +2569,79 @@ use node landing on a node (§9.3) is read as such a band: a node onto
 which a use node a guard can make zero lands is one too, and the use
 node's adjoint terms are then its strong adjoint definition's.
 
-**Structural support.** A node cell with no tangent or cotangent path
-contributes zero even when another factor is nonfinite. Track support
-through the same bands as values, observing row boxes, column indices,
-joins, `where` and literal-zero coefficient branches. Each band point
-contributes one when its incoming reads are supported and zero otherwise.
-A tangent or cotangent read whose support is zero gates the entire
-product term with a lazy `ifelse`.
-A coefficient's inactive branch also gates a cotangent term, even when
-the incoming cotangent of that node is nonfinite. A structural support test
-depends on path existence independently of the input values and any cancellation
-between live terms. The reference emits support observed
-`_vdot_support_<o>`, `_vbar_support_<o>` and `_hbar_support_<o>` where
-a single incoming band cannot prove full coverage, in sweep order. A use
-node landing on a node (§9.3) proves full coverage when the union of the
-boxes its definition's bands reach covers the node, each box the cells a
-band without `where` or join reads (each column index a distinct row
-name shifted by an integer literal, or a literal, over the band's box
-clipped to the node's extents); when the node needs a mask regardless, its
-use nodes add, after the bands' support terms, one term per distinct box
-(use nodes in node order, then their parameters, then the bands, in
-order): a `makearray` of `0.0` over the node's shape with `1.0` over the
-box (`1.0` for a scalar node). The first
-two sets of masks are shared across stages of §9.4. A second-order term
-requires support on both of its first-pass reads, and the second-pass
-support follows the second-order and back bands.
+**Structural support.** A product term whose path has no structural
+connection (a node cell no band reaches, a coefficient's inactive
+literal-zero branch) contributes exactly zero, even where another factor
+of the term is infinite or NaN. No support observed is written; two rules
+keep the guarantee.
+
+*Folded guards.* A term forming a node's tangent (§9.2's `a · v`) or a term
+read from a cotangent (§9.3's `a · λ` for a node's cotangent and an output,
+each term of an adjoint definition, §9.4's second-order and back terms)
+whose band coefficient holds a guard (the rule of "Guards" above) is
+written with the guard folded in: the term with the guard's own branches,
+`ifelse(c, a, 0) · λ` written `ifelse(c, a · λ, 0)`. A guard that is a
+factor of a product, the operand of a negation or a quotient's numerator
+takes the whole term into its branches, guards of later factors folded in
+turn inside them; an inactive literal-zero branch is the literal `0.0`,
+whatever the term's other factors. Each live branch computes the
+operations the unfolded term does with the guard's value, so the term has
+the same value bits wherever the coefficient is live. Two cases are tested
+once instead of copying the term: an `ifelse` both of whose branches are
+live, and a sum or difference whose every term holds a guard, are written
+`ifelse(s > 0, term, 0)`, `s` the coefficient's support (`ifelse(c, s₁,
+s₀)` for an `ifelse`, `1.0` for a branch with no guard and `0.0` for a
+literal zero; the product of the factors' supports, the sum of the terms';
+an operand's for a negation or quotient). The conditions are written as
+the hoisted coefficient writes them (§8.1): where the coefficient reads a
+hoisted observed for the condition, or for a subtree holding the guard, the
+test reads that observed, or follows its definition to the condition, and
+each live branch is the term as written. In a live branch, a tangent term
+that reads a node keeps its strong zero in the coefficient ("Guards").
+
+*Nodes without full support.* A node has **full support** when one of the
+bands onto it covers every cell of its extents with no guard, no `where`,
+no join and no clipped box, and reads a column that is an input or a node
+with full support (for a tangent: the band's rows are the node's extents
+and its column indices stay inside the column's; for a cotangent: its
+column indices, row names shifted by integer literals or literals, reach
+every cell). Decided once per node, in node order for tangents, in reverse
+node order for cotangents and second-order cotangents (where a
+second-order band also needs its first-pass cotangent and tangent reads to
+have full support). Every cell of such a node is reached; nothing is
+tested. A use node landing on a node (§9.3) gives it full support when
+the union of the boxes its definition's bands reach covers the node, each
+box the cells a band without `where` or join reads (each column index a
+distinct row name shifted by an integer literal, or a literal, over the
+band's box clipped to the node's extents), and the use node has full
+support (a use node without it stays composed, as does one landing
+through a band whose cells are no box on a node without full support). A
+cell no path reaches holds an exact zero (every term onto it is
+absent, folded to zero, or strong in a factor that is zero there), so
+every term that reads a node without full
+support is strong in that read: `ifelse(x == 0, 0, term)` with `x` the
+tangent or cotangent read. The test is per read, after folding; a
+second-order term reads a cotangent and a tangent, each tested when its
+node lacks full support, and the contraction `a · Σᵢ λᵢ · vᵢ` is also strong
+in its stage sum.
+
+Which factor can be nonfinite decides nothing here: almost every
+coefficient divides by a state-dependent value or takes a root or a
+logarithm, so a coefficient finite everywhere is rare and is not singled
+out. The strong zero is a value test: on a live cell whose tangent or
+cotangent is exactly zero the term is zero where the unfolded product would
+be NaN, as for a guard's strong zero.
+
+A direct band's `where` filter can protect coefficient reads, so its
+coefficient stays inline inside the filtered product term. For unfiltered
+bands of a §9.3 or §9.4 document, product CSE counts the unconditional
+condition reads of the coefficient's support (the conditions of `s` above)
+as additional uses, even when the enclosing guard has been extracted. JVP
+applies no additional condition-use counts. A subtree reached only through
+a lazy operand of an `ifelse`, `and` or `or` in any coefficient that uses it
+stays inline. For a condition read by multiple support tests, the size
+threshold counts the condition's AST nodes plus the `ifelse` and its two
+branch slots.
 
 This is reverse accumulation (forward accumulation for `Jv`): each node's
 cotangent is formed once, from its readers' bands and cotangents, so the

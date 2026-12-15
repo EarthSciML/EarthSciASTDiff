@@ -1,0 +1,59 @@
+{
+  "esm": "1.1.0",
+  "metadata": {"name": "ProductSupportGuards"},
+  "index_sets": {"cell": {"kind": "interval", "size": 3}},
+  "models": {
+    "Nested": {
+      "variables": {
+        "u": {"type": "unknown", "shape": ["cell"], "default": [1.0, 1.0, 1.0]},
+        "x": {"type": "unknown", "shape": ["cell"], "default": [-1.0, 1.0, 0.25]},
+        "y": {"type": "unknown", "shape": ["cell"], "default": [0.0, 0.0, 0.0]},
+        "z": {"type": "unknown", "shape": ["cell"], "default": [0.0, 0.0, 0.0]}
+      },
+      "equations": [
+        {"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": 0.0},
+        {"lhs": {"op": "D", "args": ["y"], "wrt": "t"}, "rhs": 0.0},
+        {"lhs": {"op": "D", "args": ["z"], "wrt": "t"}, "rhs": 0.0},
+        {"lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "cell"}},
+            "expr": {"op": "ifelse", "args": [
+              {"op": ">", "args": [{"op": "index", "args": ["x", "i"]}, 0]},
+              {"op": "ifelse", "args": [
+                {"op": ">", "args": [{"op": "+", "args": [
+                  {"op": "log", "args": [{"op": "index", "args": ["x", "i"]}]},
+                  {"op": "sin", "args": [{"op": "index", "args": ["y", "i"]}]},
+                  {"op": "cos", "args": [{"op": "index", "args": ["z", "i"]}]}
+                ]}, 0]},
+                {"op": "+", "args": [
+                  {"op": "index", "args": ["u", "i"]},
+                  {"op": "*", "args": [2, {"op": "index", "args": ["y", "i"]}]}
+                ]}, 0
+              ]}, 0
+            ]}}}
+      ]
+    },
+    "Direct": {
+      "variables": {
+        "u": {"type": "unknown", "shape": ["cell"], "default": [1.0, 1.0, 1.0]},
+        "x": {"type": "unknown", "shape": ["cell"], "default": [-1.0, 1.0, 0.25]},
+        "y": {"type": "unknown", "shape": ["cell"], "default": [0.0, 0.0, 0.0]},
+        "z": {"type": "unknown", "shape": ["cell"], "default": [0.0, 0.0, 0.0]}
+      },
+      "equations": [
+        {"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": 0.0},
+        {"lhs": {"op": "D", "args": ["y"], "wrt": "t"}, "rhs": 0.0},
+        {"lhs": {"op": "D", "args": ["z"], "wrt": "t"}, "rhs": 0.0},
+        {"lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "cell"}},
+            "expr": {"op": "ifelse", "args": [
+              {"op": ">", "args": [{"op": "+", "args": [
+                {"op": "index", "args": ["x", "i"]},
+                {"op": "index", "args": ["y", "i"]},
+                {"op": "index", "args": ["z", "i"]}
+              ]}, 0]},
+              {"op": "index", "args": ["u", "i"]}, 0
+            ]}}}
+      ]
+    }
+  }
+}

@@ -21,6 +21,7 @@ use serde_json::{json, Map, Value};
 use crate::bands::{bands_in, merge_bands, normalize_band, Band, BandError, Ctx};
 use crate::branches::simp;
 use crate::clip::{index_box, RIdx};
+use crate::eval_cse::Defs;
 use crate::helpers::{is_zero, ser_expr, skey};
 use crate::inline::{all_names, binders};
 use crate::jacobian::{JacEntry, Wrt};
@@ -29,8 +30,8 @@ use crate::operator_refs::{
     shape_tag, used_params, with_layer, DefInfo, RefLayer, ShapeKey,
 };
 use crate::products::{
-    coefficient_support, covers_column, kahn, on_support, rho, row_names, sfold, shift_of, sop,
-    sread, ssubst, strong_zero, ProductPass,
+    covers_column, guard_fold, kahn, rho, row_names, sfold, shift_of, sop, sread, ssubst,
+    strong_zero, ProductPass,
 };
 use crate::reductions::fresh;
 use crate::steps::{check_cell_read, steps_obs_row, Steps};
@@ -120,11 +121,16 @@ fn build_adjoint_def(
     let mut pieces: Vec<(CellBox, Value)> = Vec::new();
     for b in nonzero() {
         let lam = sread(&cot, rho(b));
-        let mut prod = sop("*", vec![ser_expr(&b.coef), lam.clone()]);
-        if strong {
-            prod = strong_zero(lam, prod);
-        }
-        let body = on_support(prod, [None, coefficient_support(&b.coef)]);
+        // the coefficient's guards folded in (§9.1, structural support)
+        let leaf = |x: &Expr| {
+            let prod = sop("*", vec![ser_expr(x), lam.clone()]);
+            if strong {
+                strong_zero(lam.clone(), prod)
+            } else {
+                prod
+            }
+        };
+        let body = guard_fold(&leaf, &b.coef, &b.coef, &Defs::new());
         let coefnames = free_variables(&b.coef);
         let rown = row_names(b);
         let bx = index_box(b);
@@ -882,41 +888,6 @@ pub(crate) fn use_covers(l: &RefLayer, x: &UseNode, c: &str, shape: &[i64]) -> R
 /// The use nodes landing on each column, in node order, each with the
 /// parameter whose argument it is and its adjoint definition.
 pub(crate) type Landing = HashMap<String, Vec<(String, String, String)>>;
-
-/// The support terms the use nodes `ls` landing on node `c` give its mask:
-/// a `makearray` of `1.0` over each distinct box (`0.0` elsewhere), uses in
-/// node order.
-pub(crate) fn use_support_terms(
-    l: &RefLayer,
-    uses: &IndexMap<String, UseNode>,
-    ls: &[(String, String, String)],
-    c: &str,
-    shape: &[i64],
-) -> R<Vec<Value>> {
-    let mut seen: Vec<CellBox> = Vec::new();
-    let mut out = Vec::new();
-    for (n, _, _) in ls {
-        for bx in use_boxes(l, &uses[n], c, shape)?.0 {
-            if seen.contains(&bx) {
-                continue;
-            }
-            out.push(if shape.is_empty() {
-                json!(1.0)
-            } else {
-                json!({
-                    "op": "makearray", "args": [],
-                    "regions": [
-                        shape.iter().map(|k| json!([1, k])).collect::<Vec<_>>(),
-                        bx.iter().map(|(lo, hi)| json!([lo, hi])).collect::<Vec<_>>()
-                    ],
-                    "values": [0.0, 1.0]
-                })
-            });
-            seen.push(bx);
-        }
-    }
-    Ok(out)
-}
 
 pub(crate) fn use_landing(pp: &ProductPass) -> Landing {
     let mut out: Landing = HashMap::new();

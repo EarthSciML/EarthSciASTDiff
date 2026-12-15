@@ -340,6 +340,7 @@ for (name, wrt) in (
         ("recurrence_sweep", :states), ("recurrence_sweep", :parameters),
         ("pbl_rank1", :states), ("param_chain", :states), ("param_chain", :parameters),
         ("gated_column", :states), ("guarded_quotient", :states),
+        ("product_support_hoisted", :states),
     )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     tag = wrt == :states ? "" : ".$wrt"

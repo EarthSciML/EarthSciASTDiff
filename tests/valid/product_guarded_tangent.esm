@@ -1,0 +1,22 @@
+{
+  "esm": "1.1.0",
+  "metadata": {"name": "ProductGuardedTangent"},
+  "models": {
+    "M": {
+      "variables": {
+        "u": {"type": "unknown", "default": 0.5},
+        "v": {"type": "unknown", "default": 2.0},
+        "g": {"type": "unknown"},
+        "r": {"type": "unknown", "default": 0.0}
+      },
+      "equations": [
+        {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": 0.0},
+        {"lhs": {"op": "D", "args": ["v"], "wrt": "t"}, "rhs": 0.0},
+        {"lhs": "g", "rhs": {"op": "sqrt", "args": [
+          {"op": "ifelse", "args": [{"op": ">", "args": ["u", 1.0]}, "u", 0.0]}
+        ]}},
+        {"lhs": {"op": "D", "args": ["r"], "wrt": "t"}, "rhs": {"op": "*", "args": ["g", "v"]}}
+      ]
+    }
+  }
+}

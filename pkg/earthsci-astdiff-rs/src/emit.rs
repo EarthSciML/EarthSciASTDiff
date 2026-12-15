@@ -231,6 +231,124 @@ pub fn cse_templates(
     min_nodes: usize,
     prefix: &str,
 ) -> (Vec<(String, Expr)>, Vec<Expr>) {
+    cse_templates_with_support(exprs, min_nodes, prefix, None)
+}
+
+// Product observed buffers are eager. A subtree read through a lazy
+// operand can be lifted only if the same coefficient also reads it eagerly.
+fn conditional_subtrees(
+    t: &CseIndex,
+    roots: &[usize],
+    min_nodes: usize,
+    conditions: &HashSet<usize>,
+) -> Vec<bool> {
+    let n = t.reps.len();
+    let eager_slots: Vec<_> = t
+        .reps
+        .iter()
+        .zip(&t.kids)
+        .map(|(r, kids)| {
+            let has_lazy_operands = matches!(
+                r, Expr::Operator(node) if matches!(node.op.as_str(), "ifelse" | "and" | "or")
+            );
+            if has_lazy_operands {
+                kids.len().min(1)
+            } else {
+                kids.len()
+            }
+        })
+        .collect();
+    // Share reachability over all roots first. Only candidates reached both
+    // eagerly and lazily need a coefficient-specific check.
+    let (mut eager, mut lazy) = (vec![false; n], vec![false; n]);
+    for &root in roots {
+        eager[root - 1] = true;
+    }
+    for id in (0..n).rev() {
+        let (is_eager, is_lazy) = (eager[id], lazy[id]);
+        let (eager_kids, lazy_kids) = t.kids[id].split_at(eager_slots[id]);
+        for &k in eager_kids {
+            eager[k - 1] |= is_eager;
+            lazy[k - 1] |= is_lazy;
+        }
+        for &k in lazy_kids {
+            lazy[k - 1] |= is_eager || is_lazy;
+        }
+    }
+    let (mut inline, mut mixed) = (vec![false; n], vec![false; n]);
+    for (id, r) in t.reps.iter().enumerate() {
+        if lazy[id]
+            && t.nnodes[id] + 3 * usize::from(conditions.contains(&id)) >= min_nodes
+            && matches!(r, Expr::Operator(node) if node.op != "apply_expression_template")
+        {
+            inline[id] = !eager[id];
+            mixed[id] = eager[id];
+        }
+    }
+    if !mixed.iter().any(|&m| m) {
+        return inline;
+    }
+
+    // Cache which shared subgraphs can reach a mixed candidate. The eager
+    // walk needs only those candidates and the guards that can defer them.
+    let mut contains_mixed = vec![false; n];
+    let mut eager_work = vec![false; n];
+    let mut scan_root = vec![0; n];
+    for id in 0..n {
+        let (eager_kids, lazy_kids) = t.kids[id].split_at(eager_slots[id]);
+        contains_mixed[id] = mixed[id] || t.kids[id].iter().any(|&k| contains_mixed[k - 1]);
+        scan_root[id] = if lazy_kids.iter().any(|&k| contains_mixed[k - 1]) {
+            id + 1
+        } else if let [child] = eager_kids {
+            // Without mixed candidates in the lazy operands, this root can reuse
+            // the result of its only eager child.
+            scan_root[child - 1]
+        } else if eager_kids.iter().any(|&k| scan_root[k - 1] != 0) {
+            id + 1
+        } else {
+            0
+        };
+        eager_work[id] =
+            mixed[id] || scan_root[id] != 0 || eager_kids.iter().any(|&k| eager_work[k - 1]);
+    }
+    let mut visited = vec![0; n];
+    let mut seen_roots = HashSet::new();
+    let mut stack = Vec::new();
+    let mut branches = Vec::new();
+    for root in roots.iter().map(|&r| scan_root[r - 1]) {
+        if root == 0 || !seen_roots.insert(root) {
+            continue;
+        }
+        stack.push(root);
+        while let Some(k) = stack.pop() {
+            let id = k - 1;
+            if visited[id] == root || !eager_work[id] {
+                continue;
+            }
+            visited[id] = root;
+            let (eager_kids, lazy_kids) = t.kids[id].split_at(eager_slots[id]);
+            stack.extend_from_slice(eager_kids);
+            branches.extend_from_slice(lazy_kids);
+        }
+        while let Some(k) = branches.pop() {
+            let id = k - 1;
+            if visited[id] == root || !contains_mixed[id] {
+                continue;
+            }
+            visited[id] = root;
+            inline[id] |= mixed[id];
+            branches.extend_from_slice(&t.kids[id]);
+        }
+    }
+    inline
+}
+
+pub(crate) fn cse_templates_with_support(
+    exprs: &[Expr],
+    min_nodes: usize,
+    prefix: &str,
+    support_conditions: Option<&[Expr]>,
+) -> (Vec<(String, Expr)>, Vec<Expr>) {
     let mut t = CseIndex::new();
     let roots: Vec<usize> = exprs.iter().map(|e| t.intern(e)).collect();
     let n = t.reps.len();
@@ -240,6 +358,21 @@ pub fn cse_templates(
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| t.nnodes[b].cmp(&t.nnodes[a]));
     let mut uses = vec![0usize; n];
+    // Count support reads that survive extraction of an enclosing guard.
+    // For repeated support tests, include the three other nodes of the ifelse.
+    let mut conditions = HashSet::new();
+    for e in support_conditions.unwrap_or_default() {
+        let id = t.intern(e) - 1;
+        if uses[id] != 0 {
+            conditions.insert(id);
+        }
+        uses[id] += 1;
+    }
+    // Even an empty support list selects product observed hoisting.
+    let inline = support_conditions.map_or_else(
+        || vec![false; n],
+        |_| conditional_subtrees(&t, &roots, min_nodes, &conditions),
+    );
     for &r in &roots {
         uses[r - 1] += 1;
     }
@@ -248,11 +381,12 @@ pub fn cse_templates(
     for &id in &order {
         // Nothing from here on is large enough to extract, and a count only
         // decides extraction, so the rest need no counts.
-        if t.nnodes[id] < min_nodes {
+        if t.nnodes[id] + 3 * usize::from(!conditions.is_empty()) < min_nodes {
             break;
         }
-        let candidate = uses[id] >= 2
-            && t.nnodes[id] >= min_nodes
+        let candidate = !inline[id]
+            && uses[id] >= 2
+            && t.nnodes[id] + 3 * usize::from(conditions.contains(&id)) >= min_nodes
             && matches!(&t.reps[id], Expr::Operator(a) if a.op != "apply_expression_template");
         if candidate {
             names.push(id);
@@ -1967,7 +2101,7 @@ pub(crate) fn axis_name(isets: &mut Map<String, Value>, sz: i64) -> String {
 /// With `cse`, repeated coefficient subtrees are hoisted into observed of
 /// the derived model ([`crate::hoist_observed`]): its index sets, declarations and
 /// bare-LHS equations go into `doc` and `model`. The coefficients the model
-/// reads (emit.jl `_hoist!`).
+/// reads and the hoisted observed's definitions (emit.jl `_hoist!`).
 pub(crate) fn hoist(
     doc: &mut Map<String, Value>,
     model: &mut Map<String, Value>,
@@ -1975,12 +2109,16 @@ pub(crate) fn hoist(
     bands: &[&Band],
     cse: bool,
     cse_min_nodes: usize,
-) -> Vec<Expr> {
-    let Some(h) = cse
-        .then(|| hoist_observed_bands(bands, sv, cse_min_nodes))
+    support_conditions: Option<&[Expr]>,
+) -> (Vec<Expr>, HashMap<String, Expr>) {
+    let Some((h, defs)) = cse
+        .then(|| hoist_observed_bands(bands, sv, cse_min_nodes, support_conditions))
         .flatten()
     else {
-        return bands.iter().map(|b| b.coef.clone()).collect();
+        return (
+            bands.iter().map(|b| b.coef.clone()).collect(),
+            HashMap::new(),
+        );
     };
     if let Some(Value::Object(isets)) = doc.get_mut("index_sets") {
         for (nm, sz) in &h.axes {
@@ -1997,7 +2135,7 @@ pub(crate) fn hoist(
             eqs.push(json!({"lhs": nm, "rhs": rhs}));
         }
     }
-    h.coefs
+    (h.coefs, defs)
 }
 
 /// The zero value of a variable of `shape` (§9.1): `0.0`, or a zero

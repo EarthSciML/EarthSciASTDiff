@@ -60,6 +60,7 @@ PRODUCT_AXES = (
     ("param_chain", "parameters"),
     ("gated_column", "states"),
     ("guarded_quotient", "states"),
+    ("product_support_hoisted", "states"),
 )
 
 
@@ -517,6 +518,76 @@ def test_product_structural_support(valid_dir):
         val = _eval_product(doc, io["model"], {}, inputs, 0.0)
         assert [val(io["hvp"]["u"] + f"[{i}]") for i in (1, 2)] == [-0.25, 0.0]
         assert [val(io["hvp"]["v"] + f"[{i}]") for i in (1, 2)] == [0.0, 0.0]
+
+
+@pytest.mark.parametrize(("build", "model"), [(jvp_document, "Direct"), (vjp_document, "Nested")])
+def test_product_support_does_not_force_hoisting(valid_dir, build, model):
+    file = ea.load_path(valid_dir / "product_support_guards.esm")
+    doc, _ = build(file, model)
+    inline, _ = build(file, model, cse=False)
+    assert stable_json(doc) == stable_json(inline)
+
+
+def test_hvp_hoisted_clamp_support(valid_dir):
+    file = ea.load_path(valid_dir / "product_support_hoisted.esm")
+    for form in ("contract", "symmetric"):
+        doc, io = hvp_document(file, stages=1, form=form)
+        mu, w = io["mu"][0], io["w"][0]
+        inputs = {
+            mu["u"] + "[2]": 1.0,
+            mu["v"] + "[1]": float("inf"),
+            mu["v"] + "[3]": float("inf"),
+            **{w["u"] + f"[{i}]": 1.0 for i in (1, 2, 3)},
+        }
+        val = _eval_product(doc, io["model"], {}, inputs, 0.0)
+        # Only cell 2 is inside the clamp. The Hessian column of v * o
+        # along u is (2v, 2u + 2v) there.
+        assert [val(io["hvp"]["u"] + f"[{i}]") for i in (1, 2, 3)] == [0.0, 1.0, 0.0]
+        assert [val(io["hvp"]["v"] + f"[{i}]") for i in (1, 2, 3)] == [0.0, 3.0, 0.0]
+
+
+def test_product_folded_guard(valid_dir):
+    # `g = ifelse(u > 1, u, 0)`: at cell 1 the guard is inactive, and the
+    # cotangent of `g[1]` is infinite (`sqrt` at zero). The guard's literal
+    # zero holds over it (§9.1): every product is exactly zero there.
+    file = ea.load_path(valid_dir / "product_support_folded.esm")
+    doc, io = vjp_document(file)
+    val = _eval_product(doc, io["model"], {}, {io["lam"]["s"]: 1.0, io["lam"]["r"]: 1.0}, 0.0)
+    assert [val(io["vjp"]["u"] + f"[{i}]") for i in (1, 2)] == [0.0, 4.0]
+
+    doc, io = jvp_document(file)
+    val = _eval_product(doc, io["model"], {}, {io["v"]["u"] + f"[{i}]": 1.0 for i in (1, 2)}, 0.0)
+    assert (val(io["jvp"]["s"]), val(io["jvp"]["r"])) == (0.0, 4.0)
+
+    for form in ("contract", "symmetric"):
+        doc, io = hvp_document(file, 1, form=form)
+        mu, w = io["mu"][0], io["w"][0]
+        inputs = {mu["s"]: 1.0, mu["r"]: 1.0, w["u"] + "[1]": 1.0, w["u"] + "[2]": 1.0}
+        val = _eval_product(doc, io["model"], {}, inputs, 0.0)
+        assert [val(io["hvp"]["u"] + f"[{i}]") for i in (1, 2)] == [0.0, 2.0]
+
+
+def test_inactive_coefficient_guards_zero_intermediate_tangents(valid_dir):
+    file = ea.load_path(valid_dir / "product_guarded_tangent.esm")
+    doc, io = jvp_document(file)
+    for u, want in ((0.5, 0.0), (4.0, 0.5)):
+        val = _eval_product(doc, io["model"], {"u": u}, {io["v"]["u"]: 1.0}, 0.0)
+        assert val(io["jvp"]["r"]) == want
+    for form in ("contract", "symmetric"):
+        doc, io = hvp_document(file, 1, form=form)
+        inputs = {io["mu"][0]["r"]: 1.0, io["w"][0]["u"]: 1.0}
+        for u, want in ((0.5, 0.0), (4.0, 0.25)):
+            val = _eval_product(doc, io["model"], {"u": u}, inputs, 0.0)
+            assert val(io["hvp"]["v"]) == want
+
+
+def test_vjp_keeps_shared_coefficient_conditions_inside_band_filters(valid_dir):
+    file = ea.load_path(valid_dir / "product_filtered_condition.esm")
+    doc, io = vjp_document(file)
+    inputs = {_doc_cell(io["lam"], f"u[{i}]"): 1.0 for i in (1, 2, 3)}
+    val = _eval_product(doc, io["model"], {}, inputs, 0.0)
+    assert [val(_doc_cell(io["vjp"], f"u[{i}]")) for i in (1, 2, 3)] == [0.0, 1.0, 0.0]
+    assert [val(_doc_cell(io["vjp"], f"v[{i}]")) for i in (1, 2, 3)] == [0.0, 2.0, 0.0]
 
 
 @needs_esm26

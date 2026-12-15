@@ -132,6 +132,84 @@ end
 
 # ── extraction ───────────────────────────────────────────────────────────────
 
+# A product's observed buffers are filled eagerly. For each distinct
+# coefficient, exclude subtrees reached only through a lazy operand.
+# A subtree also read on an eager path of that coefficient is safe there.
+function _conditional_subtrees(t::_CSEIndex, roots, min_nodes, conditions)
+    n = length(t.reps)
+    eager_slots = [
+        r isa OpExpr && r.op in ("ifelse", "and", "or") ? min(1, length(kids)) : length(kids)
+            for (r, kids) in zip(t.reps, t.kids)
+    ]
+    # Share reachability over all roots first. Only candidates reached both
+    # eagerly and lazily need a coefficient-specific check.
+    eager, lazy = falses(n), falses(n)
+    eager[roots] .= true
+    for id in n:-1:1
+        for (slot, k) in enumerate(t.kids[id])
+            if slot <= eager_slots[id]
+                eager[k] |= eager[id]
+                lazy[k] |= lazy[id]
+            else
+                lazy[k] |= eager[id] || lazy[id]
+            end
+        end
+    end
+    inline, mixed = falses(n), falses(n)
+    for id in 1:n
+        lazy[id] || continue
+        r = t.reps[id]
+        if t.nnodes[id] + (id in conditions ? 3 : 0) >= min_nodes &&
+                r isa OpExpr && r.op != "apply_expression_template"
+            inline[id] = !eager[id]
+            mixed[id] = eager[id]
+        end
+    end
+    any(mixed) || return inline
+
+    # Cache which shared subgraphs can reach a mixed candidate. The eager
+    # walk needs only those candidates and the guards that can defer them.
+    contains_mixed, eager_work = falses(n), falses(n)
+    scan_root = zeros(Int, n)
+    for id in 1:n
+        kids, split = t.kids[id], eager_slots[id]
+        eager_kids, lazy_kids = @view(kids[1:split]), @view(kids[(split + 1):end])
+        contains_mixed[id] = mixed[id] || any(k -> contains_mixed[k], kids)
+        if any(k -> contains_mixed[k], lazy_kids)
+            scan_root[id] = id
+        elseif split == 1
+            # With no mixed candidates in the lazy operands, this root can
+            # reuse the result of its only eager child.
+            scan_root[id] = scan_root[kids[1]]
+        elseif any(k -> scan_root[k] != 0, eager_kids)
+            scan_root[id] = id
+        end
+        eager_work[id] = mixed[id] || scan_root[id] != 0 || any(k -> eager_work[k], eager_kids)
+    end
+    visited = zeros(Int, n)
+    stack, branches = Int[], Int[]
+    for root in unique(scan_root[roots])
+        root == 0 && continue
+        push!(stack, root)
+        while !isempty(stack)
+            id = pop!(stack)
+            (visited[id] == root || !eager_work[id]) && continue
+            visited[id] = root
+            kids, split = t.kids[id], eager_slots[id]
+            append!(stack, @view kids[1:split])
+            append!(branches, @view kids[(split + 1):end])
+        end
+        while !isempty(branches)
+            id = pop!(branches)
+            (visited[id] == root || !contains_mixed[id]) && continue
+            visited[id] = root
+            inline[id] |= mixed[id]
+            append!(branches, t.kids[id])
+        end
+    end
+    return inline
+end
+
 """
     cse_templates(exprs; min_nodes = 12, prefix = "jt")
         -> (templates::OrderedDict{String,ASTExpr}, rewritten::Vector{ASTExpr})
@@ -151,7 +229,7 @@ once).
 """
 function cse_templates(
         exprs::Vector{ASTExpr}; min_nodes::Int = 12,
-        prefix::String = "jt"
+        prefix::String = "jt", support_conditions::Union{Nothing, Vector{ASTExpr}} = nothing
     )
     t = _CSEIndex()
     roots = Int[_cse_id!(t, e) for e in exprs]
@@ -160,6 +238,18 @@ function cse_templates(
     # only decides names, and first encounter (id order) settles it.
     order = sortperm(t.nnodes; rev = true, alg = Base.Sort.DEFAULT_STABLE)
     uses = zeros(Int, n)
+    # Support tests read these existing subtrees even when a containing
+    # guard is extracted. For a condition read by multiple support tests,
+    # count the three other nodes of the support ifelse toward its threshold.
+    conditions = BitSet()
+    for e in something(support_conditions, ())
+        id = _cse_dense(t, sid(t.ix, e))
+        uses[id] >= 1 && push!(conditions, id)
+        uses[id] += 1
+    end
+    # Even an empty support list selects product observed hoisting.
+    inline = support_conditions === nothing ? falses(n) :
+        _conditional_subtrees(t, roots, min_nodes, conditions)
     for r in roots
         uses[r] += 1
     end
@@ -169,9 +259,9 @@ function cse_templates(
     for id in order
         # Nothing from here on is large enough to extract, and a count only
         # decides extraction, so the rest need no counts.
-        t.nnodes[id] < min_nodes && break
+        t.nnodes[id] + (isempty(conditions) ? 0 : 3) < min_nodes && break
         r = t.reps[id]
-        if uses[id] >= 2 && t.nnodes[id] >= min_nodes &&
+        if !inline[id] && uses[id] >= 2 && t.nnodes[id] + (id in conditions ? 3 : 0) >= min_nodes &&
                 r isa OpExpr && r.op != "apply_expression_template"
             extracted[id] = true
             push!(names, "$(prefix)$(length(names) + 1)")
