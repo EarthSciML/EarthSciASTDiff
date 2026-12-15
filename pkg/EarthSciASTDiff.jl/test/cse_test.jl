@@ -178,6 +178,18 @@ end
     @test rw7[1].op == "apply_expression_template"
 end
 
+@testset "product CSE checks eager reachability per coefficient" begin
+    shared = OpExpr("log", ASTExpr[VarExpr("x")])
+    guard(flag) = OpExpr("ifelse", ASTExpr[VarExpr(flag), shared, IntExpr(0)])
+    eager = OpExpr("+", ASTExpr[shared, guard("a")])
+    templates, _ = cse_templates(ASTExpr[eager]; min_nodes = 2, support_conditions = ASTExpr[])
+    @test collect(values(templates)) == [shared]
+
+    # The first coefficient's eager read does not protect the second.
+    templates, _ = cse_templates(ASTExpr[eager, guard("b")]; min_nodes = 2, support_conditions = ASTExpr[])
+    @test isempty(templates)
+end
+
 @testset "minmod limiter: oracle + swell control" begin
     file = fixture("minmod_adv.esm")
     mname = first(keys(file.models))

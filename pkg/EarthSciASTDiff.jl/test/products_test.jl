@@ -390,10 +390,18 @@ end
 @testset "product support preserves lazy coefficient branches" begin
     file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "product_support_guards.esm"))
     doc, io = vjp_document(file; model_name = "Nested")
+    # The u and y coefficients share the inner comparison, which reads log(x)
+    # only inside x > 0. No eager buffer may evaluate that guarded arithmetic.
+    for eq in only(values(doc["models"]))["equations"]
+        eq["lhs"] isa String && startswith(eq["lhs"], "Jcse") || continue
+        rhs = stable_json(eq["rhs"])
+        @test !any(op -> occursin("\"op\":\"$op\"", rhs), ("log", "sin", "cos"))
+    end
     u = Dict("$(io.model).x[$i]" => x for (i, x) in enumerate((-1.0, 1.0, 0.25)))
     inputs = Dict(io.lam["u"] * "[$i]" => 2.0 for i in 1:3)
     val = flat_doc_call(doc, io, u, inputs; compiler = :native)
     @test [val(io.vjp["u"] * "[$i]") for i in 1:3] == [0.0, 2.0, 0.0]
+    @test [val(io.vjp["y"] * "[$i]") for i in 1:3] == [0.0, 4.0, 0.0]
 end
 
 @testset "direct JVP only counts emitted support tests" begin

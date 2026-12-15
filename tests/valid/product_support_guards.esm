@@ -24,7 +24,10 @@
                   {"op": "sin", "args": [{"op": "index", "args": ["y", "i"]}]},
                   {"op": "cos", "args": [{"op": "index", "args": ["z", "i"]}]}
                 ]}, 0]},
-                {"op": "index", "args": ["u", "i"]}, 0
+                {"op": "+", "args": [
+                  {"op": "index", "args": ["u", "i"]},
+                  {"op": "*", "args": [2, {"op": "index", "args": ["y", "i"]}]}
+                ]}, 0
               ]}, 0
             ]}}}
       ]

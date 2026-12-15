@@ -236,45 +236,107 @@ pub fn cse_templates(
 
 // Product observed buffers are eager. A subtree read through a lazy
 // operand can be lifted only if the same coefficient also reads it eagerly.
-fn conditional_subtrees(t: &CseIndex, roots: &[usize], min_nodes: usize) -> Vec<bool> {
-    let mut guarded = vec![false; t.reps.len()];
-    for (id, r) in t.reps.iter().enumerate() {
-        guarded[id] = t.nnodes[id] >= min_nodes
-            && (matches!(r, Expr::Operator(n) if matches!(n.op.as_str(), "ifelse" | "and" | "or"))
-                || t.kids[id].iter().any(|&k| guarded[k - 1]));
+fn conditional_subtrees(
+    t: &CseIndex,
+    roots: &[usize],
+    min_nodes: usize,
+    conditions: &HashSet<usize>,
+) -> Vec<bool> {
+    let n = t.reps.len();
+    let eager_slots: Vec<_> = t
+        .reps
+        .iter()
+        .zip(&t.kids)
+        .map(|(r, kids)| {
+            let has_lazy_operands = matches!(
+                r, Expr::Operator(node) if matches!(node.op.as_str(), "ifelse" | "and" | "or")
+            );
+            if has_lazy_operands {
+                kids.len().min(1)
+            } else {
+                kids.len()
+            }
+        })
+        .collect();
+    // Share reachability over all roots first. Only candidates reached both
+    // eagerly and lazily need a coefficient-specific check.
+    let (mut eager, mut lazy) = (vec![false; n], vec![false; n]);
+    for &root in roots {
+        eager[root - 1] = true;
     }
-    let mut inline = vec![false; t.reps.len()];
-    let mut visited = vec![0; t.reps.len()];
+    for id in (0..n).rev() {
+        let (is_eager, is_lazy) = (eager[id], lazy[id]);
+        let (eager_kids, lazy_kids) = t.kids[id].split_at(eager_slots[id]);
+        for &k in eager_kids {
+            eager[k - 1] |= is_eager;
+            lazy[k - 1] |= is_lazy;
+        }
+        for &k in lazy_kids {
+            lazy[k - 1] |= is_eager || is_lazy;
+        }
+    }
+    let (mut inline, mut mixed) = (vec![false; n], vec![false; n]);
+    for (id, r) in t.reps.iter().enumerate() {
+        if lazy[id]
+            && t.nnodes[id] + 3 * usize::from(conditions.contains(&id)) >= min_nodes
+            && matches!(r, Expr::Operator(node) if node.op != "apply_expression_template")
+        {
+            inline[id] = !eager[id];
+            mixed[id] = eager[id];
+        }
+    }
+    if !mixed.iter().any(|&m| m) {
+        return inline;
+    }
+
+    // Cache which shared subgraphs can reach a mixed candidate. The eager
+    // walk needs only those candidates and the guards that can defer them.
+    let mut contains_mixed = vec![false; n];
+    let mut eager_work = vec![false; n];
+    let mut scan_root = vec![0; n];
+    for id in 0..n {
+        let (eager_kids, lazy_kids) = t.kids[id].split_at(eager_slots[id]);
+        contains_mixed[id] = mixed[id] || t.kids[id].iter().any(|&k| contains_mixed[k - 1]);
+        scan_root[id] = if lazy_kids.iter().any(|&k| contains_mixed[k - 1]) {
+            id + 1
+        } else if let [child] = eager_kids {
+            // Without mixed candidates in the lazy operands, this root can reuse
+            // the result of its only eager child.
+            scan_root[child - 1]
+        } else if eager_kids.iter().any(|&k| scan_root[k - 1] != 0) {
+            id + 1
+        } else {
+            0
+        };
+        eager_work[id] =
+            mixed[id] || scan_root[id] != 0 || eager_kids.iter().any(|&k| eager_work[k - 1]);
+    }
+    let mut visited = vec![0; n];
     let mut seen_roots = HashSet::new();
     let mut stack = Vec::new();
     let mut branches = Vec::new();
-    for &root in roots {
-        if !guarded[root - 1] || !seen_roots.insert(root) {
+    for root in roots.iter().map(|&r| scan_root[r - 1]) {
+        if root == 0 || !seen_roots.insert(root) {
             continue;
         }
         stack.push(root);
         while let Some(k) = stack.pop() {
             let id = k - 1;
-            if visited[id] == root || t.nnodes[id] < min_nodes {
+            if visited[id] == root || !eager_work[id] {
                 continue;
             }
             visited[id] = root;
-            let kids = &t.kids[id];
-            if matches!(&t.reps[id], Expr::Operator(n) if matches!(n.op.as_str(), "ifelse" | "and" | "or"))
-            {
-                stack.push(kids[0]);
-                branches.extend_from_slice(&kids[1..]);
-            } else {
-                stack.extend_from_slice(kids);
-            }
+            let (eager_kids, lazy_kids) = t.kids[id].split_at(eager_slots[id]);
+            stack.extend_from_slice(eager_kids);
+            branches.extend_from_slice(lazy_kids);
         }
         while let Some(k) = branches.pop() {
             let id = k - 1;
-            if visited[id] == root || t.nnodes[id] < min_nodes {
+            if visited[id] == root || !contains_mixed[id] {
                 continue;
             }
             visited[id] = root;
-            inline[id] = true;
+            inline[id] |= mixed[id];
             branches.extend_from_slice(&t.kids[id]);
         }
     }
@@ -309,13 +371,7 @@ pub(crate) fn cse_templates_with_support(
     // Even an empty support list selects product observed hoisting.
     let inline = support_conditions.map_or_else(
         || vec![false; n],
-        |_| {
-            conditional_subtrees(
-                &t,
-                &roots,
-                min_nodes.saturating_sub(3 * usize::from(!conditions.is_empty())),
-            )
-        },
+        |_| conditional_subtrees(&t, &roots, min_nodes, &conditions),
     );
     for &r in &roots {
         uses[r - 1] += 1;
