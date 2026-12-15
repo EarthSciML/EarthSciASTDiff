@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashMap};
 use earthsci_astdiff::points::{cellname, foreach_point, outside};
 use earthsci_astdiff::{
     ctx_of, evaluation_document, jacobian_bands, jacobian_bands_view, jacobian_structure,
-    jvp_document, recurrences, sysview, ProductOptions, Wrt,
+    jvp_document, recurrences, sysview, vjp_document, ProductOptions, Wrt,
 };
 use serde_json::{json, Value};
 
@@ -562,6 +562,160 @@ fn a_same_cell_cycle_is_refused_naming_the_group() {
     let e = jacobian_bands(&file(&doc), None, Wrt::States).unwrap_err();
     assert!(e.0.contains("§4.3.1.2") && e.0.contains("cycle"), "{}", e.0);
     assert!(e.0.contains("`a`") && e.0.contains("`b`"), "{}", e.0);
+}
+
+/// a[k] carries earlier values of b, and b[k] adds the state at k.
+fn peer_group(a: Value) -> Value {
+    model(
+        4,
+        &["a", "b"],
+        vec![
+            a,
+            def(
+                "b",
+                o(
+                    "+",
+                    vec![ix("x", vec![json!("k")]), ix("a", vec![json!("k")])],
+                ),
+            ),
+            tendency(ix("b", vec![json!("i")])),
+        ],
+    )
+}
+
+fn earlier_peer() -> Value {
+    o(
+        "ifelse",
+        vec![
+            o("<=", vec![json!("k"), json!(1)]),
+            json!(0),
+            ix("b", vec![km1()]),
+        ],
+    )
+}
+
+#[test]
+fn a_member_with_only_an_inferred_shape_returns_an_error() {
+    let mut doc = peer_group(def("a", earlier_peer()));
+    doc["models"]["R"]["variables"]["a"]
+        .as_object_mut()
+        .unwrap()
+        .remove("shape");
+    let err =
+        earthsci_astdiff::jacobian_block(&file(&doc), None, Wrt::States, false, 12).unwrap_err();
+    assert!(
+        err.0.contains("`a`") && err.0.contains("declared shape"),
+        "{err}"
+    );
+}
+
+#[test]
+fn joined_peer_bands_are_refused() {
+    let mut a = def("a", earlier_peer());
+    a["rhs"]["ranges"]["j"] = json!([1, 2]);
+    a["rhs"]["ranges"]["l"] = json!([1, 2]);
+    a["rhs"]["join"] = json!([{"on": [["j", "l"]]}]);
+    let mut doc = peer_group(a);
+    doc["esm"] = json!("2.0.0");
+    let f = file(&doc);
+    let sv = sysview(&f, None).unwrap();
+    let opts = ProductOptions::default();
+    for err in [
+        earthsci_astdiff::jacobian_block(&f, None, Wrt::States, false, 12).unwrap_err(),
+        jvp_document(&sv, &[], Wrt::States, &opts).unwrap_err(),
+        vjp_document(&sv, &[], Wrt::States, &opts).unwrap_err(),
+    ] {
+        assert!(
+            err.0.contains("joined") && err.0.contains("recurrence"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn single_transfer_definition_refuses_group_members() {
+    let f = file(&peer_group(def("a", earlier_peer())));
+    let sv = sysview(&f, None).unwrap();
+    let ctx = ctx_of(&sv).unwrap();
+    let obs = earthsci_astdiff::system::observed_defs(&sv).unwrap();
+    let recs = recurrences(&sv, &obs, &ctx).unwrap();
+    // a's only carried band here is a lagged peer read.
+    let err = earthsci_astdiff::transfer_definition(
+        &recs[0],
+        &obs,
+        &recs,
+        &ctx,
+        "_tr_a",
+        &Default::default(),
+    )
+    .unwrap_err();
+    assert!(
+        err.0.contains("group") && err.0.contains("auxiliary"),
+        "{err}"
+    );
+}
+
+#[test]
+fn indexed_lhs_group_member_keeps_the_rhs_contraction_and_filter() {
+    let mut a = def("a", earlier_peer());
+    a["lhs"] = def("a", ix("a", vec![json!("k")]))["rhs"].clone();
+    a["lhs"]["ranges"]["k"] = json!([1, 4]);
+    a["rhs"]["ranges"]["d"] = json!([1, 3]);
+    a["rhs"]["filter"] = o("<", vec![json!("d"), json!(3)]);
+    let doc = peer_group(a);
+    jacobian_bands(&file(&doc), None, Wrt::States).unwrap();
+    if evaluates_groups() {
+        let j = check_values(&doc, 4);
+        assert_eq!(j[&("x[2]".into(), "x[1]".into())], 2.0);
+    }
+}
+
+fn symbolic_peer_group(lo: i64, plus: bool) -> Value {
+    let pos = if plus {
+        o("+", vec![json!("k"), o("-", vec![json!(0), json!("d")])])
+    } else {
+        o("-", vec![json!("k"), json!("d")])
+    };
+    peer_group(def(
+        "a",
+        json!({"op": "faq", "args": [], "output_idx": [],
+            "ranges": {"d": [lo, 2]},
+            "expr": o("ifelse", vec![
+                o(">=", vec![pos.clone(), json!(1)]),
+                ix("b", vec![pos]),
+                json!(0)
+            ])
+        }),
+    ))
+}
+
+#[test]
+fn positive_symbolic_peer_lags_compile_and_evaluate() {
+    let doc = symbolic_peer_group(1, true);
+    jacobian_bands(&file(&doc), None, Wrt::States).unwrap();
+    if evaluates_groups() {
+        let j = check_values(&doc, 4);
+        assert_eq!(j[&("x[2]".into(), "x[1]".into())], 1.0);
+        assert_eq!(j[&("x[3]".into(), "x[1]".into())], 2.0);
+    }
+}
+
+#[test]
+fn a_symbolic_peer_lag_that_can_be_zero_is_refused_in_its_scope() {
+    let mut doc = symbolic_peer_group(0, false);
+    // A nested contraction's d shadows the outer d, which is positive.
+    doc["models"]["R"]["equations"][0]["rhs"]["ranges"]["d"] = json!([1, 2]);
+    let f = file(&doc);
+    let sv = sysview(&f, None).unwrap();
+    let obs = earthsci_astdiff::system::observed_defs(&sv).unwrap();
+    let err = recurrences(&sv, &obs, &ctx_of(&sv).unwrap()).unwrap_err();
+    assert!(
+        err.0.contains("`a`")
+            && err.0.contains("`b`")
+            && err.0.contains("strictly earlier")
+            && err.0.contains("§4.3.1.2"),
+        "{err}"
+    );
 }
 
 /// The second-order contraction (spec §4.4, §9.7) through a group: its

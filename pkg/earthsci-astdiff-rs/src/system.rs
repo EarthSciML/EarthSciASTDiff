@@ -620,6 +620,27 @@ fn indexed_definition(eq: &Equation) -> Option<(&String, Option<Expr>)> {
     if faq.output_idx.as_ref() != Some(&sub) || !distinct {
         return Some((name, None));
     }
+    // A same-frame RHS faq supplies its cell expression and contraction.
+    // The LHS supplies the output ranges (esm-spec §4.3.1.2).
+    if let Expr::Operator(rhs) = &eq.rhs {
+        if rhs.op == "faq" && rhs.output_idx.as_ref() == Some(&sub) && rhs.expr.is_some() {
+            let mut ranges = faq.ranges.clone().unwrap_or_default();
+            ranges.extend(
+                rhs.ranges
+                    .iter()
+                    .flatten()
+                    .filter(|(k, _)| !sub.contains(k))
+                    .map(|(k, r)| (k.clone(), r.clone())),
+            );
+            return Some((
+                name,
+                Some(Expr::operator(ExpressionNode {
+                    ranges: Some(ranges),
+                    ..(**rhs).clone()
+                })),
+            ));
+        }
+    }
     Some((
         name,
         Some(Expr::operator(ExpressionNode {

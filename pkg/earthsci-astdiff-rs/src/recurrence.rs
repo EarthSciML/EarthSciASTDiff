@@ -202,13 +202,19 @@ pub fn recurrences(sv: &SysView, obs: &HashMap<String, Expr>, ctx: &Ctx) -> R<Ve
 
 // ── recurrence groups (esm-spec §4.3.1.2) ───────────────────────────────────
 
-/// The reads of any of `names` in `e`: each `index` read as `(name, index
-/// arguments)`, and the first name read bare. A faq binding a name hides it
-/// beneath, as in [`self_reads`].
-fn member_reads(
-    e: &Expr,
+struct MemberRead<'a> {
+    target: &'a str,
+    args: &'a [Expr],
+    scopes: Vec<&'a ExpressionNode>,
+}
+
+/// Indexed reads of group members with their enclosing faq scopes, and
+/// the first name read bare. A faq binding a name hides it beneath.
+fn member_reads<'a>(
+    e: &'a Expr,
     names: &HashSet<&str>,
-    reads: &mut Vec<(String, Vec<Expr>)>,
+    scopes: &mut Vec<&'a ExpressionNode>,
+    reads: &mut Vec<MemberRead<'a>>,
     bare: &mut Option<String>,
 ) {
     match e {
@@ -218,28 +224,35 @@ fn member_reads(
         Expr::Operator(n) => {
             if n.op == "faq" {
                 let b = binders(n);
-                if b.iter().any(|x| names.contains(x.as_str())) {
-                    let inner: HashSet<&str> = names
-                        .iter()
-                        .copied()
-                        .filter(|x| !b.iter().any(|y| y == x))
-                        .collect();
-                    n.for_each_child(&mut |c: &Expr| member_reads(c, &inner, reads, bare));
-                    return;
+                let inner = names
+                    .iter()
+                    .copied()
+                    .filter(|x| !b.iter().any(|y| y == x))
+                    .collect();
+                scopes.push(n);
+                // The operand list repeats the arrays read by the body.
+                for c in n.expr.iter().chain(&n.filter).chain(&n.key) {
+                    member_reads(c, &inner, scopes, reads, bare);
                 }
+                scopes.pop();
+                return;
             }
             if n.op == "index" {
                 if let Some(Expr::Variable(t)) = n.args.first() {
                     if names.contains(t.as_str()) {
-                        reads.push((t.clone(), n.args[1..].to_vec()));
+                        reads.push(MemberRead {
+                            target: t,
+                            args: &n.args[1..],
+                            scopes: scopes.clone(),
+                        });
                         for x in &n.args[1..] {
-                            member_reads(x, names, reads, bare);
+                            member_reads(x, names, scopes, reads, bare);
                         }
                         return;
                     }
                 }
             }
-            n.for_each_child(&mut |c: &Expr| member_reads(c, names, reads, bare));
+            n.for_each_child(&mut |c| member_reads(c, names, scopes, reads, bare));
         }
         _ => {}
     }
@@ -286,16 +299,22 @@ fn group_candidates(obs: &HashMap<String, Expr>, ctx: &Ctx, order: &[String]) ->
         }
         let names: HashSet<&str> = comp.iter().map(|&i| arrayed[i].as_str()).collect();
         // every member's reads of the component
-        let mut carried: HashSet<(&str, String)> = HashSet::new();
+        let mut carried: HashSet<(&str, &str)> = HashSet::new();
         let mut offset = false;
         for &i in &comp {
             let (mut reads, mut bare) = (Vec::new(), None);
-            member_reads(&obs[arrayed[i]], &names, &mut reads, &mut bare);
-            for (t, args) in reads {
-                if args.iter().any(|a| !matches!(a, Expr::Variable(_))) {
+            member_reads(
+                &obs[arrayed[i]],
+                &names,
+                &mut Vec::new(),
+                &mut reads,
+                &mut bare,
+            );
+            for read in reads {
+                if read.args.iter().any(|a| !matches!(a, Expr::Variable(_))) {
                     offset = true;
                 }
-                carried.insert((arrayed[i].as_str(), t));
+                carried.insert((arrayed[i].as_str(), read.target));
             }
         }
         // every internal edge has an index read behind it
@@ -303,7 +322,7 @@ fn group_candidates(obs: &HashMap<String, Expr>, ctx: &Ctx, order: &[String]) ->
             succ[i]
                 .iter()
                 .filter(|j| comp.contains(j))
-                .all(|&j| carried.contains(&(arrayed[i].as_str(), arrayed[j].clone())))
+                .all(|&j| carried.contains(&(arrayed[i].as_str(), arrayed[j].as_str())))
         });
         if !offset || !all_carried {
             continue;
@@ -437,7 +456,7 @@ fn recognize_group(
             })
             .collect::<R<_>>()?;
         match &frame {
-            None => frame = Some((fr.clone(), rows)),
+            None => frame = Some((fr.clone(), rows.clone())),
             Some((f0, r0)) => {
                 if *f0 != fr || *r0 != rows {
                     return Err(fail(format!(
@@ -449,14 +468,28 @@ fn recognize_group(
             }
         }
         let (mut reads, mut bare) = (Vec::new(), None);
-        member_reads(def, &names, &mut reads, &mut bare);
+        member_reads(def, &names, &mut Vec::new(), &mut reads, &mut bare);
         if let Some(b) = bare {
             return Err(fail(format!("`{v}` reads member `{b}` bare, at no cell")));
         }
-        for (t, args) in &reads {
+        for MemberRead {
+            target: t,
+            args,
+            scopes,
+        } in reads
+        {
             if args.len() != fr.len() {
                 return Err(fail(format!(
                     "`{v}` reads `{t}` without indexing every frame dimension"
+                )));
+            }
+            if scopes
+                .iter()
+                .skip(1)
+                .any(|n| binders(n).iter().any(|x| fr.contains(x)))
+            {
+                return Err(fail(format!(
+                    "`{v}` reads `{t}` under a shadowed frame index"
                 )));
             }
             let moved: Vec<usize> = args
@@ -471,6 +504,32 @@ fn recognize_group(
                 }
                 let q = g.iter().position(|x| x == t).expect("a member");
                 same.push((p, q));
+            }
+            if t != v && moved.len() == 1 {
+                let m = moved[0];
+                let mut bounds: HashMap<_, _> =
+                    fr.iter().cloned().zip(rows.iter().copied()).collect();
+                for n in scopes {
+                    for name in binders(n) {
+                        if let Some(range) = n.ranges.as_ref().and_then(|r| r.get(&name)) {
+                            bounds.remove(&name);
+                            if let Ok(b) = range_of(range, ctx) {
+                                bounds.insert(name, b);
+                            }
+                        } else if !fr.contains(&name) {
+                            bounds.remove(&name);
+                        }
+                    }
+                }
+                let earlier = axis_lag(&fr[m], &args[m])
+                    .and_then(|l| index_bounds(&l, &bounds))
+                    .is_some_and(|(lo, _, _, _)| lo >= 1);
+                if !earlier {
+                    return Err(fail(format!(
+                        "`{v}` reads peer `{t}` at a lag along `{}` that is not provably strictly earlier",
+                        fr[m]
+                    )));
+                }
             }
             for m in moved {
                 if !dims.contains(&m) {
@@ -524,29 +583,33 @@ fn recognize_group(
             }
         }
     }
-    Ok(g.iter()
-        .map(|v| Recurrence {
-            name: v.clone(),
-            frame: fr.clone(),
-            rows: rows.clone(),
-            dim,
-            shape: sv
-                .variables
-                .get(v)
-                .and_then(|x| x.shape.clone())
-                .unwrap_or_default(),
-            group: within.clone(),
+    g.iter()
+        .map(|v| {
+            let shape = declared_shape(sv, v, fr.len())
+                .ok_or_else(|| fail(format!("`{v}` needs a declared shape for its frame")))?;
+            Ok(Recurrence {
+                name: v.clone(),
+                frame: fr.clone(),
+                rows: rows.clone(),
+                dim,
+                shape,
+                group: within.clone(),
+            })
         })
-        .collect())
+        .collect()
+}
+
+fn declared_shape(sv: &SysView, name: &str, rank: usize) -> Option<Vec<String>> {
+    sv.variables
+        .get(name)?
+        .shape
+        .as_ref()
+        .filter(|s| s.len() == rank)
+        .cloned()
 }
 
 fn recognize(v: &str, def: &Expr, sv: &SysView, ctx: &Ctx) -> R<Recurrence> {
     let fail = |why: &str| BandError(format!("recurrence `{v}`: {why} (esm-spec §4.3.1.1)"));
-    let shape: Vec<String> = sv
-        .variables
-        .get(v)
-        .and_then(|x| x.shape.clone())
-        .unwrap_or_default();
     let ext = ctx.shapes.get(v).cloned().unwrap_or_default();
     let Expr::Operator(n) = def else {
         return Err(fail("its definition is not a faq over its frame"));
@@ -555,6 +618,8 @@ fn recognize(v: &str, def: &Expr, sv: &SysView, ctx: &Ctx) -> R<Recurrence> {
         ("faq", Some(o)) if !o.is_empty() && o.len() == ext.len() => o.clone(),
         _ => return Err(fail("its definition is not a faq over its frame")),
     };
+    let shape = declared_shape(sv, v, frame.len())
+        .ok_or_else(|| fail("it needs a declared shape for its frame"))?;
     if frame.iter().any(|x| x.parse::<i64>().is_ok()) {
         return Err(fail("a singleton output index is not a frame symbol"));
     }
@@ -725,9 +790,8 @@ pub(crate) fn lag(rec: &Recurrence, b: &Band) -> R<Expr> {
 
 /// The lag of a band of member `rec`'s definition with respect to column
 /// `col`, a member of the same group (esm-spec §4.3.1.2) or `rec` itself:
-/// [`lag`] for a self band; for a peer, a lag that is a literal at least 1,
-/// exactly 0 (a same-cell read, of a member earlier in the within-cell
-/// order), or symbolic — a provably negative one is refused.
+/// [`lag`] for a self band; for a peer, recognition has proved each read
+/// strictly earlier or identified it as an explicit same-cell read.
 pub(crate) fn member_lag(rec: &Recurrence, col: &str, b: &Band) -> R<Expr> {
     if col == rec.name {
         lag(rec, b)
@@ -755,6 +819,13 @@ fn peer_lag(rec: &Recurrence, b: &Band) -> R<Expr> {
 
 /// The lag expression of [`lag`], before its sign check.
 fn lag_expr(rec: &Recurrence, b: &Band) -> R<Expr> {
+    if b.join.is_some() {
+        // The sweep term's contraction cannot carry a relational join.
+        return Err(BandError(format!(
+            "recurrence `{}`: joined recurrence bands are not supported",
+            rec.name
+        )));
+    }
     let fail = || {
         BandError(format!(
             "recurrence `{}`: a self-read is not `{}` minus a lag along its axis \
@@ -787,29 +858,33 @@ fn lag_expr(rec: &Recurrence, b: &Band) -> R<Expr> {
             }
             Ok(simp(&op("-", vec![int(*k), c.clone()])))
         }
-        RIdx::Name(k) => {
-            let has = |e: &Expr| free_vars(e).contains(k);
-            if matches!(c, Expr::Variable(x) if x == k) {
-                return Ok(int(0));
+        RIdx::Name(k) => axis_lag(k, c).ok_or_else(fail),
+    }
+}
+
+/// Extract the lag of a read relative to its frame symbol.
+fn axis_lag(k: &str, c: &Expr) -> Option<Expr> {
+    if matches!(c, Expr::Variable(x) if x == k) {
+        return Some(int(0));
+    }
+    let Expr::Operator(n) = c else {
+        return None;
+    };
+    let has = |e: &Expr| free_vars(e).contains(k);
+    match (&n.op[..], &n.args[..]) {
+        ("-", [Expr::Variable(x), a]) if x == k && !has(a) => Some(a.clone()),
+        ("+", args) => {
+            let (ks, rest): (Vec<_>, Vec<_>) = args
+                .iter()
+                .partition(|a| matches!(a, Expr::Variable(x) if x == k));
+            if ks.len() != 1 || rest.iter().any(|a| has(a)) {
+                return None;
             }
-            let Expr::Operator(n) = c else {
-                return Err(fail());
-            };
-            match (&n.op[..], &n.args[..]) {
-                ("-", [Expr::Variable(x), a]) if x == k && !has(a) => Ok(a.clone()),
-                ("+", args) => {
-                    let (ks, rest): (Vec<&Expr>, Vec<&Expr>) = args
-                        .iter()
-                        .partition(|a| matches!(a, Expr::Variable(x) if x == k));
-                    if ks.len() != 1 || rest.iter().any(|a| has(a)) {
-                        return Err(fail());
-                    }
-                    let rest: Vec<Expr> = rest.into_iter().cloned().collect();
-                    Ok(simp(&op("-", vec![crate::helpers::add(rest)])))
-                }
-                _ => Err(fail()),
-            }
+            let offset = plus_fold(rest.into_iter().cloned().collect(), int(0));
+            // EarthSciAST's affine recurrence checker accepts binary subtraction.
+            Some(simp(&op("-", vec![int(0), offset])))
         }
+        _ => None,
     }
 }
 
@@ -1117,28 +1192,9 @@ pub(crate) fn transfer_names(
     out
 }
 
-/// The self bands of `rec`, from its definition with every other observed
-/// inlined (no recurrence): the line operator `G`, independent of the axis
-/// a pass differentiates for. Inlined as a row's right-hand side is
-/// (`inline_row`), so a cell read in it aligns by index-set name; `scalars`
-/// are the view's declared scalars that are not observed.
-fn self_bands(
-    rec: &Recurrence,
-    obs: &HashMap<String, Expr>,
-    recs: &[Recurrence],
-    ctx: &Ctx,
-    scalars: &HashSet<String>,
-) -> R<Vec<Band>> {
-    Ok(member_bands(rec, obs, recs, ctx, scalars)?
-        .into_iter()
-        .map(|(_, b)| b)
-        .collect())
-}
-
-/// [`self_bands`] of a member of a group (esm-spec §4.3.1.2): the bands of
-/// `rec`'s definition on every member of its group (itself among them),
-/// each with its column, in within-cell order of the columns. For a single
-/// recurrence, its self bands.
+/// The bands of `rec`'s definition on its carried columns, in within-cell
+/// order (just its self bands for a single recurrence). The definition is
+/// inlined as a row's right-hand side so a cell read aligns by index-set name.
 fn member_bands(
     rec: &Recurrence,
     obs: &HashMap<String, Expr>,
@@ -1211,7 +1267,8 @@ fn transfer_j<'b>(rec: &Recurrence, bs: impl IntoIterator<Item = &'b Band>) -> S
 /// Lower triangular on each line (zero for `j > k`). `scalars` names the
 /// view's variables declared without a shape that are not observed (an
 /// elementwise observed read at a cell in the definition reads them
-/// unchanged).
+/// unchanged). For a recurrence group use [`auxiliary`], which emits the
+/// coupled transfer definitions.
 pub fn transfer_definition(
     rec: &Recurrence,
     obs: &HashMap<String, Expr>,
@@ -1220,8 +1277,14 @@ pub fn transfer_definition(
     tname: &str,
     scalars: &HashSet<String>,
 ) -> R<Expr> {
-    let bs = self_bands(rec, obs, recs, ctx, scalars)?;
-    let j = transfer_j(rec, &bs);
+    if !rec.group.is_empty() {
+        return Err(BandError(format!(
+            "recurrence `{}` belongs to a group; use auxiliary for its group transfer",
+            rec.name
+        )));
+    }
+    let bs = member_bands(rec, obs, recs, ctx, scalars)?;
+    let j = transfer_j(rec, bs.iter().map(|(_, b)| b));
     let d = rec.dim;
     let at: Vec<Expr> = rec.frame.iter().map(|f| var(f)).collect();
     let plain = vec![true; at.len()];
@@ -1230,7 +1293,7 @@ pub fn transfer_definition(
         "ifelse",
         vec![op("==", vec![var(&rec.frame[d]), var(&j)]), int(1), int(0)],
     )];
-    for b in &bs {
+    for (_, b) in &bs {
         let (sigma, mut conds) = place(rec, b, &at, &plain);
         let (r, cs) = self_read(rec, b, &sigma, tname, &[var(&j)])?;
         conds.extend(cs);
