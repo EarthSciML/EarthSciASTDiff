@@ -2437,7 +2437,11 @@ between live terms. A branch's condition is written as the hoisted
 coefficient writes it: where the coefficient reads a hoisted observed for
 the condition, or for a subtree holding the branch, the test reads that
 observed (or follows its definition to the condition) rather than
-repeating the condition. The reference emits support observed
+repeating the condition. Product CSE counts support reads of a condition
+as additional uses, even when the enclosing guard has been extracted.
+For a condition read by multiple support tests, the size threshold counts
+the condition's AST nodes plus the `ifelse` and its two branch slots.
+The reference emits support observed
 `_vdot_support_<o>`, `_vbar_support_<o>` and `_hbar_support_<o>` where
 a single incoming band cannot prove full coverage, in sweep order. The first
 two sets of masks are shared across stages of §9.4. A second-order term

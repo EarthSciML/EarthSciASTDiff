@@ -66,14 +66,16 @@ consistently — the caller then emits the plain document). Otherwise:
                                        one cell, in the index names it is
                                        read with (itself reading the others)
 """
-function hoist_observed(entries::Vector{JacEntry}, sv::SysView; min_nodes::Int = 12)
+function hoist_observed(
+        entries::Vector{JacEntry}, sv::SysView; min_nodes::Int = 12, support_conditions = ASTExpr[]
+    )
     coefs = ASTExpr[en.band.coef for en in entries]
     # Hoisted names must be fresh in the derived model's variable namespace.
     pfx = "Jcse"
     while any(startswith(k, pfx) for k in keys(sv.variables))
         pfx *= "x"
     end
-    templates, rewritten = cse_templates(coefs; min_nodes = min_nodes, prefix = pfx)
+    templates, rewritten = cse_templates(coefs; min_nodes = min_nodes, prefix = pfx, support_conditions)
     isempty(templates) && return nothing
     tnames = collect(keys(templates))
 

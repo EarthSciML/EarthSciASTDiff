@@ -29,7 +29,7 @@ from .emit import (
     _zeros,
     foreach_point,
 )
-from .expr_helpers import ser_expr
+from .expr_helpers import op, ser_expr
 from .jacobian import _AXES, JacEntry, _FirstOrder, _targets, jacobian_columns
 from .second_order import JacEntry2, _bands2, axis_pair
 from .system import (
@@ -136,7 +136,7 @@ def _product_base(
     """Base of every product document (§9.1): the evaluation document's base,
     with the observed kept that the coefficients, column indices and
     ``where`` guards read, and the coefficients optionally hoisted. Returns
-    ``(doc, model, ctx, coefficients)``. The direct bands of a product pass
+    ``(doc, model, ctx, coefficients, definitions)``. The direct bands of a product pass
     (§9.1) read no named step and no companion (``intermediates=False``):
     only the §9.7 sweeps' composed bands do."""
     doc = _base_document(sv, name)
@@ -156,7 +156,23 @@ def _product_base(
     roots.extend(c[2] for c in comps)
     _zero_source_derivatives(m, sv, ctx, roots)
     add_companions(m, sv, comps)
-    return (doc, m, ctx, *_hoist(doc, m, sv, entries, cse, cse_min_nodes))
+    support_conditions = (
+        tuple(
+            cond
+            for en in entries
+            for cond in _support_conditions(
+                _coefficient_support_expr(en.band.coef, en.band.coef, {})
+            )
+        )
+        if cse and not intermediates
+        else ()
+    )
+    return (
+        doc,
+        m,
+        ctx,
+        *_hoist(doc, m, sv, entries, cse, cse_min_nodes, support_conditions=support_conditions),
+    )
 
 
 def _walk_band(b: Band, ci: list, guard) -> Band:
@@ -881,31 +897,60 @@ def _coefficient_support(coef, h=None, defs=None):
     # same tree with repeated subtrees read from the hoisted observed whose
     # definitions are `defs`. Each condition is taken from it, so a mask
     # reads a hoisted condition rather than repeating it.
+    mask = _coefficient_support_expr(coef, coef if h is None else h, defs or {})
+    return None if mask is None else _serialize_coefficient_support(mask)
+
+
+def _coefficient_support_expr(coef, h, defs):
     from .steps import _holds_guard
 
     if isinstance(coef, (int, float)) and coef == 0:
         return 0.0
     if not _holds_guard(coef):
         return None
-    h = _hoisted_form(coef, h, defs or {})
+    h = _hoisted_form(coef, h, defs)
 
     def sup(c, hc):
-        return _coefficient_support(c, hc, defs)
+        return _coefficient_support_expr(c, hc, defs)
 
     if coef.op == "ifelse":
         yes, no = map(sup, coef.args[1:], h.args[1:])
         if yes is None and no is None:
             return None
-        return _sop(
-            "ifelse", ser_expr(h.args[0]), 1.0 if yes is None else yes, 1.0 if no is None else no
-        )
+        return op("ifelse", h.args[0], 1.0 if yes is None else yes, 1.0 if no is None else no)
     if coef.op == "*":
         ms = [m for m in map(sup, coef.args, h.args) if m is not None]
-        return _sfold("*", ms) if ms else None
+        return reduce(lambda a, b: op("*", a, b), ms) if ms else None
     if coef.op in ("+", "-"):
         ms = list(map(sup, coef.args, h.args))
-        return None if any(m is None for m in ms) else _sfold("+", ms)
+        return None if any(m is None for m in ms) else reduce(lambda a, b: op("+", a, b), ms)
     return sup(coef.args[0], h.args[0])
+
+
+def _serialize_coefficient_support(mask):
+    # Keep the mask's generated 0.0 and 1.0 literals as floats.
+    if not isinstance(mask, ExprNode):
+        return mask
+    if mask.op == "ifelse":
+        cond, yes, no = mask.args
+        return _sop(
+            "ifelse",
+            ser_expr(cond),
+            _serialize_coefficient_support(yes),
+            _serialize_coefficient_support(no),
+        )
+    return _sop(mask.op, *map(_serialize_coefficient_support, mask.args))
+
+
+def _support_conditions(mask):
+    if isinstance(mask, ExprNode):
+        if mask.op == "ifelse":
+            yield mask.args[0]
+            yield from _support_conditions(mask.args[1])
+            yield from _support_conditions(mask.args[2])
+        else:
+            for a in mask.args:
+                yield from _support_conditions(a)
 
 
 def _hoisted_form(coef, h, defs):

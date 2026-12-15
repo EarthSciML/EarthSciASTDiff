@@ -20,7 +20,8 @@ use crate::clip::{index_bounds, index_box, RIdx};
 use crate::emit::{
     axis_name, base_document, finish_derived, hoist, zero_source_derivatives, zeros,
 };
-use crate::helpers::{ser_expr, OccIndex};
+use crate::eval_cse::Defs;
+use crate::helpers::{op, ser_expr, OccIndex};
 use crate::jacobian::{
     check_closed_columns, declared_scalars, extended_pass, intern_entries, jacobian_columns,
     targets, unsupported_derivative, JacEntry, Wrt,
@@ -35,9 +36,6 @@ use crate::steps::{steps_direct, steps_direct_row, steps_setup, Steps};
 use crate::system::{ctx_of, is_derivative, lhs_state, observed_defs, view_states, SysView};
 
 type R<T> = Result<T, BandError>;
-
-/// The hoisted observed's definitions (eval_cse.rs `Hoisted::defs`).
-type Defs = HashMap<String, Expr>;
 
 /// One input or output map of a product document: each variable (a state,
 /// a column variable, or `"t"`) to the document variable that carries it.
@@ -408,6 +406,15 @@ fn product_base<'s, 'a>(
     roots.extend(comps.iter().map(|(_, _, d, _)| d));
     zero_source_derivatives(&mut model, sv, &ctx, &roots)?;
     crate::companions::add_companions(&mut model, sv, &comps);
+    let mut conditions = Vec::new();
+    if opts.cse && !inters {
+        let defs = Defs::new();
+        for b in bands {
+            if let Some(mask) = coefficient_support_expr(&b.coef, &b.coef, &defs) {
+                support_conditions(&mut conditions, &mask);
+            }
+        }
+    }
     let (coefs, defs) = hoist(
         &mut doc,
         &mut model,
@@ -415,6 +422,7 @@ fn product_base<'s, 'a>(
         bands,
         opts.cse,
         opts.cse_min_nodes,
+        &conditions,
     );
     Ok((
         Doc {
@@ -1496,9 +1504,15 @@ fn support_read(masks: &IoMap, v: &str, idx: impl FnOnce() -> Vec<Value>) -> Opt
 /// definitions are `defs`. Each condition is taken from it, so a mask reads
 /// a hoisted condition rather than repeating it.
 fn coefficient_support(coef: &Expr, h: &Expr, defs: &Defs) -> Option<Value> {
+    coefficient_support_expr(coef, h, defs)
+        .as_ref()
+        .map(serialize_coefficient_support)
+}
+
+fn coefficient_support_expr(coef: &Expr, h: &Expr, defs: &Defs) -> Option<Expr> {
     match coef {
-        Expr::Integer(0) => return Some(json!(0.0)),
-        Expr::Number(x) if *x == 0.0 => return Some(json!(0.0)),
+        Expr::Integer(0) => return Some(Expr::Number(0.0)),
+        Expr::Number(x) if *x == 0.0 => return Some(Expr::Number(0.0)),
         _ => {}
     }
     let Expr::Operator(n) = coef else {
@@ -1512,37 +1526,62 @@ fn coefficient_support(coef: &Expr, h: &Expr, defs: &Defs) -> Option<Value> {
         n.args
             .iter()
             .zip(&hn.args)
-            .map(|(c, h)| coefficient_support(c, h, defs))
+            .map(|(c, h)| coefficient_support_expr(c, h, defs))
     };
     match n.op.as_str() {
         "ifelse" => {
-            let yes = coefficient_support(&n.args[1], &hn.args[1], defs);
-            let no = coefficient_support(&n.args[2], &hn.args[2], defs);
+            let yes = coefficient_support_expr(&n.args[1], &hn.args[1], defs);
+            let no = coefficient_support_expr(&n.args[2], &hn.args[2], defs);
             if yes.is_none() && no.is_none() {
                 return None;
             }
-            Some(sop(
+            Some(op(
                 "ifelse",
                 vec![
-                    ser_expr(&hn.args[0]),
-                    yes.unwrap_or_else(|| json!(1.0)),
-                    no.unwrap_or_else(|| json!(1.0)),
+                    hn.args[0].clone(),
+                    yes.unwrap_or(Expr::Number(1.0)),
+                    no.unwrap_or(Expr::Number(1.0)),
                 ],
             ))
         }
-        "*" => {
-            let ms: Vec<_> = each().flatten().collect();
-            if ms.is_empty() {
-                None
-            } else {
-                Some(sfold("*", ms))
-            }
-        }
+        "*" => each().flatten().reduce(|a, b| op("*", vec![a, b])),
         "+" | "-" => {
             let ms = each().collect::<Option<Vec<_>>>()?;
-            Some(sfold("+", ms))
+            ms.into_iter().reduce(|a, b| op("+", vec![a, b]))
         }
-        _ => coefficient_support(&n.args[0], &hn.args[0], defs),
+        _ => coefficient_support_expr(&n.args[0], &hn.args[0], defs),
+    }
+}
+
+fn serialize_coefficient_support(mask: &Expr) -> Value {
+    match mask {
+        // Keep the mask's generated 0.0 and 1.0 literals as floats.
+        Expr::Number(x) => json!(x),
+        Expr::Operator(n) if n.op == "ifelse" => sop(
+            "ifelse",
+            vec![
+                ser_expr(&n.args[0]),
+                serialize_coefficient_support(&n.args[1]),
+                serialize_coefficient_support(&n.args[2]),
+            ],
+        ),
+        Expr::Operator(n) => sop(
+            &n.op,
+            n.args.iter().map(serialize_coefficient_support).collect(),
+        ),
+        _ => unreachable!("coefficient support uses only operators and floats"),
+    }
+}
+
+fn support_conditions(out: &mut Vec<Expr>, mask: &Expr) {
+    if let Expr::Operator(n) = mask {
+        let mut args = n.args.iter();
+        if n.op == "ifelse" {
+            out.extend(args.next().cloned());
+        }
+        for arg in args {
+            support_conditions(out, arg);
+        }
     }
 }
 

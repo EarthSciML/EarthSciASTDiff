@@ -122,7 +122,13 @@ class _CSEIndex:
             stack[-1][2].append(got)
 
 
-def cse_templates(exprs: list[Expr], min_nodes: int = 12, prefix: str = "jt"):
+def cse_templates(
+    exprs: list[Expr],
+    min_nodes: int = 12,
+    prefix: str = "jt",
+    *,
+    support_conditions: tuple[Expr, ...] = (),
+):
     """Extract repeated subtrees by the rule of esm-jacobian-spec §4.1 (the
     reference's cse.jl). Every distinct subtree is visited once, largest
     first (ties in first-encounter order); its count is its number of
@@ -137,6 +143,14 @@ def cse_templates(exprs: list[Expr], min_nodes: int = 12, prefix: str = "jt"):
     # cannot contain one another: the tie order only decides names)
     order = sorted(range(n), key=lambda i: -t.nnodes[i])
     uses = [0] * n
+    # Count support reads that survive extraction of an enclosing guard.
+    # For repeated support tests, include the three other nodes of the ifelse.
+    conditions = set()
+    for cond in support_conditions:
+        i = t.child_id(cond) - 1
+        if uses[i]:
+            conditions.add(i)
+        uses[i] += 1
     for r in roots:
         uses[r - 1] += 1
     name: list[str | None] = [None] * n
@@ -144,12 +158,12 @@ def cse_templates(exprs: list[Expr], min_nodes: int = 12, prefix: str = "jt"):
     for i in order:
         # nothing from here on is large enough to extract, and a count only
         # decides extraction, so the rest need no counts
-        if t.nnodes[i] < min_nodes:
+        if t.nnodes[i] + (3 if conditions else 0) < min_nodes:
             break
         r = t.reps[i]
         cand = (
             uses[i] >= 2
-            and t.nnodes[i] >= min_nodes
+            and t.nnodes[i] + (3 if i in conditions else 0) >= min_nodes
             and isinstance(r, ExprNode)
             and r.op != "apply_expression_template"
         )

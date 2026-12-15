@@ -376,6 +376,35 @@ end
     end
 end
 
+@testset "support tests share a condition inside a hoisted guard" begin
+    file = fixture("semiring_reduce.esm")
+    # The filtered min used by the whole-guard coefficient and by both
+    # output gates is defined once.
+    min_filter = """{"args":[{"args":["c","k"],"op":"index"},0.3],"op":">"}"""
+    for form in (:contract, :symmetric)
+        doc, _ = hvp_document(file; stages = 2, form)
+        @test count("\"filter\":$min_filter", stable_json(doc)) == 1
+    end
+end
+
+@testset "HVP support at hoisted clamp conditions" begin
+    file = fixture("product_support_hoisted.esm")
+    for form in (:contract, :symmetric)
+        doc, io = hvp_document(file; stages = 1, form)
+        mu, w = only(io.mu), only(io.w)
+        inputs = Dict(
+            mu["u"] * "[2]" => 1.0,
+            mu["v"] * "[1]" => Inf, mu["v"] * "[3]" => Inf,
+            (w["u"] * "[$i]" => 1.0 for i in 1:3)...
+        )
+        val = _eval_product(doc, io.model, Dict(), inputs, 0.0)
+        # Only cell 2 is inside the clamp. For D(u) = v * o there,
+        # the Hessian column along u is (2v, 2u + 2v).
+        @test [val(io.hvp["u"] * "[$i]") for i in 1:3] == [0.0, 1.0, 0.0]
+        @test [val(io.hvp["v"] * "[$i]") for i in 1:3] == [0.0, 3.0, 0.0]
+    end
+end
+
 @testset "mixed products differentiate only relevant second-axis rows" begin
     if pkgversion(EarthSciAST) < v"0.17"
         @test_skip "gamma needs esm 2.6.0"

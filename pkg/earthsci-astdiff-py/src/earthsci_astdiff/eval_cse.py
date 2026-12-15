@@ -86,7 +86,9 @@ def jcax_name(taken, sz: int) -> str:
     return nm
 
 
-def hoist_observed(entries: list[JacEntry], sv: SysView, min_nodes: int = 12) -> Hoisted | None:
+def hoist_observed(
+    entries: list[JacEntry], sv: SysView, min_nodes: int = 12, *, support_conditions=()
+) -> Hoisted | None:
     """Extract repeated coefficient subtrees (≥ ``min_nodes`` AST nodes, ≥ 2
     occurrences; :func:`~earthsci_astdiff.cse.cse_templates`) and package
     each as an observed variable of the derived evaluation document.
@@ -99,7 +101,9 @@ def hoist_observed(entries: list[JacEntry], sv: SysView, min_nodes: int = 12) ->
     pfx = "Jcse"
     while any(str(k).startswith(pfx) for k in sv.variables):
         pfx += "x"
-    templates, rewritten = cse_templates(coefs, min_nodes=min_nodes, prefix=pfx)
+    templates, rewritten = cse_templates(
+        coefs, min_nodes=min_nodes, prefix=pfx, support_conditions=support_conditions
+    )
     if not templates:
         return None
     tnames = list(templates)

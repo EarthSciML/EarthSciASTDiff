@@ -102,7 +102,15 @@ function _product_base(
     append!(roots, ASTExpr[c[3] for c in comps])
     _zero_source_derivatives!(m, sv, ctx, roots)
     _add_companions!(m, sv, comps)
-    return doc, m, ctx, _hoist!(doc, m, sv, entries, cse, cse_min_nodes)...
+    support_conditions = ASTExpr[]
+    # Only the direct-band sweeps propagate structural support.
+    if cse && !intermediates
+        for en in entries
+            mask = _coefficient_support_expr(en.band.coef)
+            _support_conditions!(support_conditions, mask)
+        end
+    end
+    return doc, m, ctx, _hoist!(doc, m, sv, entries, cse, cse_min_nodes; support_conditions)...
 end
 
 # A band's index names (row names, then contracted names) and their ranges.
@@ -752,22 +760,40 @@ _column_support(masks, v, ci) = haskey(masks, v) ? _sread(masks[v], Any[_ser_exp
 # definitions are `defs`. Each condition is taken from it, so a mask reads a
 # hoisted condition rather than repeating it.
 function _coefficient_support(coef, h = coef, defs = _NO_DEFS)
-    iszero_lit(coef) && return 0.0
+    mask = _coefficient_support_expr(coef, h, defs)
+    return mask === nothing ? nothing : _ser_expr(mask)
+end
+
+function _coefficient_support_expr(coef, h = coef, defs = _NO_DEFS)
+    iszero_lit(coef) && return NumExpr(0.0)
     _holds_guard(coef) || return nothing
     h = _hoisted_form(coef, h, defs)
     if coef.op == "ifelse"
-        yes, no = _coefficient_support.(coef.args[2:3], h.args[2:3], Ref(defs))
+        yes, no = _coefficient_support_expr.(coef.args[2:3], h.args[2:3], Ref(defs))
         yes === nothing && no === nothing && return nothing
-        return _sop("ifelse", _ser_expr(h.args[1]), something(yes, 1.0), something(no, 1.0))
+        return op("ifelse", h.args[1], something(yes, NumExpr(1.0)), something(no, NumExpr(1.0)))
     elseif coef.op == "*"
-        ms = filter(!isnothing, _coefficient_support.(coef.args, h.args, Ref(defs)))
-        return isempty(ms) ? nothing : _sfold("*", ms)
+        ms = filter(!isnothing, _coefficient_support_expr.(coef.args, h.args, Ref(defs)))
+        return isempty(ms) ? nothing : foldl((a, b) -> op("*", a, b), ms)
     elseif coef.op in ("+", "-")
-        ms = _coefficient_support.(coef.args, h.args, Ref(defs))
-        return any(isnothing, ms) ? nothing : _sfold("+", ms)
+        ms = _coefficient_support_expr.(coef.args, h.args, Ref(defs))
+        return any(isnothing, ms) ? nothing : foldl((a, b) -> op("+", a, b), ms)
     else
-        return _coefficient_support(coef.args[1], h.args[1], defs)
+        return _coefficient_support_expr(coef.args[1], h.args[1], defs)
     end
+end
+
+# Only the conditions the support expression reads can add uses for CSE.
+function _support_conditions!(out, mask)
+    mask isa OpExpr || return
+    if mask.op == "ifelse"
+        push!(out, mask.args[1])
+        _support_conditions!(out, mask.args[2])
+        _support_conditions!(out, mask.args[3])
+    else
+        foreach(a -> _support_conditions!(out, a), mask.args)
+    end
+    return
 end
 
 const _NO_DEFS = Dict{String, ASTExpr}()

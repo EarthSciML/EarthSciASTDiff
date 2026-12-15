@@ -520,6 +520,24 @@ def test_product_structural_support(valid_dir):
         assert [val(io["hvp"]["v"] + f"[{i}]") for i in (1, 2)] == [0.0, 0.0]
 
 
+def test_hvp_hoisted_clamp_support(valid_dir):
+    file = ea.load_path(valid_dir / "product_support_hoisted.esm")
+    for form in ("contract", "symmetric"):
+        doc, io = hvp_document(file, stages=1, form=form)
+        mu, w = io["mu"][0], io["w"][0]
+        inputs = {
+            mu["u"] + "[2]": 1.0,
+            mu["v"] + "[1]": float("inf"),
+            mu["v"] + "[3]": float("inf"),
+            **{w["u"] + f"[{i}]": 1.0 for i in (1, 2, 3)},
+        }
+        val = _eval_product(doc, io["model"], {}, inputs, 0.0)
+        # Only cell 2 is inside the clamp. The Hessian column of v * o
+        # along u is (2v, 2u + 2v) there.
+        assert [val(io["hvp"]["u"] + f"[{i}]") for i in (1, 2, 3)] == [0.0, 1.0, 0.0]
+        assert [val(io["hvp"]["v"] + f"[{i}]") for i in (1, 2, 3)] == [0.0, 3.0, 0.0]
+
+
 @needs_esm26
 def test_mixed_product_does_not_differentiate_unrelated_state_rows(valid_dir):
     file = ea.load_path(valid_dir / "product_mixed_gamma.esm")

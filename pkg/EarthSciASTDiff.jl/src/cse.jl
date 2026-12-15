@@ -151,7 +151,7 @@ once).
 """
 function cse_templates(
         exprs::Vector{ASTExpr}; min_nodes::Int = 12,
-        prefix::String = "jt"
+        prefix::String = "jt", support_conditions::Vector{ASTExpr} = ASTExpr[]
     )
     t = _CSEIndex()
     roots = Int[_cse_id!(t, e) for e in exprs]
@@ -160,6 +160,15 @@ function cse_templates(
     # only decides names, and first encounter (id order) settles it.
     order = sortperm(t.nnodes; rev = true, alg = Base.Sort.DEFAULT_STABLE)
     uses = zeros(Int, n)
+    # Support tests read these existing subtrees even when a containing
+    # guard is extracted. For a condition read by multiple support tests,
+    # count the three other nodes of the support ifelse toward its threshold.
+    conditions = BitSet()
+    for e in support_conditions
+        id = _cse_dense(t, sid(t.ix, e))
+        uses[id] >= 1 && push!(conditions, id)
+        uses[id] += 1
+    end
     for r in roots
         uses[r] += 1
     end
@@ -169,9 +178,9 @@ function cse_templates(
     for id in order
         # Nothing from here on is large enough to extract, and a count only
         # decides extraction, so the rest need no counts.
-        t.nnodes[id] < min_nodes && break
+        t.nnodes[id] + (isempty(conditions) ? 0 : 3) < min_nodes && break
         r = t.reps[id]
-        if uses[id] >= 2 && t.nnodes[id] >= min_nodes &&
+        if uses[id] >= 2 && t.nnodes[id] + (id in conditions ? 3 : 0) >= min_nodes &&
                 r isa OpExpr && r.op != "apply_expression_template"
             extracted[id] = true
             push!(names, "$(prefix)$(length(names) + 1)")

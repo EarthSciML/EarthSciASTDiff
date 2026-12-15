@@ -231,6 +231,15 @@ pub fn cse_templates(
     min_nodes: usize,
     prefix: &str,
 ) -> (Vec<(String, Expr)>, Vec<Expr>) {
+    cse_templates_with_support(exprs, min_nodes, prefix, &[])
+}
+
+pub(crate) fn cse_templates_with_support(
+    exprs: &[Expr],
+    min_nodes: usize,
+    prefix: &str,
+    support_conditions: &[Expr],
+) -> (Vec<(String, Expr)>, Vec<Expr>) {
     let mut t = CseIndex::new();
     let roots: Vec<usize> = exprs.iter().map(|e| t.intern(e)).collect();
     let n = t.reps.len();
@@ -240,6 +249,16 @@ pub fn cse_templates(
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| t.nnodes[b].cmp(&t.nnodes[a]));
     let mut uses = vec![0usize; n];
+    // Count support reads that survive extraction of an enclosing guard.
+    // For repeated support tests, include the three other nodes of the ifelse.
+    let mut conditions = HashSet::new();
+    for e in support_conditions {
+        let id = t.intern(e) - 1;
+        if uses[id] != 0 {
+            conditions.insert(id);
+        }
+        uses[id] += 1;
+    }
     for &r in &roots {
         uses[r - 1] += 1;
     }
@@ -248,11 +267,11 @@ pub fn cse_templates(
     for &id in &order {
         // Nothing from here on is large enough to extract, and a count only
         // decides extraction, so the rest need no counts.
-        if t.nnodes[id] < min_nodes {
+        if t.nnodes[id] + 3 * usize::from(!conditions.is_empty()) < min_nodes {
             break;
         }
         let candidate = uses[id] >= 2
-            && t.nnodes[id] >= min_nodes
+            && t.nnodes[id] + 3 * usize::from(conditions.contains(&id)) >= min_nodes
             && matches!(&t.reps[id], Expr::Operator(a) if a.op != "apply_expression_template");
         if candidate {
             names.push(id);
@@ -1975,9 +1994,10 @@ pub(crate) fn hoist(
     bands: &[&Band],
     cse: bool,
     cse_min_nodes: usize,
+    support_conditions: &[Expr],
 ) -> (Vec<Expr>, HashMap<String, Expr>) {
-    let Some(h) = cse
-        .then(|| hoist_observed_bands(bands, sv, cse_min_nodes))
+    let Some((h, defs)) = cse
+        .then(|| hoist_observed_bands(bands, sv, cse_min_nodes, support_conditions))
         .flatten()
     else {
         return (
@@ -2000,7 +2020,7 @@ pub(crate) fn hoist(
             eqs.push(json!({"lhs": nm, "rhs": rhs}));
         }
     }
-    (h.coefs, h.defs)
+    (h.coefs, defs)
 }
 
 /// The zero value of a variable of `shape` (§9.1): `0.0`, or a zero

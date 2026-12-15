@@ -12,9 +12,9 @@ use std::fs;
 
 use earthsci_ast::{esm_problem, rhs_program, Compiler, ProblemOptions};
 use earthsci_astdiff::{
-    column_names, hvp_document, hvp_document_view, jacobian_bands2, jacobian_bands_view,
-    jacobian_columns, jvp_document, jvp_document_view, stable_json, sysview, vjp_document,
-    vjp_document_view, HvpForm, IoMap, ProductOptions, Wrt,
+    column_names, hoist_observed, hvp_document, hvp_document_view, jacobian_bands2,
+    jacobian_bands_view, jacobian_columns, jvp_document, jvp_document_view, stable_json, sysview,
+    vjp_document, vjp_document_view, Hoisted, HvpForm, IoMap, ProductOptions, Wrt,
 };
 use serde_json::{json, Value};
 
@@ -728,6 +728,58 @@ fn sweep_preserves_structural_zeros() {
         assert_eq!(val(&doc_cell(&io.hvp, "u[1]")), -0.25);
         for c in ["u[2]", "v[1]", "v[2]"] {
             assert_eq!(val(&doc_cell(&io.hvp, c)), 0.0, "{c}");
+        }
+    }
+}
+
+#[test]
+fn hoist_observed_keeps_its_public_fields() {
+    let file = load("minmod_adv");
+    let sv = sysview(&file, None).unwrap();
+    let entries = jacobian_bands_view(&sv, Wrt::States, None).unwrap();
+    let Hoisted {
+        obs,
+        obs_eqs,
+        axes,
+        coefs,
+    } = hoist_observed(&entries, &sv, 12).unwrap();
+    let hoisted = Hoisted {
+        obs,
+        obs_eqs,
+        axes,
+        coefs,
+    };
+    assert!(!hoisted.obs.is_empty());
+    assert_eq!(hoisted.obs_eqs.len(), hoisted.obs.len());
+    assert_eq!(hoisted.coefs.len(), entries.len());
+}
+
+#[test]
+fn hvp_hoisted_clamp_support() {
+    let file = load("product_support_hoisted");
+    let sv = sysview(&file, None).unwrap();
+    for form in [HvpForm::Contract, HvpForm::Symmetric] {
+        let (doc, io) = hvp_document_view(&sv, SS, 1, form, &ProductOptions::default()).unwrap();
+        let inputs = HashMap::from([
+            (doc_cell(&io.mu[0], "u[2]"), 1.0),
+            (doc_cell(&io.mu[0], "v[1]"), f64::INFINITY),
+            (doc_cell(&io.mu[0], "v[3]"), f64::INFINITY),
+            (doc_cell(&io.w[0], "u[1]"), 1.0),
+            (doc_cell(&io.w[0], "u[2]"), 1.0),
+            (doc_cell(&io.w[0], "u[3]"), 1.0),
+        ]);
+        let val = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+        // Only cell 2 is inside the clamp. The Hessian column of v * o
+        // along u is (2v, 2u + 2v) there.
+        for (c, want) in [
+            ("u[1]", 0.0),
+            ("u[2]", 1.0),
+            ("u[3]", 0.0),
+            ("v[1]", 0.0),
+            ("v[2]", 3.0),
+            ("v[3]", 0.0),
+        ] {
+            assert_eq!(val(&doc_cell(&io.hvp, c)), want, "{c}");
         }
     }
 }
