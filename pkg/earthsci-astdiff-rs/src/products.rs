@@ -25,6 +25,7 @@ use crate::clip::{index_bounds, index_box, RIdx};
 use crate::emit::{
     axis_name, base_document, finish_derived, hoist, zero_source_derivatives, zeros,
 };
+use crate::eval_cse::Defs;
 use crate::helpers::{ser_expr, OccIndex};
 use crate::jacobian::{
     check_closed_columns, declared_scalars, extended_pass, intern_entries, jacobian_columns,
@@ -40,9 +41,6 @@ use crate::steps::{steps_direct, steps_direct_row, steps_setup, Steps};
 use crate::system::{ctx_of, is_derivative, lhs_state, observed_defs, view_states, SysView};
 
 type R<T> = Result<T, BandError>;
-
-/// The hoisted observed's definitions (eval_cse.rs `Hoisted::defs`).
-type Defs = HashMap<String, Expr>;
 
 /// One input or output map of a product document: each variable (a state,
 /// a column variable, or `"t"`) to the document variable that carries it.

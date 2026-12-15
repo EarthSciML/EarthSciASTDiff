@@ -5,9 +5,9 @@
 use std::fs;
 
 use earthsci_astdiff::{
-    evaluation_document, jacobian_bands, jacobian_block, jacobian_structure,
+    evaluation_document, hoist_observed, jacobian_bands, jacobian_block, jacobian_structure,
     jacobian_structure_view, parse_jacobian_block, serialize_band, serialize_structure_band,
-    stable_json, sysview, Wrt,
+    stable_json, sysview, Hoisted, Wrt,
 };
 use serde_json::Value;
 
@@ -150,6 +150,23 @@ fn block_goldens() {
             "block round trip: {name}"
         );
     }
+}
+
+#[test]
+fn hoisted_can_be_destructured() {
+    let file = load("bd_chem");
+    let sv = sysview(&file, None).unwrap();
+    let entries = jacobian_bands(&file, None, Wrt::States).unwrap();
+    let Hoisted {
+        obs,
+        obs_eqs,
+        axes,
+        coefs,
+    } = hoist_observed(&entries, &sv, 6).unwrap();
+    assert!(!obs.is_empty());
+    assert_eq!(obs.len(), obs_eqs.len());
+    assert!(!axes.is_empty());
+    assert_eq!(coefs.len(), entries.len());
 }
 
 #[test]

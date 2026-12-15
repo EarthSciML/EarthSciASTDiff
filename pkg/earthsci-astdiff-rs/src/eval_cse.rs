@@ -28,10 +28,11 @@ pub struct Hoisted {
     pub axes: Vec<(String, i64)>,
     /// The entries' coefficients, rewritten to read the hoisted observed.
     pub coefs: Vec<Expr>,
-    /// Each hoisted observed's definition at one cell, in the index names
-    /// it is read with (itself reading the others).
-    pub defs: HashMap<String, Expr>,
 }
+
+/// Each hoisted observed's definition at one cell, in the index names
+/// it is read with (itself reading the others).
+pub(crate) type Defs = HashMap<String, Expr>;
 
 fn template_refs(e: &Expr, acc: &mut HashSet<String>) {
     let Expr::Operator(n) = e else { return };
@@ -67,17 +68,17 @@ fn deref(e: &Expr, readmap: &HashMap<String, Expr>) -> Expr {
 /// every band that uses it (the caller then emits the plain document).
 pub fn hoist_observed(entries: &[JacEntry], sv: &SysView, min_nodes: usize) -> Option<Hoisted> {
     let bands: Vec<&Band> = entries.iter().map(|en| &en.band).collect();
-    hoist_observed_bands(&bands, sv, min_nodes)
+    hoist_observed_bands(&bands, sv, min_nodes).map(|(hoisted, _)| hoisted)
 }
 
 /// [`hoist_observed`] over borrowed bands, so a caller holding bands of
 /// another entry type (the second-order product document) need not copy
-/// them.
+/// them. Also returns the definitions used by product support tests.
 pub(crate) fn hoist_observed_bands(
     bands: &[&Band],
     sv: &SysView,
     min_nodes: usize,
-) -> Option<Hoisted> {
+) -> Option<(Hoisted, Defs)> {
     let coefs: Vec<Expr> = bands.iter().map(|b| b.coef.clone()).collect();
     // Hoisted names must be fresh in the derived model's variable namespace.
     let mut pfx = "Jcse".to_string();
@@ -275,11 +276,13 @@ pub(crate) fn hoist_observed_bands(
         ));
     }
     let coefs = rewritten.iter().map(|e| deref(e, &readmap)).collect();
-    Some(Hoisted {
-        obs,
-        obs_eqs,
-        axes,
-        coefs,
+    Some((
+        Hoisted {
+            obs,
+            obs_eqs,
+            axes,
+            coefs,
+        },
         defs,
-    })
+    ))
 }

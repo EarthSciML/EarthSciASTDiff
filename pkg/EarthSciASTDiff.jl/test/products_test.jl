@@ -366,13 +366,28 @@ end
     # observed, so the clamp's operand (holding 0.375) is written only where
     # `o` and the hoisted observed are defined and in the coefficient values.
     file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "product_support_hoisted.esm"))
-    for (doc, _) in (jvp_document(file), vjp_document(file), hvp_document(file; stages = 1))
+    hvp = hvp_document(file; stages = 1)
+    for (doc, _) in (jvp_document(file), vjp_document(file), hvp)
         m = only(values(doc["models"]))
         for eq in m["equations"]
             eq["lhs"] isa String && occursin("_support_", eq["lhs"]) || continue
             @test !occursin("0.375", stable_json(eq["rhs"]))
         end
         @test count("0.375", stable_json(doc)) <= 5
+    end
+
+    # At the fixture defaults, cells 1 and 3 are clamped and cell 2 is
+    # interior. Seed D(u) = v*o in each cell and differentiate along u.
+    # At cell 2, v*∂²o/∂u² = 1 and ∂o/∂u + v*∂²o/∂u∂v = 3.
+    # A clamped cell contributes zero even with a nonfinite direction.
+    for (doc, io) in (hvp, hvp_document(file; stages = 1, cse = false))
+        inputs = Dict(_doc_cell(io.mu[1], "u[$i]") => 1.0 for i in 1:3)
+        for (i, w) in enumerate((Inf, 1.0, Inf))
+            inputs[_doc_cell(io.w[1], "u[$i]")] = w
+        end
+        val = _eval_product(doc, io.model, Dict(), inputs, 0.0)
+        @test [val(_doc_cell(io.hvp, "u[$i]")) for i in 1:3] == [0.0, 1.0, 0.0]
+        @test [val(_doc_cell(io.hvp, "v[$i]")) for i in 1:3] == [0.0, 3.0, 0.0]
     end
 end
 

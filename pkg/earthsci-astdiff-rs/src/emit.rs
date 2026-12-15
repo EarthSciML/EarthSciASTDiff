@@ -11,7 +11,7 @@ use serde_json::{json, Map, Value};
 use crate::bands::{Band, Ctx};
 use crate::branches::canon_lits;
 use crate::clip::RIdx;
-use crate::eval_cse::hoist_observed_bands;
+use crate::eval_cse::{hoist_observed_bands, Defs};
 use crate::hashcons::{map_children_shared, StructIndex};
 use crate::helpers::{map_expr_children, ser_expr};
 use crate::jacobian::unsupported_derivative;
@@ -1975,8 +1975,8 @@ pub(crate) fn hoist(
     bands: &[&Band],
     cse: bool,
     cse_min_nodes: usize,
-) -> (Vec<Expr>, HashMap<String, Expr>) {
-    let Some(h) = cse
+) -> (Vec<Expr>, Defs) {
+    let Some((h, defs)) = cse
         .then(|| hoist_observed_bands(bands, sv, cse_min_nodes))
         .flatten()
     else {
@@ -2000,7 +2000,7 @@ pub(crate) fn hoist(
             eqs.push(json!({"lhs": nm, "rhs": rhs}));
         }
     }
-    (h.coefs, h.defs)
+    (h.coefs, defs)
 }
 
 /// The zero value of a variable of `shape` (§9.1): `0.0`, or a zero
