@@ -1,0 +1,33 @@
+{
+  "esm": "1.1.0",
+  "metadata": {"name": "ProductFilteredCondition"},
+  "index_sets": {"cell": {"kind": "interval", "size": 3}},
+  "models": {
+    "M": {
+      "variables": {
+        "x": {"type": "parameter", "shape": ["cell"], "default": [2.0, 0.0, 0.0]},
+        "y": {"type": "parameter", "shape": ["cell"], "default": [1.0, 1.0, 1.0]},
+        "u": {"type": "unknown", "shape": ["cell"], "default": 0.0},
+        "v": {"type": "unknown", "shape": ["cell"], "default": 0.0}
+      },
+      "equations": [
+        {"lhs": {"op": "D", "args": ["v"], "wrt": "t"}, "rhs": 0.0},
+        {"lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+          "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+            "ranges": {"i": {"from": "cell"}},
+            "filter": {"op": "!=", "args": ["i", 1]},
+            "expr": {"op": "ifelse", "args": [
+              {"op": ">", "args": [
+                {"op": "index", "args": ["x", {"op": "-", "args": ["i", 1]}]},
+                {"op": "index", "args": ["y", "i"]}
+              ]},
+              {"op": "+", "args": [
+                {"op": "index", "args": ["u", "i"]},
+                {"op": "*", "args": [2.0, {"op": "index", "args": ["v", "i"]}]}
+              ]}, 0.0
+            ]}
+          }}
+      ]
+    }
+  }
+}

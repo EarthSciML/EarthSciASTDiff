@@ -79,7 +79,18 @@ pub(crate) fn hoist_observed_bands(
     min_nodes: usize,
     support_conditions: Option<&[Expr]>,
 ) -> Option<(Hoisted, Defs)> {
-    let coefs: Vec<Expr> = bands.iter().map(|b| b.coef.clone()).collect();
+    // Keep a direct product's filtered coefficients inside their terms.
+    let inline = |b: &Band| support_conditions.is_some() && b.guard.is_some();
+    let coefs: Vec<Expr> = bands
+        .iter()
+        .map(|b| {
+            if inline(b) {
+                Expr::Integer(0)
+            } else {
+                b.coef.clone()
+            }
+        })
+        .collect();
     // Hoisted names must be fresh in the derived model's variable namespace.
     let mut pfx = "Jcse".to_string();
     while sv.variables.keys().any(|k| k.starts_with(&pfx)) {
@@ -276,7 +287,17 @@ pub(crate) fn hoist_observed_bands(
                                             "regions": regions, "values": values}),
         ));
     }
-    let coefs = rewritten.iter().map(|e| deref(e, &readmap)).collect();
+    let coefs = bands
+        .iter()
+        .zip(&rewritten)
+        .map(|(b, e)| {
+            if inline(b) {
+                b.coef.clone()
+            } else {
+                deref(e, &readmap)
+            }
+        })
+        .collect();
     Some((
         Hoisted {
             obs,

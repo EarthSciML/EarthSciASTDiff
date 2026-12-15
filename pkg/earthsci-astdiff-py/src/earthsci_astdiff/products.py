@@ -166,6 +166,7 @@ def _product_base(
         support_conditions = tuple(
             cond
             for en in (entries if support_entries is None else support_entries)
+            if en.band.guard is None
             for cond in _support_conditions(
                 _coefficient_support_expr(en.band.coef, en.band.coef, {})
             )
@@ -392,20 +393,24 @@ def _jvp_term(
     strong: bool = False,
     *,
     partial: bool = False,
+    defs=None,
 ):
     # `strong` in the coefficient (§9.1, guards), `partial` in the tangent
-    # read (§9.1, structural support).
+    # read (§9.1, structural support). Passing `defs` folds guards when
+    # forming a node's tangent.
     b = en.band
     shape_v = ctx.shapes.get(en.v) or []
 
     def read():
         return _sread(vin, [ser_expr(e) for e in b.cidx])
 
-    body = _sop("*", ser_expr(coef), read())
-    if partial:
-        body = _strong_zero(read(), body)
-    if strong:
-        body = _strong_zero(ser_expr(coef), body)
+    def leaf(x):
+        body = _sop("*", ser_expr(x), read())
+        if partial:
+            body = _strong_zero(read(), body)
+        return _strong_zero(ser_expr(x), body) if strong else body
+
+    body = leaf(coef) if defs is None else _guard_fold(leaf, b.coef, coef, defs)
     shape_u = ctx.shapes.get(en.u) or []
     if _has_names(b):
         conj = _where_conj(b) + _ghost_conjuncts(b, en.v, b.cidx, shape_v, wrt)
@@ -1140,7 +1145,7 @@ def _node(doc: dict, m: dict, sv: SysView, ctx, name: str, o: str, rhs) -> None:
     m["equations"].append({"lhs": name, "rhs": rhs})
 
 
-def _gather_sum(lst, coefs, ks, dir, axis, ctx, like: str, strong, partial):
+def _gather_sum(lst, coefs, ks, dir, axis, ctx, like: str, strong, partial, defs):
     """A tangent ``Σ a_k · dir[col_k]`` over a row's bands ``ks`` (indices
     into ``lst``, coefficients ``coefs``), written as §9.2 writes an output:
     ``dir(en)`` the name a column reads (an input or a node's tangent),
@@ -1156,6 +1161,7 @@ def _gather_sum(lst, coefs, ks, dir, axis, ctx, like: str, strong, partial):
             axis(en),
             strong(en),
             partial=en.v in partial,
+            defs=defs,
         )
         if t is not None:
             terms.append(t)
@@ -1179,8 +1185,8 @@ def _jvp_document(
     def axis(en):
         return "states" if pp.is_node(en.v) else wrt
 
-    # a tangent term reads no coefficient condition of its own (§9.1)
-    doc, m, ctx, coefs, _ = _product_base(
+    # Folding can reuse the coefficient's condition in the same term (§9.1).
+    doc, m, ctx, coefs, defs = _product_base(
         sv,
         "JvpEval",
         lst,
@@ -1205,7 +1211,7 @@ def _jvp_document(
 
     partial = _tangent_partial(lst, pp.nodes, byrow, ctx)
     for o in pp.nodes:
-        gs = _gather_sum(lst, coefs, byrow.get(o, []), dir, axis, ctx, o, strong, partial)
+        gs = _gather_sum(lst, coefs, byrow.get(o, []), dir, axis, ctx, o, strong, partial, defs)
         _node(doc, m, sv, ctx, vdot[o], o, gs)
 
     def term(k):
@@ -1491,7 +1497,7 @@ def _hvp_reverse(
             return vdot[i][en.v] if node1(en.v) else w[i][en.v]
 
         for o in tnodes:
-            gs = _gather_sum(sel, c1s, byrow.get(o, []), dir, axis, ctx, o, strong1, tpartial)
+            gs = _gather_sum(sel, c1s, byrow.get(o, []), dir, axis, ctx, o, strong1, tpartial, defs)
             _node(doc, m, sv, ctx, vdot[i][o], o, gs)
         for o in cnodes:
             terms = []

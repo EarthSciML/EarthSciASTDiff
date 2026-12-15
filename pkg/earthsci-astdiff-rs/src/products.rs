@@ -445,6 +445,9 @@ fn product_base_reads<'s, 'a>(
     if opts.cse {
         let defs = Defs::new();
         for b in support_bands.unwrap_or_default() {
+            if b.guard.is_some() {
+                continue;
+            }
             if let Some(mask) = coefficient_support_expr(&b.coef, &b.coef, &defs) {
                 support_conditions(&mut conditions, &mask);
             }
@@ -766,6 +769,8 @@ fn term_faq(
 
 /// `strong`: the term is strong in the coefficient (§9.1, guards);
 /// `partial`: in the tangent read (§9.1, structural support).
+/// Passing `defs` folds guards when forming a node's tangent.
+#[allow(clippy::too_many_arguments)]
 fn jvp_term(
     en: &JacEntry,
     coef: &Expr,
@@ -774,17 +779,25 @@ fn jvp_term(
     wrt: Wrt,
     strong: bool,
     partial: bool,
+    defs: Option<&Defs>,
 ) -> R<Option<Value>> {
     let b = &en.band;
     let shape_v = shape_of(ctx, &en.v);
     let read = || sread(vin, ser_all(&b.cidx));
-    let mut body = sop("*", vec![ser_expr(coef), read()]);
-    if partial {
-        body = strong_zero(read(), body);
-    }
-    if strong {
-        body = strong_zero(ser_expr(coef), body);
-    }
+    let leaf = |x: &Expr| {
+        let mut body = sop("*", vec![ser_expr(x), read()]);
+        if partial {
+            body = strong_zero(read(), body);
+        }
+        if strong {
+            body = strong_zero(ser_expr(x), body);
+        }
+        body
+    };
+    let body = match defs {
+        Some(defs) => guard_fold(&leaf, &b.coef, coef, defs),
+        None => leaf(coef),
+    };
     let shape_u = shape_of(ctx, &en.u);
     let val = if has_names(b) {
         let mut conj = where_conj(b);
@@ -1951,6 +1964,7 @@ fn gather_sum(
     like: &str,
     strong: impl Fn(&JacEntry) -> bool,
     partial: &HashSet<String>,
+    defs: &Defs,
 ) -> R<Value> {
     let mut terms = Vec::new();
     for &k in ks {
@@ -1964,6 +1978,7 @@ fn gather_sum(
             axis,
             strong(en),
             partial.contains(&en.v),
+            Some(defs),
         )? {
             terms.push(t);
         }
@@ -2055,8 +2070,8 @@ fn jvp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, 
     for (k, en) in list.iter().enumerate() {
         byrow.entry(en.u.as_str()).or_default().push(k);
     }
-    // a tangent term reads no coefficient condition of its own (§9.1)
-    let (mut d, coefs, _) =
+    // Folding can reuse the coefficient's condition in the same term (§9.1).
+    let (mut d, coefs, defs) =
         product_base(sv, model, &bands, opts, Some(pp.st.ctx.clone()), Some(&[]))?;
     let mut taken = doc_names(&d.doc, &d.model);
     let vin: IoMap = column_vars(sv, wrt, opts.forcing)?
@@ -2098,6 +2113,7 @@ fn jvp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, 
             o,
             |en| strong_gather(pp, en),
             &partial,
+            &defs,
         )?;
         d.node(&vdot[o], o, rhs);
     }
@@ -2112,6 +2128,7 @@ fn jvp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, 
             axis,
             strong_gather(pp, list[k]),
             partial.contains(&list[k].v),
+            None,
         )
     })?;
     let io = JvpIo {
@@ -2665,7 +2682,7 @@ fn hvp_reverse(
         };
         for o in &tnodes {
             let ks = byrow.get(o.as_str()).map_or(&[][..], Vec::as_slice);
-            let rhs = gather_sum(&sel_e, c1s, ks, dir, &d.ctx, o, strong1, &tpartial)?;
+            let rhs = gather_sum(&sel_e, c1s, ks, dir, &d.ctx, o, strong1, &tpartial, &defs)?;
             d.node(&vdot[i][o.as_str()], o, rhs);
         }
         for o in &cnodes {
@@ -3175,8 +3192,17 @@ fn jvp_sweeps(
     d.outputs(&out, &owner, |k, ctx| {
         let en = &rows[k];
         match vdot.get(&en.v) {
-            Some(nm) => jvp_term(en, &coefs[k], nm, ctx, Wrt::States, false, false),
-            None => jvp_term(en, &coefs[k], io_name(&vin, &en.v)?, ctx, wrt, false, false),
+            Some(nm) => jvp_term(en, &coefs[k], nm, ctx, Wrt::States, false, false, None),
+            None => jvp_term(
+                en,
+                &coefs[k],
+                io_name(&vin, &en.v)?,
+                ctx,
+                wrt,
+                false,
+                false,
+                None,
+            ),
         }
     })?;
     let io = JvpIo {

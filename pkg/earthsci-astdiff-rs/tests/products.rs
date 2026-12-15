@@ -940,6 +940,42 @@ fn folded_guard_is_zero_over_a_nonfinite_cotangent() {
 }
 
 #[test]
+fn inactive_coefficient_guards_zero_intermediate_tangents() {
+    let file = load("product_guarded_tangent");
+    let sv = sysview(&file, None).unwrap();
+    let opts = ProductOptions::default();
+    let (doc, io) = jvp_document_view(&sv, Wrt::States, &opts).unwrap();
+    let inputs = HashMap::from([(io.v["u"].clone(), 1.0)]);
+    for (u, want) in [(0.5, 0.0), (4.0, 0.5)] {
+        let val = eval_product(&doc, &io.model, &json!({"u": u}), &inputs, None, 0.0);
+        assert_eq!(val(&io.jvp["r"]), want);
+    }
+    for form in [HvpForm::Contract, HvpForm::Symmetric] {
+        let (doc, io) = hvp_document_view(&sv, SS, 1, form, &opts).unwrap();
+        let inputs = HashMap::from([(io.mu[0]["r"].clone(), 1.0), (io.w[0]["u"].clone(), 1.0)]);
+        for (u, want) in [(0.5, 0.0), (4.0, 0.25)] {
+            let val = eval_product(&doc, &io.model, &json!({"u": u}), &inputs, None, 0.0);
+            assert_eq!(val(&io.hvp["v"]), want);
+        }
+    }
+}
+
+#[test]
+fn vjp_keeps_shared_coefficient_conditions_inside_band_filters() {
+    let file = load("product_filtered_condition");
+    let sv = sysview(&file, None).unwrap();
+    let (doc, io) = vjp_document_view(&sv, Wrt::States, &ProductOptions::default()).unwrap();
+    let inputs = (1..=3)
+        .map(|i| (doc_cell(&io.lam, &format!("u[{i}]")), 1.0))
+        .collect();
+    let val = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+    for (name, expected) in [("u", [0.0, 1.0, 0.0]), ("v", [0.0, 2.0, 0.0])] {
+        let got = [1, 2, 3].map(|i| val(&doc_cell(&io.vjp, &format!("{name}[{i}]"))));
+        assert_eq!(got, expected);
+    }
+}
+
+#[test]
 fn direct_jvp_only_counts_emitted_support_tests() {
     let file = load("product_support_guards");
     let sv = sysview(&file, Some("Direct")).unwrap();

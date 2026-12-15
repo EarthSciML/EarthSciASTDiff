@@ -112,6 +112,7 @@ function _product_base(
     support_conditions = intermediates ? nothing : ASTExpr[]
     if cse && support_conditions !== nothing
         for en in support_entries
+            en.band.guard === nothing || continue
             mask = _coefficient_support_expr(en.band.coef)
             _support_conditions!(support_conditions, mask)
         end
@@ -358,17 +359,21 @@ end
 # ── Jv (§9.2) ───────────────────────────────────────────────────────────────
 
 # `strong` in the coefficient (§9.1, guards), `partial` in the tangent read
-# (§9.1, structural support).
+# (§9.1, structural support). Passing `defs` folds guards when forming a
+# node's tangent.
 function _jvp_term(
         en::JacEntry, coef::ASTExpr, vin::String, ctx, wrt::Symbol;
-        strong::Bool = false, partial::Bool = false
+        strong::Bool = false, partial::Bool = false, defs = nothing
     )
     b = en.band
     shape_v = get(ctx.shapes, en.v, Int[])
     read() = _sread(vin, Any[_ser_expr(e) for e in b.cidx])
-    body = _sop("*", _ser_expr(coef), read())
-    partial && (body = _strong_zero(read(), body))
-    strong && (body = _strong_zero(_ser_expr(coef), body))
+    function leaf(x)
+        body = _sop("*", _ser_expr(x), read())
+        partial && (body = _strong_zero(read(), body))
+        return strong ? _strong_zero(_ser_expr(x), body) : body
+    end
+    body = defs === nothing ? leaf(coef) : _guard_fold(leaf, b.coef, coef, defs)
     shape_u = get(ctx.shapes, en.u, Int[])
     val = if _has_names(b)
         conj = vcat(_where_conj(b), _ghost_conjuncts(b, en.v, b.cidx, shape_v, wrt))
@@ -1007,11 +1012,11 @@ end
 # A tangent `Σ a_k · dir[col_k]` over a row's bands `ks` (indices into `list`,
 # coefficients `coefs`), written as §9.2 writes an output: `dir(en)` the name
 # a column reads (an input or a node's tangent), `axis(en)` its ghost rule.
-function _gather_sum(list, coefs, ks, dir, axis, ctx, like::String, strong, partial)
+function _gather_sum(list, coefs, ks, dir, axis, ctx, like::String, strong, partial, defs)
     terms = Any[]
     for k in ks
         en = list[k]
-        t = _jvp_term(en, coefs[k], dir(en), ctx, axis(en); strong = strong(en), partial = en.v in partial)
+        t = _jvp_term(en, coefs[k], dir(en), ctx, axis(en); strong = strong(en), partial = en.v in partial, defs)
         t === nothing || push!(terms, t)
     end
     return isempty(terms) ? _zeros(ctx, like) : _sfold("+", terms)
@@ -1026,7 +1031,7 @@ function _jvp_document(sv::SysView, pp::_ProductPass, forcing; cse::Bool = true,
         push!(get!(byrow, en.u, Int[]), k)
     end
     axis(en) = _is_node(pp, en.v) ? :states : wrt
-    # a tangent term reads no coefficient condition of its own (§9.1)
+    # Folding can reuse the coefficient's condition in the same term (§9.1).
     doc, m, ctx, coefs, defs = _product_base(
         sv, "JvpEval", list, cse, cse_min_nodes; ctx = pp.st.ctx, intermediates = false,
         support_entries = JacEntry[]
@@ -1042,7 +1047,7 @@ function _jvp_document(sv::SysView, pp::_ProductPass, forcing; cse::Bool = true,
     strong(en) = _strong_gather(pp, en)
     partial = _tangent_partial(list, pp.nodes, byrow, ctx)
     for o in pp.nodes
-        _node!(doc, m, sv, ctx, vdot[o], o, _gather_sum(list, coefs, get(byrow, o, Int[]), dir, axis, ctx, o, strong, partial))
+        _node!(doc, m, sv, ctx, vdot[o], o, _gather_sum(list, coefs, get(byrow, o, Int[]), dir, axis, ctx, o, strong, partial, defs))
     end
     nr = length(pp.rows)
     _outputs!(
@@ -1281,7 +1286,7 @@ function _hvp_reverse(
     for i in 1:stages
         dir(en) = node1(en.v) ? vdot[i][en.v] : w[i][en.v]
         for o in tnodes
-            _node!(doc, m, sv, ctx, vdot[i][o], o, _gather_sum(sel, c1s, get(byrow, o, Int[]), dir, axis1, ctx, o, strong1, tpartial))
+            _node!(doc, m, sv, ctx, vdot[i][o], o, _gather_sum(sel, c1s, get(byrow, o, Int[]), dir, axis1, ctx, o, strong1, tpartial, defs))
         end
         for o in cnodes
             terms = Any[]

@@ -2575,11 +2575,11 @@ literal-zero branch) contributes exactly zero, even where another factor
 of the term is infinite or NaN. No support observed is written; two rules
 keep the guarantee.
 
-*Folded guards.* A term read from a cotangent (§9.3's `a · λ` for a node's
-cotangent and an output, each term of an adjoint definition, §9.4's
-second-order and back terms) whose band
-coefficient holds a guard (the rule of "Guards" above) is written with the
-guard folded in: the term with the guard's own branches,
+*Folded guards.* A term forming a node's tangent (§9.2's `a · v`) or a term
+read from a cotangent (§9.3's `a · λ` for a node's cotangent and an output,
+each term of an adjoint definition, §9.4's second-order and back terms)
+whose band coefficient holds a guard (the rule of "Guards" above) is
+written with the guard folded in: the term with the guard's own branches,
 `ifelse(c, a, 0) · λ` written `ifelse(c, a · λ, 0)`. A guard that is a
 factor of a product, the operand of a negation or a quotient's numerator
 takes the whole term into its branches, guards of later factors folded in
@@ -2596,8 +2596,8 @@ an operand's for a negation or quotient). The conditions are written as
 the hoisted coefficient writes them (§8.1): where the coefficient reads a
 hoisted observed for the condition, or for a subtree holding the guard, the
 test reads that observed, or follows its definition to the condition, and
-each live branch is the term as written. A tangent term (§9.2) keeps its
-strong zero in the coefficient ("Guards").
+each live branch is the term as written. In a live branch, a tangent term
+that reads a node keeps its strong zero in the coefficient ("Guards").
 
 *Nodes without full support.* A node has **full support** when one of the
 bands onto it covers every cell of its extents with no guard, no `where`,
@@ -2632,14 +2632,16 @@ out. The strong zero is a value test: on a live cell whose tangent or
 cotangent is exactly zero the term is zero where the unfolded product would
 be NaN, as for a guard's strong zero.
 
-Product CSE counts the unconditional condition reads of the support a
-cotangent term's coefficient is folded or tested on (the conditions of
-`s` above, every band of a §9.3 or §9.4 document) as additional uses, even
-when the enclosing guard has been extracted; a tangent term reads none. A
-subtree reached only through a lazy operand of an `ifelse`, `and` or `or`
-in any coefficient that uses it stays inline. For a condition read by
-multiple support tests, the size threshold counts the condition's AST
-nodes plus the `ifelse` and its two branch slots.
+A direct band's `where` filter can protect coefficient reads, so its
+coefficient stays inline inside the filtered product term. For unfiltered
+bands of a §9.3 or §9.4 document, product CSE counts the unconditional
+condition reads of the coefficient's support (the conditions of `s` above)
+as additional uses, even when the enclosing guard has been extracted. JVP
+applies no additional condition-use counts. A subtree reached only through
+a lazy operand of an `ifelse`, `and` or `or` in any coefficient that uses it
+stays inline. For a condition read by multiple support tests, the size
+threshold counts the condition's AST nodes plus the `ifelse` and its two
+branch slots.
 
 This is reverse accumulation (forward accumulation for `Jv`): each node's
 cotangent is formed once, from its readers' bands and cotangents, so the

@@ -567,6 +567,29 @@ def test_product_folded_guard(valid_dir):
         assert [val(io["hvp"]["u"] + f"[{i}]") for i in (1, 2)] == [0.0, 2.0]
 
 
+def test_inactive_coefficient_guards_zero_intermediate_tangents(valid_dir):
+    file = ea.load_path(valid_dir / "product_guarded_tangent.esm")
+    doc, io = jvp_document(file)
+    for u, want in ((0.5, 0.0), (4.0, 0.5)):
+        val = _eval_product(doc, io["model"], {"u": u}, {io["v"]["u"]: 1.0}, 0.0)
+        assert val(io["jvp"]["r"]) == want
+    for form in ("contract", "symmetric"):
+        doc, io = hvp_document(file, 1, form=form)
+        inputs = {io["mu"][0]["r"]: 1.0, io["w"][0]["u"]: 1.0}
+        for u, want in ((0.5, 0.0), (4.0, 0.25)):
+            val = _eval_product(doc, io["model"], {"u": u}, inputs, 0.0)
+            assert val(io["hvp"]["v"]) == want
+
+
+def test_vjp_keeps_shared_coefficient_conditions_inside_band_filters(valid_dir):
+    file = ea.load_path(valid_dir / "product_filtered_condition.esm")
+    doc, io = vjp_document(file)
+    inputs = {_doc_cell(io["lam"], f"u[{i}]"): 1.0 for i in (1, 2, 3)}
+    val = _eval_product(doc, io["model"], {}, inputs, 0.0)
+    assert [val(_doc_cell(io["vjp"], f"u[{i}]")) for i in (1, 2, 3)] == [0.0, 1.0, 0.0]
+    assert [val(_doc_cell(io["vjp"], f"v[{i}]")) for i in (1, 2, 3)] == [0.0, 2.0, 0.0]
+
+
 @needs_esm26
 def test_mixed_product_does_not_differentiate_unrelated_state_rows(valid_dir):
     file = ea.load_path(valid_dir / "product_mixed_gamma.esm")

@@ -432,6 +432,32 @@ end
     end
 end
 
+@testset "inactive coefficient guards zero intermediate tangents" begin
+    file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "product_guarded_tangent.esm"))
+    doc, io = jvp_document(file)
+    for (u, want) in ((0.5, 0.0), (4.0, 0.5))
+        val = _eval_product(doc, io.model, Dict("u" => u), Dict(io.v["u"] => 1.0), 0.0)
+        @test val(io.jvp["r"]) == want
+    end
+    for form in (:contract, :symmetric)
+        hdoc, hio = hvp_document(file; stages = 1, form)
+        inputs = Dict(only(hio.mu)["r"] => 1.0, only(hio.w)["u"] => 1.0)
+        for (u, want) in ((0.5, 0.0), (4.0, 0.25))
+            val = _eval_product(hdoc, hio.model, Dict("u" => u), inputs, 0.0)
+            @test val(hio.hvp["v"]) == want
+        end
+    end
+end
+
+@testset "VJP keeps shared coefficient conditions inside band filters" begin
+    file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "product_filtered_condition.esm"))
+    doc, io = vjp_document(file)
+    inputs = Dict(io.lam["u"] * "[$i]" => 1.0 for i in 1:3)
+    val = _eval_product(doc, io.model, Dict(), inputs, 0.0)
+    @test [val(io.vjp["u"] * "[$i]") for i in 1:3] == [0.0, 1.0, 0.0]
+    @test [val(io.vjp["v"] * "[$i]") for i in 1:3] == [0.0, 2.0, 0.0]
+end
+
 @testset "support tests share a condition inside a hoisted guard" begin
     file = fixture("semiring_reduce.esm")
     # The filtered min used by the whole-guard coefficient and by both
