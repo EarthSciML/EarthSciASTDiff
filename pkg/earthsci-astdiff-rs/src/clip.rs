@@ -634,6 +634,7 @@ type IndexBounds = (i64, i64, bool, Vec<String>);
 pub(crate) enum IndexBoundsError {
     Unknown,
     Overflow,
+    Inexact,
 }
 
 /// Bounds when they can be proved and represented as `i64` endpoints.
@@ -649,9 +650,35 @@ pub(crate) fn checked_index_bounds(
     e: &Expr,
     bx: &HashMap<String, (i64, i64)>,
 ) -> Result<IndexBounds, IndexBoundsError> {
+    index_bounds_with(e, bx, &mut |_, _| {})
+}
+
+/// Also prove that every operand and intermediate result fits in the
+/// evaluator's range of consecutive, exactly representable integers.
+pub(crate) fn exact_index_bounds(
+    e: &Expr,
+    bx: &HashMap<String, (i64, i64)>,
+    max_exact: i64,
+) -> Result<IndexBounds, IndexBoundsError> {
+    let mut exact = true;
+    let bounds = index_bounds_with(e, bx, &mut |lo, hi| {
+        exact &= lo >= -max_exact && hi <= max_exact;
+    })?;
+    if exact {
+        Ok(bounds)
+    } else {
+        Err(IndexBoundsError::Inexact)
+    }
+}
+
+fn index_bounds_with(
+    e: &Expr,
+    bx: &HashMap<String, (i64, i64)>,
+    visit: &mut impl FnMut(i64, i64),
+) -> Result<IndexBounds, IndexBoundsError> {
     use IndexBoundsError::{Overflow, Unknown};
 
-    match e {
+    let bounds = match e {
         Expr::Integer(n) => Ok((*n, *n, true, Vec::new())),
         Expr::Number(x) if x.fract() == 0.0 => {
             // `i64::MAX as f64` rounds to 2^63, so the upper bound is exclusive.
@@ -666,17 +693,15 @@ pub(crate) fn checked_index_bounds(
             .ok_or(Unknown),
         Expr::Operator(nd) if matches!(nd.op.as_str(), "+" | "-" | "*") => {
             let (first, rest) = nd.args.split_first().ok_or(Unknown)?;
-            let (mut lo, mut hi, mut ex, mut ns) = checked_index_bounds(first, bx)?;
+            let (mut lo, mut hi, mut ex, mut ns) = index_bounds_with(first, bx, visit)?;
             if nd.op == "-" && rest.is_empty() {
-                return Ok((
+                (lo, hi) = (
                     hi.checked_neg().ok_or(Overflow)?,
                     lo.checked_neg().ok_or(Overflow)?,
-                    ex,
-                    ns,
-                ));
+                );
             }
             for part in rest {
-                let (plo, phi, pex, pns) = checked_index_bounds(part, bx)?;
+                let (plo, phi, pex, pns) = index_bounds_with(part, bx, visit)?;
                 match nd.op.as_str() {
                     "+" => {
                         lo = lo.checked_add(plo).ok_or(Overflow)?;
@@ -698,6 +723,8 @@ pub(crate) fn checked_index_bounds(
                         (lo, hi) = (*c.iter().min().unwrap(), *c.iter().max().unwrap());
                     }
                 }
+                // An n-ary arithmetic node evaluates as a left fold.
+                visit(lo, hi);
                 ex &= pex;
                 ns.extend(pns);
             }
@@ -705,5 +732,7 @@ pub(crate) fn checked_index_bounds(
             Ok((lo, hi, ex && unique, ns))
         }
         _ => Err(Unknown),
-    }
+    }?;
+    visit(bounds.0, bounds.1);
+    Ok(bounds)
 }

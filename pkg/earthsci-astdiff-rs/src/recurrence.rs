@@ -24,7 +24,9 @@ use earthsci_ast::{Expr, ExpressionNode};
 
 use crate::bands::{merge_bands, normalize_band, range_of, subst_free, Band, BandError, Ctx};
 use crate::branches::{canon_lits, simp, SimpMemo};
-use crate::clip::{checked_index_bounds, index_bounds, index_box, IndexBoundsError, RIdx};
+use crate::clip::{
+    checked_index_bounds, exact_index_bounds, index_bounds, index_box, IndexBoundsError, RIdx,
+};
 use crate::helpers::{free_vars, mul, op};
 use crate::inline::{all_names, binders};
 use crate::jacobian::JacEntry;
@@ -419,6 +421,17 @@ fn recognize_group(
         ))
     };
     let names: HashSet<&str> = g.iter().map(String::as_str).collect();
+    // The source group can use a member's precision override. The emitted
+    // sweeps can use the document default, so prove exactness in both.
+    let (precision, max_exact) = if sv.domain.and_then(|d| d.element_type.as_deref())
+        == Some("Float32")
+        || g.iter()
+            .any(|v| sv.variables.get(v).and_then(|v| v.element_type.as_deref()) == Some("Float32"))
+    {
+        ("f32", 1i64 << f32::MANTISSA_DIGITS)
+    } else {
+        ("f64", 1i64 << f64::MANTISSA_DIGITS)
+    };
     // the group's frame: its output indices and their ranges
     let mut frame: Option<Frame> = None;
     let mut dims: Vec<usize> = Vec::new();
@@ -521,13 +534,24 @@ fn recognize_group(
                         }
                     }
                 }
-                let lag_bounds = axis_lag(&fr[m], &args[m], &bounds)
-                    .and_then(|l| checked_index_bounds(&l, &bounds));
+                // Removing the frame term can cancel rounded operations in
+                // the source or create new intermediate values in the lag.
+                let lag_bounds = exact_index_bounds(&args[m], &bounds, max_exact)
+                    .and_then(|_| axis_lag(&fr[m], &args[m], &bounds))
+                    .and_then(|l| exact_index_bounds(&l, &bounds, max_exact));
                 match lag_bounds {
                     Ok((lo, _, _, _)) if lo >= 1 => {}
                     Err(IndexBoundsError::Overflow) => {
                         return Err(fail(format!(
-                            "`{v}` reads peer `{t}` at a lag along `{}` whose bounds overflow i64",
+                            "`{v}` reads peer `{t}` along `{}` with subscript or lag bounds \
+                             that overflow i64",
+                            fr[m]
+                        )));
+                    }
+                    Err(IndexBoundsError::Inexact) => {
+                        return Err(fail(format!(
+                            "`{v}` reads peer `{t}` along `{}` with subscript or lag arithmetic \
+                             that is not provably exact in {precision}",
                             fr[m]
                         )));
                     }
@@ -932,7 +956,7 @@ fn axis_affine(
 }
 
 /// Extract `k - subscript` without simplification so recognition can check
-/// the original integer arithmetic for overflow.
+/// the lag's intermediate arithmetic before folding it.
 fn axis_lag(
     k: &str,
     c: &Expr,

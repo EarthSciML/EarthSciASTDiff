@@ -1436,11 +1436,13 @@ moves along that dimension only — no member may be read bare, and the
 same-cell reads between members MUST be acyclic; otherwise the group is
 refused, naming it and §4.3.1.2. Every peer read MUST use exactly the bare
 frame symbols for a same-cell read or have a lag of at least 1 throughout
-its scoped index ranges. A band of a member's definition whose column is
-another member is a **peer band**. Its sweep term reads the peer's sweep
-variable at `k − ℓ`, or at the frame itself (no condition) for a same-cell
-read. The Rust binding requires a declared shape for recurrence members
-and rejects joined bands carried by the recurrence.
+its scoped index ranges. Before normalizing an offset peer read, the Rust
+binding must prove that the subscript and extracted lag use exact integer
+arithmetic in the evaluator's working precision. A band of a member's
+definition whose column is another member is a **peer band**. Its sweep term
+reads the peer's sweep variable at `k − ℓ`, or at the frame itself (no
+condition) for a same-cell read. The Rust binding requires a declared shape
+for recurrence members and rejects joined bands carried by the recurrence.
 
 The transfer of a group is a block matrix: one variable `T_PQ` per ordered
 member pair, `∂P[o, k] / ∂(source of Q at [o, j])`, named `_tr_<P>_<Q>`

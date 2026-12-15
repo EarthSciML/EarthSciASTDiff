@@ -703,6 +703,96 @@ fn a_nested_affine_peer_subscript_is_recognized() {
     }
 }
 
+/// A six-cell group with its peer read guarded to the last three cells.
+fn lag_three_group(pos: Value) -> Value {
+    let mut doc = peer_group(def(
+        "a",
+        o(
+            "ifelse",
+            vec![
+                o("<=", vec![json!("k"), json!(3)]),
+                json!(0),
+                ix("b", vec![pos]),
+            ],
+        ),
+    ));
+    doc["index_sets"]["lev"]["size"] = json!(6);
+    doc
+}
+
+fn lag_three_with_cancellation(m: i64) -> Value {
+    lag_three_group(o(
+        "-",
+        vec![
+            o("-", vec![o("+", vec![json!("k"), json!(m)]), json!(m)]),
+            json!(3),
+        ],
+    ))
+}
+
+#[test]
+fn a_peer_subscript_that_can_round_is_refused() {
+    let m = 1i64 << 53;
+    jacobian_bands(
+        &file(&lag_three_with_cancellation(m - 6)),
+        None,
+        Wrt::States,
+    )
+    .unwrap();
+    let doc = lag_three_with_cancellation(m);
+    if evaluates_groups() {
+        let fd = central(&doc, &env(6));
+        // 5 + 2^53 rounds down, so row 5 reads b[1] instead of b[2].
+        assert!((fd[&("x[5]".into(), "x[1]".into())] - 1.0).abs() < 1e-7);
+        assert_eq!(fd[&("x[5]".into(), "x[2]".into())], 0.0);
+    }
+    // An n-ary sum also rounds after its first addition.
+    let nary = lag_three_group(o("+", vec![json!("k"), json!(m), json!(-m), json!(-3)]));
+    for doc in [doc, nary] {
+        let err = jacobian_bands(&file(&doc), None, Wrt::States).unwrap_err();
+        assert!(
+            err.0.contains("`a`")
+                && err.0.contains("`b`")
+                && err.0.contains("exact in f64")
+                && err.0.contains("§4.3.1.2"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn the_extracted_lag_must_also_be_exact() {
+    let m = 1i64 << 53;
+    // ((k - M) - 1) + (M - 2) is exact for k in 1..=6, but removing
+    // k from the subscript would compute -M - 1 in the extracted offset.
+    let doc = lag_three_group(o(
+        "+",
+        vec![
+            o("-", vec![o("-", vec![json!("k"), json!(m)]), json!(1)]),
+            json!(m - 2),
+        ],
+    ));
+    let err = jacobian_bands(&file(&doc), None, Wrt::States).unwrap_err();
+    assert!(err.0.contains("exact in f64"), "{err}");
+}
+
+#[test]
+fn peer_subscripts_respect_float32_precision() {
+    let doc = lag_three_with_cancellation(1i64 << 24);
+    jacobian_bands(&file(&doc), None, Wrt::States).unwrap();
+
+    let mut domain = doc.clone();
+    domain["domain"] = json!({"element_type": "Float32"});
+    let mut members = doc;
+    for v in ["a", "b"] {
+        members["models"]["R"]["variables"][v]["element_type"] = json!("Float32");
+    }
+    for doc in [domain, members] {
+        let err = jacobian_bands(&file(&doc), None, Wrt::States).unwrap_err();
+        assert!(err.0.contains("exact in f32"), "{err}");
+    }
+}
+
 #[test]
 fn overflowing_peer_lag_bounds_return_an_error_even_for_an_unused_group() {
     let mut a = def(
