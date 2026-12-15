@@ -393,3 +393,147 @@ end
     val = _eval_product(doc, io.model, Dict(), Dict(io.lam["u"] * "[$i]" => 1.0 for i in 1:3), 0.0)
     @test [val(io.vjp["u"] * "[$i]") for i in 1:3] == [0.0, 12.0, 27.0]
 end
+
+# A stencil definition applied to several fields (spec §3.6, §9.1 use nodes,
+# §9.3 adjoint terms): the `Jᵀλ` document reads each use through the
+# definition's adjoint definition, written once, and gives the sums of the
+# composed form.
+@testset "Jᵀλ through use nodes and adjoint definitions" begin
+    flat = EarthSciAST.flatten(fixture("coupled_chem_advection.esm"))
+    sv = sysview(flat)
+    for wrt in (:states, :parameters)
+        tag = wrt == :states ? "" : ".$wrt"
+        doc, io = vjp_document(flat; wrt = wrt)
+        s = stable_json(doc)
+        @test s == read(joinpath(_PRODUCT_DIR, "coupled_chem_advection$tag.vjp.evaldoc.json"), String)
+        @test occursin("central_grad_lon_zero_grad_bc.vjp_", s)
+        @test occursin("_vbar_central_grad_lon_zero_grad_bc_use1", s)
+        # an adjoint definition is regenerated from its name alone, as a
+        # fresh view of the system reads it
+        ops = doc["models"][io.model]["operators"]
+        L = sysview(EarthSciAST.flatten(fixture("coupled_chem_advection.esm"))).refs
+        for n in keys(ops)
+            occursin(".vjp_", n) || continue
+            d = EarthSciASTDiff._def!(L, n)
+            @test stable_json(d.entry) == stable_json(ops[n])
+        end
+        # the composed form (no use nodes) of the same pass; the parameter
+        # axis's outputs read the stencil's value inside a reduction, which
+        # the interpreter does not lift, so its values are checked on the
+        # states axis only
+        wrt == :states || continue
+        info = EarthSciASTDiff._rec_info(sv)
+        pp = EarthSciASTDiff._product_pass(sv, wrt, nothing, info; uses = false)
+        cdoc, cio = EarthSciASTDiff._vjp_document(sv, pp, nothing)
+        @test !occursin(".vjp_", stable_json(cdoc))
+        g = EarthSciASTDiff.JSON3.read(read(joinpath(_PRODUCT_DIR, "coupled_chem_advection.jvals.json"), String))
+        rows = _rowcells(g)
+        λ = Dict(r => sin(0.7 * k + 0.4) for (k, r) in enumerate(rows))
+        vals = map(((doc, io), (cdoc, cio))) do (d, i)
+            _eval_product(d, i.model, g.u, Dict(_doc_cell(i.lam, r) => x for (r, x) in λ), Float64(g.t))
+        end
+        cols = rows
+        for c in cols
+            @test isapprox(vals[1](_doc_cell(io.vjp, c)), vals[2](_doc_cell(cio.vjp, c)); rtol = 1.0e-12, atol = 1.0e-14)
+        end
+        # and Jᵀλ of the value golden
+        J = Dict{Tuple{String, String}, Float64}()
+        for (r, c, v) in g.entries
+            J[(String(r), String(c))] = get(J, (String(r), String(c)), 0.0) + v
+        end
+        for c in cols
+            want = sum((get(J, (r, c), 0.0) * λ[r] for r in rows); init = 0.0)
+            @test isapprox(vals[1](_doc_cell(io.vjp, c)), want; rtol = 1.0e-10, atol = 1.0e-13)
+        end
+    end
+end
+
+@testset "adjoint support omits normalized zero bands" begin
+    path = joinpath(_PRODUCT_DIR, "..", "valid", "adjoint_zero_band.esm")
+    source = EarthSciASTDiff.JSON3.read(read(path, String), Dict{String, Any})
+    body = source["models"]["M"]["operators"]["Gate"]["body"]
+    for all_zero in (false, true)
+        all_zero && (body["values"][2] = 0.0)
+        file = EarthSciAST.load_string(stable_json(source))
+        doc, io = vjp_document(file; cse = false)
+        val = _eval_product(doc, io.model, Dict(), Dict(io.lam["u"] * "[$i]" => 2.0 for i in 1:2), 0.0)
+        @test [val(io.vjp["u"] * "[$i]") for i in 1:2] == [0.0, all_zero ? 0.0 : 0.5]
+        ops = get(doc["models"][io.model], "operators", Dict())
+        if all_zero
+            @test !haskey(ops, "Gate.vjp_x@2")
+        else
+            @test ops["Gate.vjp_x@2"]["body"]["regions"] == [[[1, 2]], [[2, 2]]]
+        end
+    end
+end
+
+@testset "adjoint use preserves support under coefficient bindings" begin
+    path = joinpath(_PRODUCT_DIR, "..", "valid", "adjoint_bound_zero.esm")
+    source = EarthSciASTDiff.JSON3.read(read(path, String), Dict{String, Any})
+    model = source["models"]["M"]
+    bindings = model["equations"][2]["rhs"]["bindings"]
+    gate = Dict("op" => "ifelse", "args" => [Dict("op" => ">", "args" => ["q", 0]), 2, 0])
+    for (s, q, want, use_adjoint) in (
+            (0, 0, 0.0, false),
+            (Dict("op" => "-", "args" => [1, 1]), 0, 0.0, false),
+            (2, 0, Inf, true),
+            (Dict("op" => "/", "args" => [0, 0]), 0, NaN, true),
+            (gate, 0, 0.0, false),
+            (gate, 1, Inf, false),
+        )
+        bindings["s"] = s
+        model["variables"]["q"]["default"] = q
+        file = EarthSciAST.load_string(stable_json(source))
+        doc, io = vjp_document(file; cse = false)
+        u2 = isnan(want) ? 4.0 : 0.0  # Isolate NaN from the quotient with a finite sqrt derivative.
+        val = _eval_product(doc, io.model, Dict("u[2]" => u2), Dict(io.lam["u"] * "[$i]" => 2.0 for i in 1:2), 0.0)
+        @test val(io.vjp["u"] * "[1]") == 0.0
+        @test isequal(val(io.vjp["u"] * "[2]"), want)
+        ops = get(doc["models"][io.model], "operators", Dict())
+        @test any(n -> startswith(n, "Gate.vjp_x"), keys(ops)) == use_adjoint
+    end
+end
+
+@testset "adjoint eligibility classifies a shared binding once" begin
+    path = joinpath(_PRODUCT_DIR, "..", "valid", "adjoint_bound_zero.esm")
+    source = EarthSciASTDiff.JSON3.read(read(path, String), Dict{String, Any})
+    bindings = source["models"]["M"]["equations"][2]["rhs"]["bindings"]
+    bindings["s"] = Dict("op" => "+", "args" => fill(Dict("op" => "-", "args" => ["q"]), 512))
+    sv = sysview(EarthSciAST.load_string(stable_json(source)), "M")
+    st = EarthSciASTDiff._product_steps(sv, :states, nothing, EarthSciASTDiff._rec_info(sv))
+    L = st.ctx.refs
+    rhs = only(eq.rhs for eq in sv.equations if EarthSciASTDiff.lhs_state(eq) !== nothing)
+    r = only(EarthSciASTDiff._use_candidates(L, rhs))
+    k = EarthSciASTDiff.skey(r)
+    U = EarthSciASTDiff._Uses(:states, Set{String}())
+    EarthSciASTDiff._with_layer(L) do
+        make_use() = EarthSciASTDiff._make_use(U, st, L, r, k)
+        x = make_use()
+        @test x !== nothing
+        single = @allocated make_use()
+        # Keep adjoint generation cached and vary just the bands the scan sees.
+        bs = EarthSciASTDiff._def_bands!(L, x.D, x.sk, "x", true)
+        band = only(b for b in bs if b.coef isa VarExpr && b.coef.name == "s")
+        append!(bs, fill(band, 64))
+        @test make_use() !== nothing
+        @test (@allocated make_use()) < 4 * single
+    end
+end
+
+@testset "inactive operator references need no output extents" begin
+    file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "adjoint_inferred_extent.esm"))
+    doc, io = vjp_document(file)
+    val = _eval_product(doc, io.model, Dict(), Dict(io.lam["u"] * "[$i]" => 1.0 for i in 1:3), 0.0)
+    @test [val(io.vjp["u"] * "[$i]") for i in 1:3] == zeros(3)
+end
+
+@testset "adjoint registry collision on retry" begin
+    path = joinpath(_PRODUCT_DIR, "..", "valid", "adjoint_zero_band.esm")
+    source = EarthSciASTDiff.JSON3.read(read(path, String), Dict{String, Any})
+    source["models"]["M"]["operators"]["Gate.vjp_x@2"] = Dict("params" => [], "body" => 0.0)
+    sv = sysview(EarthSciAST.load_string(stable_json(source)), "M")
+    info = EarthSciASTDiff._rec_info(sv)
+    for _ in 1:2
+        @test_throws "already a definition of the system" EarthSciASTDiff._product_pass(sv, :states, nothing, info; uses = true)
+    end
+end

@@ -49,7 +49,7 @@ pub(crate) struct Steps {
     pub(crate) obs: HashMap<String, Expr>,
     pub(crate) ctx: Ctx,
     pub(crate) scalars: HashSet<String>,
-    co: bool,
+    pub(crate) co: bool,
     pub(crate) canonical_offsets: bool,
     composed: HashMap<String, Vec<JacEntry>>,
     composed_canonical: HashMap<String, Vec<JacEntry>>,
@@ -207,7 +207,7 @@ pub(crate) fn steps_row_in(
 /// A kept observed is read with one index per dimension of its shape:
 /// another arity selects no cell, refused as inlining refuses it (steps.jl
 /// `_check_cell_read`).
-fn check_cell_read(bs: &[Band], v: &str, ctx: &Ctx) -> R<()> {
+pub(crate) fn check_cell_read(bs: &[Band], v: &str, ctx: &Ctx) -> R<()> {
     if let Some(sh) = ctx.shapes.get(v) {
         if let Some(b) = bs.iter().find(|b| b.cidx.len() != sh.len()) {
             return Err(BandError(format!(
@@ -273,7 +273,7 @@ pub(crate) fn steps_direct(st: &mut Steps, o: &str) -> R<Vec<JacEntry>> {
 /// The row of observed `o` (its definition over its shape, as a companion
 /// row is written, §4.2): `(rhs, inlining map, shape)` (steps.jl
 /// `_steps_obs_row`).
-fn steps_obs_row(st: &Steps, o: &str) -> (Expr, HashMap<String, Expr>, Vec<i64>) {
+pub(crate) fn steps_obs_row(st: &Steps, o: &str) -> (Expr, HashMap<String, Expr>, Vec<i64>) {
     let shape = st.ctx.shapes.get(o).cloned().unwrap_or_default();
     let def = st.obs[o].clone();
     let mut inl = st.inline.clone();

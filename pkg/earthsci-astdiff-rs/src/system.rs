@@ -29,8 +29,9 @@ pub struct SysView<'a> {
     /// (operator_refs.rs `close_registry`).
     pub equations: Cow<'a, Vec<Equation>>,
     pub index_sets: IndexMap<String, IndexSet>,
-    /// The document's (or flattened system's) domain, `None` when it has
-    /// none: the evaluation document carries its time origin (spec §8.1).
+    /// The document's (or flattened system's) domain. It supplies the
+    /// working precision for recurrence indices and the time origin and
+    /// precision for derived documents (spec §8.1).
     pub domain: Option<&'a Domain>,
     /// The document's `data_sources`, `None` when unknown: a flattened
     /// system carries none, so [`sysview_flat`] leaves it unset and a caller
@@ -97,6 +98,9 @@ pub fn only_model(file: &EsmFile) -> Result<&String, BandError> {
 
 /// View a model of `file` for differentiation. `model_name` may be `None`
 /// when the file has exactly one model.
+///
+/// If the RHS uses an external precision choice, build the view from its
+/// resolved system with [`sysview_flat`].
 pub fn sysview<'a>(file: &'a EsmFile, model_name: Option<&str>) -> Result<SysView<'a>, BandError> {
     let name = match model_name {
         Some(n) => n.to_string(),
@@ -160,6 +164,11 @@ pub fn sysview<'a>(file: &'a EsmFile, model_name: Option<&str>) -> Result<SysVie
 /// Operator references are kept as they are, never expanded: the view
 /// carries the merged registry `flatten` writes (esm-spec §9.6.4 rule 7,
 /// every body closed; closed here all the same, a no-op on closed bodies).
+///
+/// When using [`earthsci_ast::rhs_program_with_options`] to select working
+/// precision externally, pass `rhs.flattened()` as `flat`. Its domain
+/// carries the resolved precision for the recurrence index checks and for
+/// the derived documents built from this view.
 pub fn sysview_flat(flat: &FlattenedSystem) -> Result<SysView<'_>, BandError> {
     let mut variables: IndexMap<String, Cow<'_, ModelVariable>> = IndexMap::new();
     for (n, v) in flat
@@ -619,6 +628,33 @@ fn indexed_definition(eq: &Equation) -> Option<(&String, Option<Expr>)> {
     let distinct = sub.iter().collect::<HashSet<_>>().len() == sub.len();
     if faq.output_idx.as_ref() != Some(&sub) || !distinct {
         return Some((name, None));
+    }
+    // A same-frame RHS faq supplies its cell expression and contraction.
+    // The LHS supplies the output ranges (esm-spec §4.3.1.2).
+    if let Expr::Operator(rhs) = &eq.rhs {
+        if rhs.op == "faq" && rhs.output_idx.as_ref() == Some(&sub) && rhs.expr.is_some() {
+            let mut ranges: HashMap<_, _> = faq
+                .ranges
+                .iter()
+                .flatten()
+                .filter(|(k, _)| sub.contains(k))
+                .map(|(k, r)| (k.clone(), r.clone()))
+                .collect();
+            ranges.extend(
+                rhs.ranges
+                    .iter()
+                    .flatten()
+                    .filter(|(k, _)| !sub.contains(k))
+                    .map(|(k, r)| (k.clone(), r.clone())),
+            );
+            return Some((
+                name,
+                Some(Expr::operator(ExpressionNode {
+                    ranges: Some(ranges),
+                    ..(**rhs).clone()
+                })),
+            ));
+        }
     }
     Some((
         name,

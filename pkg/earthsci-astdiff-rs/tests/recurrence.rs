@@ -1004,11 +1004,14 @@ fn a_lag_through_a_constant_observed() {
 }
 
 /// `V` and `W` each read themselves and each other one level back: one
-/// coupled system, which no transfer per recurrence expresses. Refused in
-/// the full mode and in structure-only mode (named steps through active
-/// recurrences), naming the cycle, as recurrence.jl `_check_uncoupled`.
+/// coupled system, which no transfer per recurrence expresses — an
+/// esm-spec §4.3.1.2 recurrence group, carried by one group transfer in the
+/// full mode and in structure-only mode (named steps through active
+/// recurrences). It used to be refused, as recurrence.jl `_check_uncoupled`
+/// still refuses it; the group's values are checked in
+/// tests/recurrence_group.rs.
 #[test]
-fn a_coupled_pair_is_refused() {
+fn a_coupled_pair_is_one_group() {
     let k = json!("k");
     let step = |a: &str, b: &str| {
         json!({"op": "faq", "args": [], "output_idx": ["k"],
@@ -1037,8 +1040,12 @@ fn a_coupled_pair_is_refused() {
         ],
     );
     let file = earthsci_ast::load_document(&doc).unwrap();
-    let full = jacobian_bands(&file, None, Wrt::States).unwrap_err();
-    assert!(full.0.contains("read each other"), "{}", full.0);
-    let so = earthsci_astdiff::jacobian_structure(&file, None, Wrt::States).unwrap_err();
-    assert!(so.0.contains("read each other"), "{}", so.0);
+    let sv = sysview(&file, None).unwrap();
+    let obs = earthsci_astdiff::system::observed_defs(&sv).unwrap();
+    let recs = recurrences(&sv, &obs, &ctx_of(&sv).unwrap()).unwrap();
+    assert_eq!(recs.len(), 2);
+    assert!(recs.iter().all(|r| r.group.len() == 2));
+    let full = jacobian_bands(&file, None, Wrt::States).unwrap();
+    assert!(full.iter().all(|en| en.v.ends_with('x')));
+    earthsci_astdiff::jacobian_structure(&file, None, Wrt::States).unwrap();
 }

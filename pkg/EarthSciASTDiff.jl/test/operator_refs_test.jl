@@ -311,6 +311,38 @@ end
     @test Matrix(J.J) ≈ Matrix(Jref.J) rtol = 1.0e-12
 end
 
+@testset "adjoint definitions regenerate for scoped captures" begin
+    body = Dict(
+        "op" => "faq", "args" => [], "output_idx" => ["i"], "ranges" => Dict("i" => [1, 3]),
+        "expr" => Dict("op" => "index", "args" => ["M.strong", "i"])
+    )
+    raw = Dict("Copy" => Dict("params" => [], "body" => body))
+    reg, closing = EarthSciASTDiff._close_registry(raw)
+    @test closing["Copy"] == ["M.strong"]
+    L = EarthSciASTDiff.RefLayer(reg, Dict{String, Int}())
+    D = EarthSciASTDiff._def!(L, "Copy")
+    for strong in (false, true)
+        name = EarthSciASTDiff._adjoint_def!(L, D, ("M.strong" => (3,),), "M.strong"; strong)
+        @test name == (strong ? "Copy.vjp_M%2Estrong.strong@3" : "Copy.vjp_M%2Estrong@3")
+        fresh = EarthSciASTDiff.RefLayer(reg, Dict{String, Int}())
+        @test stable_json(EarthSciASTDiff._def!(fresh, name).entry) == stable_json(L.derived[name])
+    end
+end
+
+@testset "sparse adjoint definitions enumerate occupied regions" begin
+    n = 256
+    body = Dict(
+        "op" => "makearray", "args" => [], "regions" => [[[k, k]] for k in n:-1:1],
+        "values" => [Dict("op" => "index", "args" => Any["x", k, k, k]) for k in n:-1:1]
+    )
+    reg = Dict("Diagonal" => Dict("params" => ["x"], "body" => body))
+    L = EarthSciASTDiff.RefLayer(reg, Dict{String, Int}())
+    adjoint = EarthSciASTDiff._def!(L, "Diagonal.vjp_x@$(n)x$(n)x$(n)")
+    regions = adjoint.entry["body"]["regions"]
+    @test first(regions) == [[1, n], [1, n], [1, n]]
+    @test regions[2:end] == [[[k, k], [k, k], [k, k]] for k in 1:n]
+end
+
 # A scalar definition read through its array parameters: at sites directly,
 # under a sum in its body, and through a nested definition it passes one to
 # whole; used inside each row's own faq with bindings that read the row index

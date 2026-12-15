@@ -85,11 +85,11 @@ end
 # coefficients, the hoisted observed's definitions).
 function _product_base(
         sv::SysView, name::String, entries::Vector{JacEntry}, cse::Bool, cse_min_nodes::Int;
-        forcing = nothing, ctx = _ctx(sv), intermediates::Bool = true
+        forcing = nothing, ctx = _ctx(sv), intermediates::Bool = true, reads = ASTExpr[]
     )
     doc = _base_document(sv, name)
     m = doc["models"][name]
-    roots = ASTExpr[]
+    roots = ASTExpr[reads...]
     for en in entries
         push!(roots, en.band.coef)
         append!(roots, en.band.cidx)
@@ -537,7 +537,8 @@ end
 
 # Each output's equation: the left fold of its entries' terms (§9.1).
 # `owner` yields `(k, the output variable entry k lands in)`.
-function _outputs!(m, sv, ctx, outs::OrderedDict{String, String}, term, owner)
+# `extra(c)` the terms after the entries' (a use node's adjoint terms, §9.3).
+function _outputs!(m, sv, ctx, outs::OrderedDict{String, String}, term, owner; extra = c -> ())
     landing = Dict{String, Vector{Int}}()
     for (k, o) in owner
         push!(get!(landing, o, Int[]), k)
@@ -548,6 +549,7 @@ function _outputs!(m, sv, ctx, outs::OrderedDict{String, String}, term, owner)
             t = term(k)
             t === nothing || push!(terms, t)
         end
+        append!(terms, extra(c))
         _declare!(m, sv, ctx, nm, c, isempty(terms) ? nothing : _sfold("+", terms))
     end
     return
@@ -573,13 +575,16 @@ struct _ProductPass
     nodes::Vector{String}
     rev::Vector{String}
     node_rows::Dict{String, Vector{JacEntry}}
+    uses::OrderedDict{String, Any}       # use nodes (adjoint_refs.jl), by name
 end
 
-_is_node(pp::_ProductPass, v::String) = haskey(pp.node_rows, v)
+_is_node(pp::_ProductPass, v::String) = haskey(pp.node_rows, v) || haskey(pp.uses, v)
 
 # The band list (§9.1): the states' direct bands, then each node's, nodes in
-# node order.
-_band_list(pp::_ProductPass) = vcat(pp.rows, JacEntry[en for o in pp.nodes for en in pp.node_rows[o]])
+# node order (a use node has none).
+_band_list(pp::_ProductPass) = vcat(
+    pp.rows, JacEntry[en for o in pp.nodes if haskey(pp.node_rows, o) for en in pp.node_rows[o]]
+)
 
 # Whether an active recurrence (§4.5) moves with `targets`: the product is
 # then the §9.7 sweeps over the extended system.
@@ -597,8 +602,9 @@ function _product_steps(sv::SysView, wrt::Symbol, forcing, info)
     return _steps_pass(sv, ctx, obs, recs, wrt, forcing, targets, _declared_scalars(sv, obs), true)
 end
 
-function _product_pass(sv::SysView, wrt::Symbol, forcing, info)
+function _product_pass(sv::SysView, wrt::Symbol, forcing, info; uses::Bool = false)
     st = _product_steps(sv, wrt, forcing, info)
+    uses && st.co && st.ctx.refs !== nothing && return _uses_pass(sv, st, wrt)
     rows = JacEntry[]
     for eq in sv.equations
         u = lhs_state(eq)
@@ -621,7 +627,51 @@ function _product_pass(sv::SysView, wrt::Symbol, forcing, info)
         node_rows[o] = _intern_entries(node_rows[o], t)
     end
     nodes, rev = _node_orders(node_rows)
-    return _ProductPass(wrt, st, rows, nodes, rev, node_rows)
+    return _ProductPass(wrt, st, rows, nodes, rev, node_rows, OrderedDict{String, Any}())
+end
+
+# The pass with use nodes (§9.1): built with every eligible array reference a
+# use node, then again with those `_use_demotions` keeps composed, until
+# none is.
+function _uses_pass(sv::SysView, st::_Steps, wrt::Symbol)
+    names = Set{String}(String(n) for n in keys(sv.variables))
+    union!(names, String(n) for n in keys(sv.index_sets))
+    exclude = Set{String}()
+    while true
+        U = _Uses(wrt, exclude)
+        rows = JacEntry[]
+        for eq in sv.equations
+            u = lhs_state(eq)
+            if u === nothing
+                _is_derivative(eq) && throw(
+                    BandError(
+                        "unsupported derivative LHS $(JSON3.write(EarthSciAST.serialize_expression(eq.lhs))) " *
+                            "(a state's derivative is `D(u)` or the lifted `faq{D(index(u, i…))}`)"
+                    )
+                )
+                continue
+            end
+            append!(rows, _uses_direct_row(st, U, u, eq.rhs, st.inline, get(st.ctx.shapes, u, Int[])))
+        end
+        node_rows = _uses_closure(st, U, rows)
+        uses, rn = _use_names(U, names, Iterators.flatten(((rows,), values(node_rows))))
+        rows = rn(rows)
+        for o in collect(keys(node_rows))
+            node_rows[o] = rn(node_rows[o])
+        end
+        _check_product_columns(wrt, st, Iterators.flatten((rows, Iterators.flatten(values(node_rows)))))
+        t = _Interner()
+        rows = _intern_entries(rows, t)
+        for o in sort!(collect(keys(node_rows)))
+            node_rows[o] = _intern_entries(node_rows[o], t)
+        end
+        nodes, rev = _uses_orders(node_rows, uses)
+        pp = _ProductPass(wrt, st, rows, nodes, rev, node_rows, uses)
+        d = _use_demotions(pp, _uses_ctx(st.ctx, uses))
+        isempty(d) && return pp
+        union!(exclude, d)
+    end
+    return
 end
 
 function _check_product_columns(wrt, st, bands)
@@ -720,14 +770,18 @@ _strong_gather(pp::_ProductPass, en::JacEntry) = _is_node(pp, en.v) && _holds_gu
 # The nodes whose cotangent a guard can make zero (§9.1): those a band with
 # a guard lands on, or a band read from such a node, in reverse node order.
 # The terms read from their cotangent are strong in it.
-function _guarded_nodes(list, rev)
+# A use node landing on a node (`landing`, adjoint_refs.jl) reads onto it
+# as a band from the use would.
+function _guarded_nodes(list, rev; landing = Dict{String, Vector{Tuple{String, String, String}}}())
     bycol = Dict{String, Vector{JacEntry}}()
     for en in list
         push!(get!(bycol, en.v, JacEntry[]), en)
     end
     out = Set{String}()
     for o in rev
-        any(en -> _holds_guard(en.band.coef) || en.u in out, get(bycol, o, JacEntry[])) && push!(out, o)
+        hit = any(en -> _holds_guard(en.band.coef) || en.u in out, get(bycol, o, JacEntry[])) ||
+            any(((n, _, _),) -> n in out, get(landing, o, ()))
+        hit && push!(out, o)
     end
     return out
 end
@@ -836,12 +890,13 @@ function _covers_column(b::Band, ci, shape)
     return true
 end
 
-function _mask_node!(masks, o, name, term, ids, doc, m, sv, ctx, taken)
+function _mask_node!(masks, o, name, term, ids, doc, m, sv, ctx, taken; extra = Any[])
     values = Any[]
     for k in ids
         val = term(k)
         val === nothing || push!(values, val)
     end
+    append!(values, extra)
     nm = masks[o] = _iofresh!(taken, "$(name)_$o")
     _node!(doc, m, sv, ctx, nm, o, isempty(values) ? _zeros(ctx, o) : _sfold("+", values))
     return
@@ -867,19 +922,23 @@ function _tangent_support!(doc, m, sv, ctx, taken, list, coefs, defs, nodes, byr
     return masks
 end
 
-function _cotangent_support!(doc, m, sv, ctx, taken, list, coefs, defs, nodes, bycol)
+# `covered(o, masks)`: whether use nodes cover node `o`, and `extra(o)` the
+# support terms they give its mask (adjoint_refs.jl).
+function _cotangent_support!(
+        doc, m, sv, ctx, taken, list, coefs, defs, nodes, bycol; covered = (o, masks) -> false, extra = o -> Any[]
+    )
     masks = Dict{String, String}()
     for o in nodes
         ids = get(bycol, o, Int[])
         full(k) = let en = list[k]
             !haskey(masks, en.u) && !_holds_guard(en.band.coef) && _covers_column(en.band, en.band.cidx, get(ctx.shapes, o, Int[]))
         end
-        any(full, ids) && continue
+        (any(full, ids) || covered(o, masks)) && continue
         term(k) = let en = list[k]
             mask = _support_read(masks, en.u, _rho(en.band))
             _vjp_term_read(en, _ONE, nothing, ctx, :states, taken; mask, support = true, hoisted = coefs[k], defs)
         end
-        _mask_node!(masks, o, "_vbar_support", term, ids, doc, m, sv, ctx, taken)
+        _mask_node!(masks, o, "_vbar_support", term, ids, doc, m, sv, ctx, taken; extra = extra(o))
     end
     return masks
 end
@@ -960,8 +1019,10 @@ function _vjp_document(sv::SysView, pp::_ProductPass, forcing; cse::Bool = true,
     wrt = pp.wrt
     list = _band_list(pp)
     doc, m, ctx, coefs, defs = _product_base(
-        sv, "VjpEval", list, cse, cse_min_nodes; ctx = pp.st.ctx, intermediates = false
+        sv, "VjpEval", list, cse, cse_min_nodes; ctx = pp.st.ctx, intermediates = false,
+        reads = _uses_reads(pp)
     )
+    ctx = _uses_ctx(ctx, pp.uses)
     taken = _doc_names(doc)
     lam = OrderedDict{String, String}(r => _iofresh!(taken, "_lam_$r") for r in view_states(sv))
     vbar = OrderedDict{String, String}(o => _iofresh!(taken, "_vbar_$o") for o in pp.rev)
@@ -970,12 +1031,22 @@ function _vjp_document(sv::SysView, pp::_ProductPass, forcing; cse::Bool = true,
         _declare!(m, sv, ctx, nm, r, nothing)
     end
     cot(en) = _sread(_is_node(pp, en.u) ? vbar[en.u] : lam[en.u], _rho(en.band))
-    gn = _guarded_nodes(list, pp.rev)
+    landing = _use_landing(pp)
+    gn = _guarded_nodes(list, pp.rev; landing)
     bycol = Dict{String, Vector{Int}}()
     for (k, en) in enumerate(list)
         push!(get!(bycol, en.v, Int[]), k)
     end
-    masks = _cotangent_support!(doc, m, sv, ctx, taken, list, coefs, defs, pp.rev, bycol)
+    # a use node's adjoint terms land on its argument columns (§9.3), after
+    # the bands', use nodes in node order
+    L = ctx.refs
+    covered(o, ms) = any(
+        ((n, _, _),) -> !haskey(ms, n) && _use_covers(L, pp.uses[n], o, get(ctx.shapes, o, Int[])),
+        get(landing, o, ())
+    )
+    adj(c) = Any[_adjoint_term(L, pp.uses[n], p, vbar[n], n in gn) for (n, p, _) in get(landing, c, ())]
+    sup(o) = _use_support_terms(L, pp.uses, get(landing, o, ()), o, get(ctx.shapes, o, Int[]))
+    masks = _cotangent_support!(doc, m, sv, ctx, taken, list, coefs, defs, pp.rev, bycol; covered, extra = sup)
     term(k, a) = _vjp_term_read(
         list[k], coefs[k], cot(list[k]), ctx, a, taken;
         strong = list[k].u in gn, mask = _support_read(masks, list[k].u, _rho(list[k].band)), sweep = true, defs
@@ -986,11 +1057,12 @@ function _vjp_document(sv::SysView, pp::_ProductPass, forcing; cse::Bool = true,
             t = term(k, :states)
             t === nothing || push!(terms, t)
         end
+        append!(terms, adj(o))
         _node!(doc, m, sv, ctx, vbar[o], o, isempty(terms) ? _zeros(ctx, o) : _sfold("+", terms))
     end
     _outputs!(
         m, sv, ctx, out, k -> term(k, wrt),
-        ((k, en.v) for (k, en) in enumerate(list) if !_is_node(pp, en.v))
+        ((k, en.v) for (k, en) in enumerate(list) if !_is_node(pp, en.v)); extra = adj
     )
     return _finish_derived!(doc, sv, "VjpEval"), (model = "VjpEval", lam = lam, vjp = out)
 end
@@ -1634,7 +1706,7 @@ end
     info = _rec_info(sv)
     _through_recurrence(info, _targets(sv, wrt, forcing, info.obs)) &&
         return _vjp_sweeps(sv, _first_pass(sv, wrt, forcing), wrt, forcing, cse, cse_min_nodes)
-    return _vjp_document(sv, _product_pass(sv, wrt, forcing, info), forcing; cse = cse, cse_min_nodes = cse_min_nodes)
+    return _vjp_document(sv, _product_pass(sv, wrt, forcing, info; uses = true), forcing; cse = cse, cse_min_nodes = cse_min_nodes)
 end
 
 """
