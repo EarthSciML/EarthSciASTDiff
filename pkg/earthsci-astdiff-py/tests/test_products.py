@@ -562,13 +562,20 @@ def test_wide_array_cotangent_keeps_a_bounded_left_fold():
     }
     doc, io = vjp_document(ea.load_string(stable_json(source)))
     equations = doc["models"][io["model"]]["equations"]
-    fold = next(eq["rhs"] for eq in equations if eq["lhs"] == "_vbar_o")
-    count = 1
-    while fold["op"] == "+":
-        fold, *rest = fold["args"]
+    observed = {eq["lhs"]: eq["rhs"] for eq in equations if isinstance(eq["lhs"], str)}
+    fold = observed["_vbar_o"]
+    count = 0
+    while True:
+        assert fold["op"] == "+"
+        first, *rest = fold["args"]
         assert 1 <= len(rest) <= 15
         assert all(term["op"] != "+" for term in rest)
         count += len(rest)
+        if not isinstance(first, str):
+            assert first["op"] != "+"
+            count += 1
+            break
+        fold = observed[first]
     assert count == len(rows)
 
     # Terms 16–18 straddle the first chunk boundary.

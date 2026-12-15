@@ -637,7 +637,7 @@ fn param_chain(n: usize, l: usize) -> earthsci_ast::EsmFile {
 
 #[test]
 fn wide_array_cotangent_parses_and_preserves_fold_order() {
-    const ROWS: usize = 530;
+    const ROWS: usize = 1_000;
     let array = json!({"type": "unknown", "shape": ["x"]});
     let state = json!({"type": "unknown", "shape": ["x"], "default": 0.0});
     let derivative = |name: &str| json!({"op": "D", "args": [name], "wrt": "t"});
@@ -675,15 +675,16 @@ fn wide_array_cotangent_parses_and_preserves_fold_order() {
     let du = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
     assert_eq!(du(&format!("{}[1]", io.vjp["u"])), 1.0);
 
-    let cotangent = doc["models"][&io.model]["equations"]
+    let observed: HashMap<_, _> = doc["models"][&io.model]["equations"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|eq| eq["lhs"] == "_vbar_o")
-        .unwrap();
-    let mut fold = &cotangent["rhs"];
-    let mut terms = 1;
-    while fold["op"] == "+" {
+        .filter_map(|eq| Some((eq["lhs"].as_str()?, &eq["rhs"])))
+        .collect();
+    let mut fold = observed["_vbar_o"];
+    let mut terms = 0;
+    loop {
+        assert_eq!(fold["op"], "+");
         let args = fold["args"].as_array().unwrap();
         assert!(
             (2..=16).contains(&args.len()),
@@ -692,7 +693,12 @@ fn wide_array_cotangent_parses_and_preserves_fold_order() {
         );
         assert!(args[1..].iter().all(|term| term["op"] != "+"));
         terms += args.len() - 1;
-        fold = &args[0];
+        let Some(previous) = args[0].as_str() else {
+            assert_ne!(args[0]["op"], "+");
+            terms += 1;
+            break;
+        };
+        fold = observed[previous];
     }
     assert_eq!(terms, ROWS);
 }

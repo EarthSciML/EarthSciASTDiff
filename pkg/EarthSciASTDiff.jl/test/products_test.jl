@@ -338,12 +338,20 @@ end
 @testset "product array sums carry a bounded partial sum" begin
     terms = ["term$i" for i in 1:40]
     ctx = (; shapes = Dict("array" => [2]))
-    fold = EarthSciASTDiff._sum_terms(terms, ctx, "array")
-    @test fold["args"][2:end] == terms[32:40]
-    fold = fold["args"][1]
-    @test fold["args"][2:end] == terms[17:31]
-    @test fold["args"][1]["args"] == terms[1:16]
-    @test EarthSciASTDiff._sum_terms(terms, ctx, "scalar")["args"] == terms
+    sv = sysview(fixture("contracting_observed.esm"), nothing)
+    doc = EarthSciASTDiff._base_document(sv, "Sum")
+    m = doc["models"]["Sum"]
+    taken = Set(["_sum_result_1"])
+    n = length(m["equations"])
+    fold = EarthSciASTDiff._sum_terms(terms, doc, m, sv, ctx, taken, "result", "array")
+    partials = m["equations"][(n + 1):end]
+    @test [eq["lhs"] for eq in partials] == ["_sum_result_1_", "_sum_result_2"]
+    @test partials[1]["rhs"]["args"] == terms[1:16]
+    @test partials[2]["rhs"]["args"] == ["_sum_result_1_"; terms[17:31]]
+    @test fold["args"] == ["_sum_result_2"; terms[32:40]]
+    @test m["variables"]["_sum_result_1_"]["shape"] == ["jcax2"]
+    @test EarthSciASTDiff._sum_terms(terms, doc, m, sv, ctx, taken, "result", "scalar")["args"] == terms
+    @test length(m["equations"]) == n + 2
 end
 
 @testset "product documents preserve structural zeros through sweeps" begin
