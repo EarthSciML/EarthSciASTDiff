@@ -76,6 +76,8 @@ struct State {
     dparam: HashMap<(String, String), Expr>,
     defbands: HashMap<String, Rc<Vec<Band>>>,
     extents: HashMap<String, (Vec<i64>, Vec<i64>)>,
+    /// (D, shape key, p, strong) → the adjoint definition's name, or `None`
+    adjoint: HashMap<String, Option<String>>,
 }
 
 /// The reference-aware analysis state of one view: the registry its
@@ -106,6 +108,15 @@ impl RefLayer {
             index_sets,
             st: RefCell::new(State::default()),
         }
+    }
+
+    /// The memoized adjoint definition of `key` (adjoint_refs.rs).
+    pub(crate) fn adjoint_memo(&self, key: &str) -> Option<Option<String>> {
+        self.st.borrow().adjoint.get(key).cloned()
+    }
+
+    pub(crate) fn set_adjoint_memo(&self, key: String, v: Option<String>) {
+        self.st.borrow_mut().adjoint.insert(key, v);
     }
 
     /// The derived definitions written so far, in creation order.
@@ -187,6 +198,40 @@ fn derived_name(name: &str) -> Option<DerivedName> {
     None
 }
 
+/// `<D>.vjp_<p>@<shape>` or `<D>.vjp_<p>.strong@<shape>` (the adjoint
+/// definition of an array definition's bands, adjoint_refs.rs): (D, p,
+/// strong, shape). The rightmost `.vjp_` that parses wins, as
+/// operator_refs.jl's `_ADJOINT_NAME` regex.
+fn adjoint_name(name: &str) -> Option<(String, String, bool, String)> {
+    let mut end = name.len();
+    while let Some(i) = name[..end].rfind(".vjp_") {
+        end = i;
+        if i == 0 {
+            break;
+        }
+        let rest = &name[i + 5..];
+        let plen = rest.find(['.', '@']).unwrap_or(rest.len());
+        if plen == 0 {
+            continue;
+        }
+        let (p, tail) = rest.split_at(plen);
+        let (strong, tag) = if let Some(t) = tail.strip_prefix(".strong@") {
+            (true, t)
+        } else if let Some(t) = tail.strip_prefix('@') {
+            (false, t)
+        } else {
+            continue;
+        };
+        return Some((
+            name[..i].to_string(),
+            p.to_string(),
+            strong,
+            tag.to_string(),
+        ));
+    }
+    None
+}
+
 /// The shape key a derived band name's `<shape>` tag denotes ([`shape_tag`]
 /// read back): one part per array parameter of `d`, in parameter order.
 fn parse_shape_tag(d: &DefInfo, tag: &str, name: &str) -> R<ShapeKey> {
@@ -231,7 +276,7 @@ fn parse_shape_tag(d: &DefInfo, tag: &str, name: &str) -> R<ShapeKey> {
 /// structural parameter, in parameter order, its argument's extents joined
 /// by `x` or its literal, comma-separated (operator_refs.jl `_shape_tag`). Band k at one shape and
 /// band k at another are different definitions.
-fn shape_tag(sk: &ShapeKey) -> String {
+pub(crate) fn shape_tag(sk: &ShapeKey) -> String {
     sk.iter()
         .map(|(_, v)| {
             if let Some(lit) = v.strip_prefix('#') {
@@ -279,6 +324,22 @@ impl RefLayer {
                 .defs
                 .insert(name.to_string(), d.clone());
             return Ok(d);
+        }
+        if let Some((base, p, strong, tag)) = adjoint_name(name) {
+            let bd = self.def(&base)?;
+            if !bd.params.contains(&p) {
+                return Err(BandError(format!(
+                    "operator reference to `{name}`: `{base}` has no parameter `{p}`"
+                )));
+            }
+            let sk = parse_shape_tag(&bd, &tag, name)?;
+            crate::adjoint_refs::adjoint_def(self, &bd, &sk, &p, strong)?;
+            return self.st.borrow().defs.get(name).cloned().ok_or_else(|| {
+                BandError(format!(
+                    "adjoint definition `{name}` is empty: `{base}` has no band with respect \
+                     to `{p}` there"
+                ))
+            });
         }
         let (base, p, k) = derived_name(name).ok_or_else(|| {
             BandError(format!(
@@ -461,7 +522,13 @@ impl RefLayer {
         e
     }
 
-    fn register_derived(&self, name: &str, params: Vec<String>, body: Expr, what: &str) -> R<()> {
+    pub(crate) fn register_derived(
+        &self,
+        name: &str,
+        params: Vec<String>,
+        body: Expr,
+        what: &str,
+    ) -> R<()> {
         if self.registry.contains_key(name) {
             return Err(BandError(format!(
                 "the derived definition name `{name}` ({what}) is already a definition of the system"
@@ -547,7 +614,7 @@ fn leafy(e: &Expr) -> bool {
 }
 
 /// The parameters of `params` a derived body reads, in their order.
-fn used_params(body: &Expr, params: &[String]) -> Vec<String> {
+pub(crate) fn used_params(body: &Expr, params: &[String]) -> Vec<String> {
     fn walk(e: &Expr, used: &mut HashSet<String>) {
         match e {
             Expr::Variable(v) => {
@@ -802,9 +869,9 @@ pub(crate) fn dead_binding_message(v: &str, d: &str, p: &str) -> String {
 
 /// A binding shape: per array parameter its extents (`[6, 4]`), per
 /// structural one its literal (`#6`, `#lat`), in parameter order, as text.
-type ShapeKey = Vec<(String, String)>;
+pub(crate) type ShapeKey = Vec<(String, String)>;
 
-fn key_text(sk: &ShapeKey) -> String {
+pub(crate) fn key_text(sk: &ShapeKey) -> String {
     sk.iter()
         .map(|(p, v)| format!("{p}={v}"))
         .collect::<Vec<_>>()
@@ -854,7 +921,12 @@ impl RefLayer {
         }
     }
 
-    fn shapekey(&self, d: &DefInfo, b: &HashMap<String, Expr>, ctx: &Ctx) -> R<ShapeKey> {
+    pub(crate) fn shapekey(
+        &self,
+        d: &DefInfo,
+        b: &HashMap<String, Expr>,
+        ctx: &Ctx,
+    ) -> R<ShapeKey> {
         let mut key = Vec::new();
         for p in &d.params {
             if d.structural.contains(p) {
@@ -929,7 +1001,13 @@ impl RefLayer {
 
     /// The bands of array definition `d`'s body w.r.t. its parameter `p` at
     /// binding shape `sk`, generic in d's parameter names (memoized).
-    fn def_bands(&self, d: &DefInfo, sk: &ShapeKey, p: &str, co: bool) -> R<Rc<Vec<Band>>> {
+    pub(crate) fn def_bands(
+        &self,
+        d: &DefInfo,
+        sk: &ShapeKey,
+        p: &str,
+        co: bool,
+    ) -> R<Rc<Vec<Band>>> {
         let key = format!("{}\0{}\0{}\0{}", d.name, key_text(sk), p, co);
         if let Some(x) = self.st.borrow().defbands.get(&key) {
             return Ok(x.clone());
@@ -1159,10 +1237,10 @@ fn body_extents(n: &ExpressionNode, ctx: &Ctx) -> R<(Vec<i64>, Vec<i64>)> {
 pub(crate) struct Placeholder {
     pub(crate) name: String,
     pub(crate) r: Expr,
-    ext: Vec<i64>,
-    org: Vec<i64>,
+    pub(crate) ext: Vec<i64>,
+    pub(crate) org: Vec<i64>,
     /// the scope dimensions' index names (operator_refs.jl `_Pseudo`)
-    scope: Vec<String>,
+    pub(crate) scope: Vec<String>,
 }
 
 impl Placeholder {
@@ -1452,6 +1530,20 @@ fn abstract_walk(
 /// reference read as an intermediate whose own bands are composed with the
 /// expression's bands with respect to it. Not merged.
 pub(crate) fn ref_bands(rhs: &Expr, v: &str, ctx: &Ctx, shape_u: &[i64], co: bool) -> R<Vec<Band>> {
+    ref_bands_skip(rhs, v, ctx, shape_u, co, None)
+}
+
+/// [`ref_bands`] leaving out the references whose `skey` is in `skip` (read
+/// with no scope dimensions): the use nodes of a product pass
+/// (adjoint_refs.rs).
+pub(crate) fn ref_bands_skip(
+    rhs: &Expr,
+    v: &str,
+    ctx: &Ctx,
+    shape_u: &[i64],
+    co: bool,
+    skip: Option<&HashSet<String>>,
+) -> R<Vec<Band>> {
     let Some(l) = ctx.refs.clone() else {
         return bands_in(rhs, v, ctx, shape_u, co);
     };
@@ -1471,6 +1563,11 @@ pub(crate) fn ref_bands(rhs: &Expr, v: &str, ctx: &Ctx, shape_u: &[i64], co: boo
         }
         for p in &ps {
             if !fv.contains(&p.name) || !earthsci_ast::free_variables(&p.r).contains(v) {
+                continue;
+            }
+            // a use node of a product pass (§9.1) is a column of the row,
+            // not composed into the columns its arguments read
+            if skip.is_some_and(|sk| p.scope.is_empty() && sk.contains(&skey(&p.r))) {
                 continue;
             }
             let inner = ref_value_bands(&l, &p.r, v, ctx, co)?;

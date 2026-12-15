@@ -376,3 +376,57 @@ end
     val = _eval_product(doc, io.model, Dict(), Dict(io.lam["u"] * "[$i]" => 1.0 for i in 1:3), 0.0)
     @test [val(io.vjp["u"] * "[$i]") for i in 1:3] == [0.0, 12.0, 27.0]
 end
+
+# A stencil definition applied to several fields (spec §3.6, §9.1 use nodes,
+# §9.3 adjoint terms): the `Jᵀλ` document reads each use through the
+# definition's adjoint definition, written once, and gives the sums of the
+# composed form.
+@testset "Jᵀλ through use nodes and adjoint definitions" begin
+    flat = EarthSciAST.flatten(fixture("coupled_chem_advection.esm"))
+    sv = sysview(flat)
+    for wrt in (:states, :parameters)
+        tag = wrt == :states ? "" : ".$wrt"
+        doc, io = vjp_document(flat; wrt = wrt)
+        s = stable_json(doc)
+        @test s == read(joinpath(_PRODUCT_DIR, "coupled_chem_advection$tag.vjp.evaldoc.json"), String)
+        @test occursin("central_grad_lon_zero_grad_bc.vjp_", s)
+        @test occursin("_vbar_central_grad_lon_zero_grad_bc_use1", s)
+        # an adjoint definition is regenerated from its name alone, as a
+        # fresh view of the system reads it
+        ops = doc["models"][io.model]["operators"]
+        L = sysview(EarthSciAST.flatten(fixture("coupled_chem_advection.esm"))).refs
+        for n in keys(ops)
+            occursin(".vjp_", n) || continue
+            d = EarthSciASTDiff._def!(L, n)
+            @test stable_json(d.entry) == stable_json(ops[n])
+        end
+        # the composed form (no use nodes) of the same pass; the parameter
+        # axis's outputs read the stencil's value inside a reduction, which
+        # the interpreter does not lift, so its values are checked on the
+        # states axis only
+        wrt == :states || continue
+        info = EarthSciASTDiff._rec_info(sv)
+        pp = EarthSciASTDiff._product_pass(sv, wrt, nothing, info; uses = false)
+        cdoc, cio = EarthSciASTDiff._vjp_document(sv, pp, nothing)
+        @test !occursin(".vjp_", stable_json(cdoc))
+        g = EarthSciASTDiff.JSON3.read(read(joinpath(_PRODUCT_DIR, "coupled_chem_advection.jvals.json"), String))
+        rows = _rowcells(g)
+        λ = Dict(r => sin(0.7 * k + 0.4) for (k, r) in enumerate(rows))
+        vals = map(((doc, io), (cdoc, cio))) do (d, i)
+            _eval_product(d, i.model, g.u, Dict(_doc_cell(i.lam, r) => x for (r, x) in λ), Float64(g.t))
+        end
+        cols = rows
+        for c in cols
+            @test isapprox(vals[1](_doc_cell(io.vjp, c)), vals[2](_doc_cell(cio.vjp, c)); rtol = 1.0e-12, atol = 1.0e-14)
+        end
+        # and Jᵀλ of the value golden
+        J = Dict{Tuple{String, String}, Float64}()
+        for (r, c, v) in g.entries
+            J[(String(r), String(c))] = get(J, (String(r), String(c)), 0.0) + v
+        end
+        for c in cols
+            want = sum((get(J, (r, c), 0.0) * λ[r] for r in rows); init = 0.0)
+            @test isapprox(vals[1](_doc_cell(io.vjp, c)), want; rtol = 1.0e-10, atol = 1.0e-13)
+        end
+    end
+end
