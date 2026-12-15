@@ -1843,9 +1843,7 @@ fn tangent_support<S: AsRef<str>>(
 fn cotangent_support<S: AsRef<str>>(
     d: &mut Doc<'_, '_>,
     taken: &mut HashSet<String>,
-    list: &[&JacEntry],
-    coefs: &[Expr],
-    defs: &Defs,
+    (list, coefs, defs): (&[&JacEntry], &[Expr], &Defs),
     nodes: &[S],
     bycol: &HashMap<&str, Vec<usize>>,
     covered: impl Fn(&str, &IoMap) -> R<bool>,
@@ -2204,7 +2202,13 @@ fn vjp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, 
             .collect()
     };
     let masks = cotangent_support(
-        &mut d, &mut taken, &list, &coefs, &defs, &pp.rev, &bycol, covered, sup,
+        &mut d,
+        &mut taken,
+        (&list, &coefs, &defs),
+        &pp.rev,
+        &bycol,
+        covered,
+        sup,
     )?;
     let term = |k: usize, a: Wrt, ctx: &Ctx| -> R<Option<Value>> {
         let en = list[k];
@@ -2636,9 +2640,7 @@ fn hvp_reverse(
     let cmasks = cotangent_support(
         &mut d,
         &mut taken,
-        &sel_e,
-        c1s,
-        &defs,
+        (&sel_e, c1s, &defs),
         &cnodes,
         &bycol,
         |_, _| Ok(false),
