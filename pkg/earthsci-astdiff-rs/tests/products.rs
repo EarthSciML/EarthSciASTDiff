@@ -180,7 +180,8 @@ fn eval_product(
     params: Option<&Value>,
     t: f64,
 ) -> impl Fn(&str) -> f64 {
-    let file = earthsci_ast::load_document(doc).unwrap();
+    // Through text, as a consumer reads a written document.
+    let file = earthsci_ast::load_string(&stable_json(doc)).unwrap();
     let opts = ProblemOptions {
         compiler: Some(Compiler::Interpreter),
         ..Default::default()
@@ -743,6 +744,66 @@ fn param_chain(n: usize, l: usize) -> earthsci_ast::EsmFile {
     }
     m["equations"] = Value::Array(eqs);
     earthsci_ast::load_string(&d.to_string()).expect("variant loads")
+}
+
+/// A cotangent that sums 1,000 terms is one flat `+` in equation order and
+/// loads through `earthsci_ast::load_string` despite its JSON nesting limit.
+/// The left fold yields `1` in equation order (`1e16, -1e16, 1`) and `0` in
+/// name order (`1e16, 1, -1e16`).
+#[test]
+fn wide_array_cotangent_is_one_flat_sum_in_order() {
+    const ROWS: usize = 1_000;
+    let array = json!({"type": "unknown", "shape": ["x"]});
+    let state = json!({"type": "unknown", "shape": ["x"], "default": 0.0});
+    let derivative = |name: &str| json!({"op": "D", "args": [name], "wrt": "t"});
+    let read = |name: &str| {
+        json!({"op": "faq", "args": [], "output_idx": ["i"],
+               "ranges": {"i": {"from": "x"}}, "expr": {"op": "index", "args": [name, "i"]}})
+    };
+    let mut variables =
+        serde_json::Map::from_iter([("u".into(), state.clone()), ("o".into(), array)]);
+    let mut equations = vec![
+        json!({"lhs": derivative("u"), "rhs": 0.0}),
+        json!({"lhs": "o", "rhs": read("u")}),
+    ];
+    let row_start = equations.len();
+    for i in 0..ROWS {
+        let row = format!("r{i:04}");
+        equations.push(json!({"lhs": derivative(&row), "rhs": read("o")}));
+        variables.insert(row, state.clone());
+    }
+    equations.swap(row_start + 16, row_start + 17);
+    let file = earthsci_ast::load_document(&json!({
+        "esm": "1.1.0", "metadata": {"name": "Wide array cotangent"},
+        "index_sets": {"x": {"kind": "interval", "size": 2}},
+        "models": {"M": {"variables": variables, "equations": equations}}
+    }))
+    .unwrap();
+    let sv = sysview(&file, None).unwrap();
+    let (doc, io) = vjp_document_view(&sv, Wrt::States, &ProductOptions::default()).unwrap();
+
+    let sum = doc["models"][&io.model]["equations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|eq| eq["lhs"] == "_vbar_o")
+        .map(|eq| &eq["rhs"])
+        .expect("the cotangent of `o`");
+    assert_eq!(sum["op"], "+");
+    let terms = sum["args"].as_array().unwrap();
+    assert_eq!(terms.len(), ROWS);
+    assert!(terms.iter().all(|term| term["op"] != "+"));
+
+    let inputs = HashMap::from([
+        (format!("{}[1]", io.lam["r0015"]), 1e16),
+        (format!("{}[1]", io.lam["r0017"]), -1e16),
+        (format!("{}[1]", io.lam["r0016"]), 1.0),
+    ]);
+    let du = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+    assert_eq!(
+        du(&format!("{}[1]", io.vjp["u"])).to_bits(),
+        1.0f64.to_bits()
+    );
 }
 
 /// Each node's cotangent is formed once, so a product document grows with

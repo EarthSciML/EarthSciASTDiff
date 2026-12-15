@@ -53,8 +53,12 @@ def _sread(v: str, idx: list):
 
 
 def _sfold(o: str, xs: list):
-    """An ``o`` over terms as a left fold, so the association is fixed (§9.1)."""
-    return reduce(lambda a, b: _sop(o, a, b), xs)
+    """An n-ary ``o`` (``+`` or ``*``) over terms, flat and in the order given:
+    esm-spec evaluates it as the left fold over ``args``, so the association is
+    fixed (§9.1). One term is itself; there is no fold of no term."""
+    if not xs:
+        raise ValueError("a fold over no term")
+    return xs[0] if len(xs) == 1 else _sop(o, *xs)
 
 
 def _sand(cs: list):
