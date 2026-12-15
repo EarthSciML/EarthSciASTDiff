@@ -62,6 +62,9 @@ consistently — the caller then emits the plain document). Otherwise:
   - `axes::OrderedDict{String,Int}`  — index-set additions (axis name → size)
   - `coefs::Vector{ASTExpr}`         — the entries' coefficients, rewritten to
                                        read the hoisted observeds
+  - `defs::Dict{String,ASTExpr}`     — each hoisted observed's definition at
+                                       one cell, in the index names it is
+                                       read with (itself reading the others)
 """
 function hoist_observed(entries::Vector{JacEntry}, sv::SysView; min_nodes::Int = 12)
     coefs = ASTExpr[en.band.coef for en in entries]
@@ -162,8 +165,9 @@ function hoist_observed(entries::Vector{JacEntry}, sv::SysView; min_nodes::Int =
     # declaration in `obs` and its defining RHS in `obs_eqs`, which the caller
     # (emit.jl) pushes onto the document's `equations`. Same order as `obs`.
     obs_eqs = Pair{String, Any}[]
+    defs = Dict{String, ASTExpr}()
     for n in live
-        body = _deref(templates[n], readmap)
+        body = defs[n] = _deref(templates[n], readmap)
         if isempty(S[n])
             obs[n] = OrderedDict{String, Any}("type" => "unknown")
             push!(obs_eqs, n => _ser_expr(body))
@@ -198,6 +202,6 @@ function hoist_observed(entries::Vector{JacEntry}, sv::SysView; min_nodes::Int =
     end
     return (
         obs = obs, obs_eqs = obs_eqs, axes = axes,
-        coefs = ASTExpr[_deref(e, readmap) for e in rewritten],
+        coefs = ASTExpr[_deref(e, readmap) for e in rewritten], defs = defs,
     )
 end

@@ -82,7 +82,7 @@ end
 # Base of every product document (§9.1): the evaluation document's base, with
 # the observed kept that the coefficients, column indices and `where` guards
 # read, and the coefficients optionally hoisted. Returns (doc, model, ctx,
-# coefficients).
+# coefficients, the hoisted observed's definitions).
 function _product_base(
         sv::SysView, name::String, entries::Vector{JacEntry}, cse::Bool, cse_min_nodes::Int;
         forcing = nothing, ctx = _ctx(sv), intermediates::Bool = true
@@ -102,7 +102,7 @@ function _product_base(
     append!(roots, ASTExpr[c[3] for c in comps])
     _zero_source_derivatives!(m, sv, ctx, roots)
     _add_companions!(m, sv, comps)
-    return doc, m, ctx, _hoist!(doc, m, sv, entries, cse, cse_min_nodes)
+    return doc, m, ctx, _hoist!(doc, m, sv, entries, cse, cse_min_nodes)...
 end
 
 # A band's index names (row names, then contracted names) and their ranges.
@@ -345,12 +345,13 @@ end
 
 function _jvp_term(
         en::JacEntry, coef::ASTExpr, vin::String, ctx, wrt::Symbol;
-        strong::Bool = false, mask = nothing, support::Bool = false
+        strong::Bool = false, mask = nothing, support::Bool = false, hoisted = en.band.coef,
+        defs = _NO_DEFS
     )
     b = en.band
     shape_v = get(ctx.shapes, en.v, Int[])
     body = if support
-        _support_value(b, mask, _coefficient_support(b.coef))
+        _support_value(b, mask, _coefficient_support(b.coef, hoisted, defs))
     else
         prod = _sop("*", _ser_expr(coef), _sread(vin, Any[_ser_expr(e) for e in b.cidx]))
         strong && (prod = _strong_zero(_ser_expr(coef), prod))
@@ -508,18 +509,21 @@ _rho(b::Band) = Any[r for r in b.ridx]
 
 # One band's §9.3 term, `coef · λ[row]` scattered onto its column, with the
 # cotangent read at the row point given: an input, a node's cotangent
-# (§9.1), or a reversed adjoint sweep (§9.7).
+# (§9.1), or a reversed adjoint sweep (§9.7). `coef` is the band's hoisted
+# coefficient, as is `hoisted` for a support term (whose `coef` is one);
+# `defs` the hoisted observed's definitions.
 function _vjp_term_read(
         en::JacEntry, coef::ASTExpr, lam, ctx, wrt::Symbol, taken;
-        strong::Bool = false, mask = nothing, support::Bool = false, sweep::Bool = false
+        strong::Bool = false, mask = nothing, support::Bool = false, sweep::Bool = false,
+        hoisted = en.band.coef, defs = _NO_DEFS
     )
     b = en.band
     body = if support
-        _support_value(b, mask, _coefficient_support(b.coef))
+        _support_value(b, mask, _coefficient_support(b.coef, hoisted, defs))
     else
         prod = _sop("*", _ser_expr(coef), lam)
         strong && (prod = _strong_zero(deepcopy(lam), prod))
-        _on_support(prod, mask, sweep ? _coefficient_support(b.coef) : nothing)
+        _on_support(prod, mask, sweep ? _coefficient_support(b.coef, coef, defs) : nothing)
     end
     bodynames = union(_names_of((coef,)), _row_names(b))
     support && union!(bodynames, first.(b.contracted))
@@ -742,22 +746,42 @@ _column_support(masks, v, ci) = haskey(masks, v) ? _sread(masks[v], Any[_ser_exp
 # A clipped band may keep a coefficient guard when the condition is not
 # decidable over its box. Track its branches, without treating cancellation
 # or a numerical zero of an otherwise live coefficient as absent.
-function _coefficient_support(coef)
+#
+# `h` is `coef` as the document writes it (its hoisted form, §9.1): the same
+# tree with repeated subtrees read from the hoisted observed whose
+# definitions are `defs`. Each condition is taken from it, so a mask reads a
+# hoisted condition rather than repeating it.
+function _coefficient_support(coef, h = coef, defs = _NO_DEFS)
     iszero_lit(coef) && return 0.0
     _holds_guard(coef) || return nothing
+    h = _hoisted_form(coef, h, defs)
     if coef.op == "ifelse"
-        yes, no = _coefficient_support.(coef.args[2:3])
+        yes, no = _coefficient_support.(coef.args[2:3], h.args[2:3], Ref(defs))
         yes === nothing && no === nothing && return nothing
-        return _sop("ifelse", _ser_expr(coef.args[1]), something(yes, 1.0), something(no, 1.0))
+        return _sop("ifelse", _ser_expr(h.args[1]), something(yes, 1.0), something(no, 1.0))
     elseif coef.op == "*"
-        ms = filter(!isnothing, _coefficient_support.(coef.args))
+        ms = filter(!isnothing, _coefficient_support.(coef.args, h.args, Ref(defs)))
         return isempty(ms) ? nothing : _sfold("*", ms)
     elseif coef.op in ("+", "-")
-        ms = _coefficient_support.(coef.args)
+        ms = _coefficient_support.(coef.args, h.args, Ref(defs))
         return any(isnothing, ms) ? nothing : _sfold("+", ms)
     else
-        return _coefficient_support(coef.args[1])
+        return _coefficient_support(coef.args[1], h.args[1], defs)
     end
+end
+
+const _NO_DEFS = Dict{String, ASTExpr}()
+
+# `h` where it has the shape of `coef`'s node; where `coef`'s node was hoisted
+# whole, the definition `h` reads, in turn; else `coef`.
+function _hoisted_form(coef::OpExpr, h, defs)
+    while !(h isa OpExpr && h.op == coef.op && length(h.args) == length(coef.args))
+        n = h isa VarExpr ? h.name :
+            h isa OpExpr && h.op == "index" && h.args[1] isa VarExpr ? h.args[1].name : nothing
+        n !== nothing && haskey(defs, n) || return coef
+        h = defs[n]
+    end
+    return h
 end
 
 # Explicitly read each bound name when a mask term replaces all the actual
@@ -825,7 +849,7 @@ end
 
 # An absent mask means every cell has a support path. A single fully
 # covering band proves this for the node, regardless of the other bands.
-function _tangent_support!(doc, m, sv, ctx, taken, list, nodes, byrow, axis)
+function _tangent_support!(doc, m, sv, ctx, taken, list, coefs, defs, nodes, byrow, axis)
     masks = Dict{String, String}()
     for o in nodes
         ids = get(byrow, o, Int[])
@@ -836,14 +860,14 @@ function _tangent_support!(doc, m, sv, ctx, taken, list, nodes, byrow, axis)
         any(full, ids) && continue
         term(k) = let en = list[k]
             mask = _column_support(masks, en.v, en.band.cidx)
-            _jvp_term(en, _ONE, "", ctx, axis(en); mask, support = true)
+            _jvp_term(en, _ONE, "", ctx, axis(en); mask, support = true, hoisted = coefs[k], defs)
         end
         _mask_node!(masks, o, "_vdot_support", term, ids, doc, m, sv, ctx, taken)
     end
     return masks
 end
 
-function _cotangent_support!(doc, m, sv, ctx, taken, list, nodes, bycol)
+function _cotangent_support!(doc, m, sv, ctx, taken, list, coefs, defs, nodes, bycol)
     masks = Dict{String, String}()
     for o in nodes
         ids = get(bycol, o, Int[])
@@ -853,7 +877,7 @@ function _cotangent_support!(doc, m, sv, ctx, taken, list, nodes, bycol)
         any(full, ids) && continue
         term(k) = let en = list[k]
             mask = _support_read(masks, en.u, _rho(en.band))
-            _vjp_term_read(en, _ONE, nothing, ctx, :states, taken; mask, support = true)
+            _vjp_term_read(en, _ONE, nothing, ctx, :states, taken; mask, support = true, hoisted = coefs[k], defs)
         end
         _mask_node!(masks, o, "_vbar_support", term, ids, doc, m, sv, ctx, taken)
     end
@@ -899,7 +923,7 @@ end
 function _jvp_document(sv::SysView, pp::_ProductPass, forcing; cse::Bool = true, cse_min_nodes::Int = 12)
     wrt = pp.wrt
     list = _band_list(pp)
-    doc, m, ctx, coefs = _product_base(
+    doc, m, ctx, coefs, defs = _product_base(
         sv, "JvpEval", list, cse, cse_min_nodes; ctx = pp.st.ctx, intermediates = false
     )
     taken = _doc_names(doc)
@@ -916,7 +940,7 @@ function _jvp_document(sv::SysView, pp::_ProductPass, forcing; cse::Bool = true,
     dir(en) = _is_node(pp, en.v) ? vdot[en.v] : vin[en.v]
     axis(en) = _is_node(pp, en.v) ? :states : wrt
     strong(en) = _strong_gather(pp, en)
-    masks = _tangent_support!(doc, m, sv, ctx, taken, list, pp.nodes, byrow, axis)
+    masks = _tangent_support!(doc, m, sv, ctx, taken, list, coefs, defs, pp.nodes, byrow, axis)
     for o in pp.nodes
         _node!(doc, m, sv, ctx, vdot[o], o, _gather_sum(list, coefs, get(byrow, o, Int[]), dir, axis, ctx, o, strong, masks))
     end
@@ -935,7 +959,7 @@ end
 function _vjp_document(sv::SysView, pp::_ProductPass, forcing; cse::Bool = true, cse_min_nodes::Int = 12)
     wrt = pp.wrt
     list = _band_list(pp)
-    doc, m, ctx, coefs = _product_base(
+    doc, m, ctx, coefs, defs = _product_base(
         sv, "VjpEval", list, cse, cse_min_nodes; ctx = pp.st.ctx, intermediates = false
     )
     taken = _doc_names(doc)
@@ -951,10 +975,10 @@ function _vjp_document(sv::SysView, pp::_ProductPass, forcing; cse::Bool = true,
     for (k, en) in enumerate(list)
         push!(get!(bycol, en.v, Int[]), k)
     end
-    masks = _cotangent_support!(doc, m, sv, ctx, taken, list, pp.rev, bycol)
+    masks = _cotangent_support!(doc, m, sv, ctx, taken, list, coefs, defs, pp.rev, bycol)
     term(k, a) = _vjp_term_read(
         list[k], coefs[k], cot(list[k]), ctx, a, taken;
-        strong = list[k].u in gn, mask = _support_read(masks, list[k].u, _rho(list[k].band)), sweep = true
+        strong = list[k].u in gn, mask = _support_read(masks, list[k].u, _rho(list[k].band)), sweep = true, defs
     )
     for o in pp.rev
         terms = Any[]
@@ -1063,7 +1087,7 @@ function _hvp_reverse(
     end
     list2 = JacEntry[en for en in back_src if !haskey(pos, en)]
     n2, ns = length(e2), length(sel)
-    doc, m, _, coefs = _product_base(
+    doc, m, _, coefs, defs = _product_base(
         sv, model, vcat(JacEntry[JacEntry(en.u, en.v, en.band) for en in e2], sel, list2),
         cse, cse_min; ctx = ctx, intermediates = false
     )
@@ -1115,8 +1139,8 @@ function _hvp_reverse(
     strong1(en) = _strong_gather(p1, en)
     g1 = _guarded_nodes(sel, cnodes)
     axis1(en) = node1(en.v) ? :states : a1
-    tmasks = _tangent_support!(doc, m, sv, ctx, taken, sel, tnodes, byrow, axis1)
-    cmasks = _cotangent_support!(doc, m, sv, ctx, taken, sel, cnodes, bycol)
+    tmasks = _tangent_support!(doc, m, sv, ctx, taken, sel, c1s, defs, tnodes, byrow, axis1)
+    cmasks = _cotangent_support!(doc, m, sv, ctx, taken, sel, c1s, defs, cnodes, bycol)
     for i in 1:stages
         dir(en) = node1(en.v) ? vdot[i][en.v] : w[i][en.v]
         for o in tnodes
@@ -1128,7 +1152,7 @@ function _hvp_reverse(
                 en = sel[k]
                 cr = _sread(node1(en.u) ? vbar[i][en.u] : mu[i][en.u], _rho(en.band))
                 mask = _support_read(cmasks, en.u, _rho(en.band))
-                t = _vjp_term_read(en, c1s[k], cr, ctx, :states, taken; strong = en.u in g1, mask, sweep = true)
+                t = _vjp_term_read(en, c1s[k], cr, ctx, :states, taken; strong = en.u in g1, mask, sweep = true, defs)
                 t === nothing || push!(terms, t)
             end
             _node!(doc, m, sv, ctx, vbar[i][o], o, isempty(terms) ? _zeros(ctx, o) : _sfold("+", terms))
@@ -1167,7 +1191,7 @@ function _hvp_reverse(
         gz = en.u in g1
         body = if support
             union!(bodynames, first.(b.contracted))
-            _support_value(b, cmask, tmask, _coefficient_support(b.coef))
+            _support_value(b, cmask, tmask, _coefficient_support(b.coef, coef, defs))
         elseif !sym
             mm = _sfold(
                 "+", [
@@ -1188,7 +1212,7 @@ function _hvp_reverse(
         end
         return _scatter_term(
             b, coef, outv, sci, get(ctx.shapes, outv, Int[]), sa, g,
-            support ? body : _on_support(body, cmask, tmask, _coefficient_support(b.coef)), bodynames, taken; ctx = ctx
+            support ? body : _on_support(body, cmask, tmask, _coefficient_support(b.coef, coef, defs)), bodynames, taken; ctx = ctx
         )
     end
     # the second-pass nodes whose second-order cotangent a guard can make
@@ -1215,7 +1239,7 @@ function _hvp_reverse(
         idx = _rho(en.band)
         return _vjp_term_read(
             en, coef, _sread(hbar[en.u], idx), ctx, a, taken;
-            strong = en.u in g2, mask = _support_read(hmasks, en.u, idx), support, sweep = true
+            strong = en.u in g2, mask = _support_read(hmasks, en.u, idx), support, sweep = true, hoisted = coef, defs
         )
     end
     for o in rev2

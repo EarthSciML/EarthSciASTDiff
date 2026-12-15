@@ -21,7 +21,7 @@ goldens, so naming, axis order and region order follow the reference.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from earthsci_ast.esm_types import Expr, ExprNode
 from earthsci_ast.expr_walk import map_children
@@ -43,12 +43,15 @@ class Hoisted:
     - ``axes`` — index-set additions (axis name → size)
     - ``coefs`` — the entries' coefficients, rewritten to read the hoisted
       observed
+    - ``defs`` — each hoisted observed's definition at one cell, in the
+      index names it is read with (itself reading the others)
     """
 
     obs: dict[str, dict]
     obs_eqs: list[tuple[str, object]]
     axes: dict[str, int]
     coefs: list[Expr]
+    defs: dict[str, Expr] = field(default_factory=dict)
 
 
 def _template_refs(e: Expr, acc: set[str] | None = None) -> set[str]:
@@ -183,8 +186,10 @@ def hoist_observed(entries: list[JacEntry], sv: SysView, min_nodes: int = 12) ->
 
     obs: dict[str, dict] = {}
     obs_eqs: list[tuple[str, object]] = []
+    defs: dict[str, Expr] = {}
     for n in live:
-        body = ser_expr(_deref(templates[n], readmap))
+        defs[n] = _deref(templates[n], readmap)
+        body = ser_expr(defs[n])
         if not S[n]:
             obs[n] = {"type": "unknown"}
             obs_eqs.append((n, body))
@@ -205,4 +210,4 @@ def hoist_observed(entries: list[JacEntry], sv: SysView, min_nodes: int = 12) ->
             )
         obs[n] = {"type": "unknown", "shape": [axis_for(e) for e in exts]}
         obs_eqs.append((n, {"op": "makearray", "args": [], "regions": regions, "values": values}))
-    return Hoisted(obs, obs_eqs, axes, [_deref(e, readmap) for e in rewritten])
+    return Hoisted(obs, obs_eqs, axes, [_deref(e, readmap) for e in rewritten], defs)

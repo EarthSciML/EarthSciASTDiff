@@ -2433,7 +2433,11 @@ product term with a lazy `ifelse`.
 A coefficient's inactive branch also gates a cotangent term, even when
 the incoming cotangent of that node is nonfinite. A structural support test
 depends on path existence independently of the input values and any cancellation
-between live terms. The reference emits support observed
+between live terms. A branch's condition is written as the hoisted
+coefficient writes it: where the coefficient reads a hoisted observed for
+the condition, or for a subtree holding the branch, the test reads that
+observed (or follows its definition to the condition) rather than
+repeating the condition. The reference emits support observed
 `_vdot_support_<o>`, `_vbar_support_<o>` and `_hbar_support_<o>` where
 a single incoming band cannot prove full coverage, in sweep order. The first
 two sets of masks are shared across stages of §9.4. A second-order term

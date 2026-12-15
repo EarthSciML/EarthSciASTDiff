@@ -156,7 +156,7 @@ def _product_base(
     roots.extend(c[2] for c in comps)
     _zero_source_derivatives(m, sv, ctx, roots)
     add_companions(m, sv, comps)
-    return doc, m, ctx, _hoist(doc, m, sv, entries, cse, cse_min_nodes)
+    return (doc, m, ctx, *_hoist(doc, m, sv, entries, cse, cse_min_nodes))
 
 
 def _walk_band(b: Band, ci: list, guard) -> Band:
@@ -365,12 +365,22 @@ def _term_faq(
 
 
 def _jvp_term(
-    en: JacEntry, coef, vin: str, ctx, wrt: str, strong: bool = False, *, mask=None, support=False
+    en: JacEntry,
+    coef,
+    vin: str,
+    ctx,
+    wrt: str,
+    strong: bool = False,
+    *,
+    mask=None,
+    support=False,
+    hoisted=None,
+    defs=None,
 ):
     b = en.band
     shape_v = ctx.shapes.get(en.v) or []
     if support:
-        body = _support_value(b, mask, _coefficient_support(b.coef))
+        body = _support_value(b, mask, _coefficient_support(b.coef, hoisted, defs))
     else:
         body = _sop("*", ser_expr(coef), _sread(vin, [ser_expr(e) for e in b.cidx]))
         if strong:
@@ -588,20 +598,24 @@ def _vjp_term_read(
     mask=None,
     support=False,
     sweep=False,
+    hoisted=None,
+    defs=None,
 ):
     # One band's §9.3 term, `coef · λ[row]` scattered onto its column, with
     # the cotangent read at the row point given: an input, a node's
-    # cotangent (§9.1), or a reversed adjoint sweep (§9.7).
+    # cotangent (§9.1), or a reversed adjoint sweep (§9.7). `coef` is the
+    # band's hoisted coefficient, as is `hoisted` for a support term (whose
+    # `coef` is one); `defs` the hoisted observed's definitions.
     b = en.band
     bodynames = _names_of((coef,)) | _row_names(b)
     if support:
-        body = _support_value(b, mask, _coefficient_support(b.coef))
+        body = _support_value(b, mask, _coefficient_support(b.coef, hoisted, defs))
         bodynames.update(n for n, _, _ in b.contracted)
     else:
         body = _sop("*", ser_expr(coef), lam)
         if strong:
             body = _strong_zero(copy.deepcopy(lam), body)
-        body = _on_support(body, mask, _coefficient_support(b.coef) if sweep else None)
+        body = _on_support(body, mask, _coefficient_support(b.coef, coef, defs) if sweep else None)
     return _scatter_term(
         b,
         coef,
@@ -862,27 +876,52 @@ def _column_support(masks, v, cidx):
     return _sread(masks[v], [ser_expr(e) for e in cidx]) if v in masks else None
 
 
-def _coefficient_support(coef):
+def _coefficient_support(coef, h=None, defs=None):
+    # `h` is `coef` as the document writes it (its hoisted form, §9.1): the
+    # same tree with repeated subtrees read from the hoisted observed whose
+    # definitions are `defs`. Each condition is taken from it, so a mask
+    # reads a hoisted condition rather than repeating it.
     from .steps import _holds_guard
 
     if isinstance(coef, (int, float)) and coef == 0:
         return 0.0
     if not _holds_guard(coef):
         return None
+    h = _hoisted_form(coef, h, defs or {})
+
+    def sup(c, hc):
+        return _coefficient_support(c, hc, defs)
+
     if coef.op == "ifelse":
-        yes, no = map(_coefficient_support, coef.args[1:])
+        yes, no = map(sup, coef.args[1:], h.args[1:])
         if yes is None and no is None:
             return None
         return _sop(
-            "ifelse", ser_expr(coef.args[0]), 1.0 if yes is None else yes, 1.0 if no is None else no
+            "ifelse", ser_expr(h.args[0]), 1.0 if yes is None else yes, 1.0 if no is None else no
         )
     if coef.op == "*":
-        ms = [m for m in map(_coefficient_support, coef.args) if m is not None]
+        ms = [m for m in map(sup, coef.args, h.args) if m is not None]
         return _sfold("*", ms) if ms else None
     if coef.op in ("+", "-"):
-        ms = list(map(_coefficient_support, coef.args))
+        ms = list(map(sup, coef.args, h.args))
         return None if any(m is None for m in ms) else _sfold("+", ms)
-    return _coefficient_support(coef.args[0])
+    return sup(coef.args[0], h.args[0])
+
+
+def _hoisted_form(coef, h, defs):
+    # `h` where it has the shape of `coef`'s node; where `coef`'s node was
+    # hoisted whole, the definition `h` reads, in turn; else `coef`.
+    while not (isinstance(h, ExprNode) and h.op == coef.op and len(h.args) == len(coef.args)):
+        if isinstance(h, str):
+            name = h
+        elif isinstance(h, ExprNode) and h.op == "index" and h.args and isinstance(h.args[0], str):
+            name = h.args[0]
+        else:
+            return coef
+        if name not in defs:
+            return coef
+        h = defs[name]
+    return h
 
 
 def _support_value(b, *masks):
@@ -951,7 +990,7 @@ def _mask_node(masks, o, name, term, ids, doc, m, sv, ctx, taken):
     _node(doc, m, sv, ctx, nm, o, _scatter_sum(terms, ctx, o))
 
 
-def _tangent_support(doc, m, sv, ctx, taken, lst, nodes, byrow, axis):
+def _tangent_support(doc, m, sv, ctx, taken, lst, coefs, defs, nodes, byrow, axis):
     from .steps import _holds_guard
 
     masks = {}
@@ -973,13 +1012,15 @@ def _tangent_support(doc, m, sv, ctx, taken, lst, nodes, byrow, axis):
         def term(k):
             en = lst[k]
             mask = _column_support(masks, en.v, en.band.cidx)
-            return _jvp_term(en, 1, "", ctx, axis(en), mask=mask, support=True)
+            return _jvp_term(
+                en, 1, "", ctx, axis(en), mask=mask, support=True, hoisted=coefs[k], defs=defs
+            )
 
         _mask_node(masks, o, "_vdot_support", term, ids, doc, m, sv, ctx, taken)
     return masks
 
 
-def _cotangent_support(doc, m, sv, ctx, taken, lst, nodes, bycol):
+def _cotangent_support(doc, m, sv, ctx, taken, lst, coefs, defs, nodes, bycol):
     from .steps import _holds_guard
 
     masks = {}
@@ -996,7 +1037,18 @@ def _cotangent_support(doc, m, sv, ctx, taken, lst, nodes, bycol):
         def term(k):
             en = lst[k]
             mask = _support_read(masks, en.u, _rho(en.band))
-            return _vjp_term_read(en, 1, None, ctx, "states", taken, mask=mask, support=True)
+            return _vjp_term_read(
+                en,
+                1,
+                None,
+                ctx,
+                "states",
+                taken,
+                mask=mask,
+                support=True,
+                hoisted=coefs[k],
+                defs=defs,
+            )
 
         _mask_node(masks, o, "_vbar_support", term, ids, doc, m, sv, ctx, taken)
     return masks
@@ -1059,7 +1111,7 @@ def _jvp_document(
     """The §9.2 document over a pass without an active recurrence."""
     wrt = pp.wrt
     lst = pp.band_list()
-    doc, m, ctx, coefs = _product_base(
+    doc, m, ctx, coefs, defs = _product_base(
         sv, "JvpEval", lst, cse, cse_min_nodes, ctx=pp.st.ctx, intermediates=False
     )
     taken = _doc_names(doc)
@@ -1081,7 +1133,7 @@ def _jvp_document(
     def strong(en):
         return _strong_gather(pp, en)
 
-    masks = _tangent_support(doc, m, sv, ctx, taken, lst, pp.nodes, byrow, axis)
+    masks = _tangent_support(doc, m, sv, ctx, taken, lst, coefs, defs, pp.nodes, byrow, axis)
     for o in pp.nodes:
         gs = _gather_sum(lst, coefs, byrow.get(o, []), dir, axis, ctx, o, strong, masks)
         _node(doc, m, sv, ctx, vdot[o], o, gs)
@@ -1116,7 +1168,7 @@ def _vjp_document(
     reverse sweep through the observed graph."""
     wrt = pp.wrt
     lst = pp.band_list()
-    doc, m, ctx, coefs = _product_base(
+    doc, m, ctx, coefs, defs = _product_base(
         sv, "VjpEval", lst, cse, cse_min_nodes, ctx=pp.st.ctx, intermediates=False
     )
     taken = _doc_names(doc)
@@ -1134,7 +1186,7 @@ def _vjp_document(
     bycol: dict = {}
     for k, en in enumerate(lst):
         bycol.setdefault(en.v, []).append(k)
-    masks = _cotangent_support(doc, m, sv, ctx, taken, lst, pp.rev, bycol)
+    masks = _cotangent_support(doc, m, sv, ctx, taken, lst, coefs, defs, pp.rev, bycol)
 
     def term(k, a):
         en = lst[k]
@@ -1148,6 +1200,7 @@ def _vjp_document(
             en.u in gn,
             mask=_support_read(masks, en.u, _rho(en.band)),
             sweep=True,
+            defs=defs,
         )
 
     for o in pp.rev:
@@ -1266,7 +1319,7 @@ def _hvp_reverse(
         back_src.extend(p1.node_rows[o] if a2 == a1 and p1.is_node(o) else rows2[o])
     list2 = [en for en in back_src if id(en) not in pos]
     n2, ns = len(e2), len(sel)
-    doc, m, _, coefs = _product_base(
+    doc, m, _, coefs, defs = _product_base(
         sv,
         model,
         [JacEntry(en.u, en.v, en.band) for en in e2] + sel + list2,
@@ -1320,8 +1373,8 @@ def _hvp_reverse(
         return "states" if node1(en.v) else a1
 
     g1 = _guarded_nodes(sel, cnodes)
-    tmasks = _tangent_support(doc, m, sv, ctx, taken, sel, tnodes, byrow, axis)
-    cmasks = _cotangent_support(doc, m, sv, ctx, taken, sel, cnodes, bycol)
+    tmasks = _tangent_support(doc, m, sv, ctx, taken, sel, c1s, defs, tnodes, byrow, axis)
+    cmasks = _cotangent_support(doc, m, sv, ctx, taken, sel, c1s, defs, cnodes, bycol)
     for i in range(stages):
 
         def dir(en, i=i):
@@ -1337,7 +1390,16 @@ def _hvp_reverse(
                 cr = _sread(vbar[i][en.u] if node1(en.u) else mu[i][en.u], _rho(en.band))
                 mask = _support_read(cmasks, en.u, _rho(en.band))
                 t = _vjp_term_read(
-                    en, c1s[k], cr, ctx, "states", taken, en.u in g1, mask=mask, sweep=True
+                    en,
+                    c1s[k],
+                    cr,
+                    ctx,
+                    "states",
+                    taken,
+                    en.u in g1,
+                    mask=mask,
+                    sweep=True,
+                    defs=defs,
                 )
                 if t is not None:
                     terms.append(t)
@@ -1391,7 +1453,7 @@ def _hvp_reverse(
         gz = en.u in g1
         if support:
             bodynames.update(n for n, _, _ in b.contracted)
-            body = _support_value(b, cmask, tmask, _coefficient_support(b.coef))
+            body = _support_value(b, cmask, tmask, _coefficient_support(b.coef, coef, defs))
         elif not sym:
             mm = _sfold("+", [stage_p(i, en, ci, gz) for i in range(stages)])
             body = sz(
@@ -1421,7 +1483,9 @@ def _hvp_reverse(
             ctx.shapes.get(outv) or [],
             sa,
             g,
-            body if support else _on_support(body, cmask, tmask, _coefficient_support(b.coef)),
+            body
+            if support
+            else _on_support(body, cmask, tmask, _coefficient_support(b.coef, coef, defs)),
             bodynames,
             taken,
             ctx=ctx,
@@ -1461,6 +1525,8 @@ def _hvp_reverse(
             mask=_support_read(hmasks, en.u, idx),
             support=support,
             sweep=True,
+            hoisted=c,
+            defs=defs,
         )
 
     for o in rev2:
@@ -1686,7 +1752,7 @@ def _rec_names(taken: set[str], ext, tag: str) -> dict:
 
 def _jvp_sweeps(sv: SysView, ext, wrt: str, forcing, cse: bool, cse_min_nodes: int):
     every = ext.rows + ext.rec_rows
-    doc, m, ctx, coefs = _product_base(sv, "JvpEval", every, cse, cse_min_nodes, forcing)
+    doc, m, ctx, coefs, _ = _product_base(sv, "JvpEval", every, cse, cse_min_nodes, forcing)
     taken = _doc_names(doc)
     vin = {c: _fresh(taken, f"_v_{c}") for c in _column_vars(sv, wrt, forcing)}
     vdot = _rec_names(taken, ext, "vdot")
@@ -1710,7 +1776,7 @@ def _jvp_sweeps(sv: SysView, ext, wrt: str, forcing, cse: bool, cse_min_nodes: i
 
 def _vjp_sweeps(sv: SysView, ext, wrt: str, forcing, cse: bool, cse_min_nodes: int):
     every = ext.rows + ext.rec_rows
-    doc, m, ctx, coefs = _product_base(sv, "VjpEval", every, cse, cse_min_nodes, forcing)
+    doc, m, ctx, coefs, _ = _product_base(sv, "VjpEval", every, cse, cse_min_nodes, forcing)
     taken = _doc_names(doc)
     lam = {r: _fresh(taken, f"_lam_{r}") for r in view_states(sv)}
     vbar = _rec_names(taken, ext, "vbar")
@@ -1751,7 +1817,7 @@ def _hvp_sweeps(
     shared = e2 is e1
     back = first[nrow:] if shared else list(e2.rec_rows)
     n2 = len(entries)
-    doc, m, ctx, coefs = _product_base(
+    doc, m, ctx, coefs, _ = _product_base(
         sv,
         model,
         [JacEntry(en.u, en.v, en.band) for en in entries] + first + ([] if shared else back),

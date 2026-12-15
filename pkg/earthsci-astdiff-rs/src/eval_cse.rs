@@ -28,6 +28,9 @@ pub struct Hoisted {
     pub axes: Vec<(String, i64)>,
     /// The entries' coefficients, rewritten to read the hoisted observed.
     pub coefs: Vec<Expr>,
+    /// Each hoisted observed's definition at one cell, in the index names
+    /// it is read with (itself reading the others).
+    pub defs: HashMap<String, Expr>,
 }
 
 fn template_refs(e: &Expr, acc: &mut HashSet<String>) {
@@ -233,8 +236,10 @@ pub(crate) fn hoist_observed_bands(
 
     let mut obs = Vec::new();
     let mut obs_eqs = Vec::new();
+    let mut defs = HashMap::new();
     for n in &live {
         let b = deref(body[n], &readmap);
+        defs.insert(n.to_string(), b.clone());
         if s[n].is_empty() {
             obs.push((n.to_string(), json!({"type": "unknown"})));
             obs_eqs.push((n.to_string(), ser_expr(&b)));
@@ -275,5 +280,6 @@ pub(crate) fn hoist_observed_bands(
         obs_eqs,
         axes,
         coefs,
+        defs,
     })
 }

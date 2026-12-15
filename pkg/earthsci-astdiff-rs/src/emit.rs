@@ -1967,7 +1967,7 @@ pub(crate) fn axis_name(isets: &mut Map<String, Value>, sz: i64) -> String {
 /// With `cse`, repeated coefficient subtrees are hoisted into observed of
 /// the derived model ([`crate::hoist_observed`]): its index sets, declarations and
 /// bare-LHS equations go into `doc` and `model`. The coefficients the model
-/// reads (emit.jl `_hoist!`).
+/// reads and the hoisted observed's definitions (emit.jl `_hoist!`).
 pub(crate) fn hoist(
     doc: &mut Map<String, Value>,
     model: &mut Map<String, Value>,
@@ -1975,12 +1975,15 @@ pub(crate) fn hoist(
     bands: &[&Band],
     cse: bool,
     cse_min_nodes: usize,
-) -> Vec<Expr> {
+) -> (Vec<Expr>, HashMap<String, Expr>) {
     let Some(h) = cse
         .then(|| hoist_observed_bands(bands, sv, cse_min_nodes))
         .flatten()
     else {
-        return bands.iter().map(|b| b.coef.clone()).collect();
+        return (
+            bands.iter().map(|b| b.coef.clone()).collect(),
+            HashMap::new(),
+        );
     };
     if let Some(Value::Object(isets)) = doc.get_mut("index_sets") {
         for (nm, sz) in &h.axes {
@@ -1997,7 +2000,7 @@ pub(crate) fn hoist(
             eqs.push(json!({"lhs": nm, "rhs": rhs}));
         }
     }
-    h.coefs
+    (h.coefs, h.defs)
 }
 
 /// The zero value of a variable of `shape` (§9.1): `0.0`, or a zero

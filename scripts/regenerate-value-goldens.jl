@@ -31,6 +31,7 @@ const STATE_NAMES = (
     "param_chain",
     "gated_column",
     "guarded_quotient",
+    "product_support_hoisted",
 )
 # The native compiler declines a derived model whose coefficients carry a sum,
 # a filter or a non-`+` reduction (`compiler_refused_rule`); the interpreter

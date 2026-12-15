@@ -24,6 +24,7 @@ const PRODUCT_AXES = (
     ("forcing_bracket", :forcing), ("forcing_bracket", :parameters),
     ("param_chain", :states), ("param_chain", :parameters),
     ("gated_column", :states), ("guarded_quotient", :states),
+    ("product_support_hoisted", :states),
 )
 _axistag(wrt::Symbol) = wrt == :states ? "" : ".$wrt"
 
@@ -357,6 +358,22 @@ end
         @test [val(io.hvp["v"] * "[$i]") for i in 1:2] == [0.0, 0.0]
     end
 
+end
+
+@testset "support tests read hoisted conditions" begin
+    # `o` clamps a sum of products: the branch conditions of its derivative
+    # are hoisted. The support masks and the gates read them from the hoisted
+    # observed, so the clamp's operand (holding 0.375) is written only where
+    # `o` and the hoisted observed are defined and in the coefficient values.
+    file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "product_support_hoisted.esm"))
+    for (doc, _) in (jvp_document(file), vjp_document(file), hvp_document(file; stages = 1))
+        m = only(values(doc["models"]))
+        for eq in m["equations"]
+            eq["lhs"] isa String && occursin("_support_", eq["lhs"]) || continue
+            @test !occursin("0.375", stable_json(eq["rhs"]))
+        end
+        @test count("0.375", stable_json(doc)) <= 5
+    end
 end
 
 @testset "mixed products differentiate only relevant second-axis rows" begin

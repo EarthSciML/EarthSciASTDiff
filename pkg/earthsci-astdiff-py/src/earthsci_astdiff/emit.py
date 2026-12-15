@@ -854,12 +854,12 @@ def _hoist(doc: dict, m: dict, sv, entries: list, cse: bool, cse_min_nodes: int)
     """With ``cse``, hoist repeated coefficient subtrees into observed of the
     derived model ``m`` (:func:`~earthsci_astdiff.eval_cse.hoist_observed`),
     so the evaluator computes each once per cell per call. Returns the
-    coefficients the model reads."""
+    coefficients the model reads and the hoisted observed's definitions."""
     from .eval_cse import hoist_observed
 
     h = hoist_observed(entries, sv, min_nodes=cse_min_nodes) if cse else None
     if h is None:
-        return [en.band.coef for en in entries]
+        return [en.band.coef for en in entries], {}
     for nm, sz in h.axes.items():
         doc["index_sets"][nm] = {"kind": "interval", "size": sz}
     m["variables"].update(h.obs)
@@ -867,7 +867,7 @@ def _hoist(doc: dict, m: dict, sv, entries: list, cse: bool, cse_min_nodes: int)
     # BEFORE the derived model's own derivative equations.
     for nm, rhs in h.obs_eqs:
         m["equations"].append({"lhs": nm, "rhs": rhs})
-    return h.coefs
+    return h.coefs, h.defs
 
 
 def _add_auxiliary(m: dict, aux: list) -> None:
