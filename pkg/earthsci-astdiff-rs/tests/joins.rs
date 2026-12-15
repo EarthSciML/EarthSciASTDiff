@@ -7,7 +7,7 @@ use earthsci_astdiff::{
     evaluation_document, jacobian_bands_view, jacobian_block, jvp_document_view, serialize_band,
     stable_json, sysview, vjp_document_view, ProductOptions, Wrt,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 
 mod common;
 use common::{load, root};
@@ -53,6 +53,33 @@ fn join_regrid_goldens() {
         let jb = entries.iter().find(|e| e.u == "c" && e.v == col).unwrap();
         let j = jb.band.join.as_ref().expect("joined band");
         assert_eq!(j.names(), ["i", "r"]);
+    }
+}
+
+#[test]
+fn joined_product_conditions_stay_inline() {
+    let mut doc: Value =
+        serde_json::from_str(include_str!("../../../tests/valid/join_regrid.esm")).unwrap();
+    let m = &mut doc["models"]["Regrid"];
+    m["variables"]["G"] = m["variables"]["F"].clone();
+    let read = |name, index| json!({"op": "index", "args": [name, index]});
+    let cond = json!({"op": ">", "args": [
+        {"op": "+", "args": [read("X", "r"), 0.25]}, read("W", "c")
+    ]});
+    let body = json!({"op": "-", "args": [read("F", "r"), read("G", "r")]});
+    m["equations"][0]["rhs"]["expr"] = json!({"op": "ifelse", "args": [cond, body, 0]});
+    let file = earthsci_ast::load_string(&doc.to_string()).unwrap();
+    let sv = sysview(&file, Some("Regrid")).unwrap();
+    let mut opts = ProductOptions {
+        cse: false,
+        ..Default::default()
+    };
+    let (want, _) = vjp_document_view(&sv, Wrt::Parameters, &opts).unwrap();
+    opts.cse = true;
+    for cse_min_nodes in [9, 12] {
+        opts.cse_min_nodes = cse_min_nodes;
+        let (got, _) = vjp_document_view(&sv, Wrt::Parameters, &opts).unwrap();
+        assert!(got == want, "joined VJP changed at {cse_min_nodes}");
     }
 }
 

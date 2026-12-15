@@ -79,8 +79,8 @@ pub(crate) fn hoist_observed_bands(
     min_nodes: usize,
     support_conditions: Option<&[Expr]>,
 ) -> Option<(Hoisted, Defs)> {
-    // Keep a direct product's filtered coefficients inside their terms.
-    let inline = |b: &Band| support_conditions.is_some() && b.guard.is_some();
+    // Keep filtered and joined product coefficients inside their terms.
+    let inline = |b: &Band| support_conditions.is_some() && (b.guard.is_some() || b.join.is_some());
     let coefs: Vec<Expr> = bands
         .iter()
         .map(|b| {

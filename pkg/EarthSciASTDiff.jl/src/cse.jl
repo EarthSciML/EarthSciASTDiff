@@ -177,12 +177,14 @@ function _conditional_subtrees(t::_CSEIndex, roots, min_nodes, conditions)
         contains_mixed[id] = mixed[id] || any(k -> contains_mixed[k], kids)
         if any(k -> contains_mixed[k], lazy_kids)
             scan_root[id] = id
-        elseif split == 1
-            # With no mixed candidates in the lazy operands, this root can
-            # reuse the result of its only eager child.
-            scan_root[id] = scan_root[kids[1]]
-        elseif any(k -> scan_root[k] != 0, eager_kids)
-            scan_root[id] = id
+        else
+            slot = findfirst(k -> scan_root[k] != 0, eager_kids)
+            if slot !== nothing
+                child = eager_kids[slot]
+                # A sibling with eager work may make a lazy candidate safe.
+                scan_root[id] = all(k -> k == child || !eager_work[k], eager_kids) ?
+                    scan_root[child] : id
+            end
         end
         eager_work[id] = mixed[id] || scan_root[id] != 0 || any(k -> eager_work[k], eager_kids)
     end

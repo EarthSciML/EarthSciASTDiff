@@ -112,7 +112,7 @@ function _product_base(
     support_conditions = intermediates ? nothing : ASTExpr[]
     if cse && support_conditions !== nothing
         for en in support_entries
-            en.band.guard === nothing || continue
+            (en.band.guard === nothing && en.band.join === nothing) || continue
             mask = _coefficient_support_expr(en.band.coef)
             _support_conditions!(support_conditions, mask)
         end

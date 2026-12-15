@@ -144,13 +144,25 @@ function shared_guard_coefs(k; mixed)
     return coefs, ASTExpr[cond for _ in 1:k]
 end
 
+function distinct_gain_coefs(k)
+    common = OpExpr("+", ASTExpr[OpExpr("sin", ASTExpr[VarExpr("x$j")]) for j in 1:k])
+    guarded = OpExpr("ifelse", ASTExpr[VarExpr("active"), common, IntExpr(0)])
+    coefs = ASTExpr[OpExpr("*", ASTExpr[IntExpr(j), guarded]) for j in 1:k]
+    push!(coefs, common)
+    return coefs, ASTExpr[]
+end
+
 function run_shared_guard_cse(ks)
-    for (mixed, label) in ((false, "small branches"), (true, "shared eager and lazy candidate"))
-        coefs, support = shared_guard_coefs(16; mixed)
+    for (build, label) in (
+            (k -> shared_guard_coefs(k; mixed = false), "small branches"),
+            (k -> shared_guard_coefs(k; mixed = true), "shared eager and lazy candidate"),
+            (distinct_gain_coefs, "distinct gains around a shared guard"),
+        )
+        coefs, support = build(16)
         ED.cse_templates(coefs; support_conditions = support)
         times = Float64[]
         for k in ks
-            coefs, support = shared_guard_coefs(k; mixed)
+            coefs, support = build(k)
             GC.gc()
             push!(times, minimum(@elapsed(ED.cse_templates(coefs; support_conditions = support)) for _ in 1:3))
         end

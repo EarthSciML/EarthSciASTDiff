@@ -96,8 +96,11 @@ def hoist_observed(
     Returns ``None`` when there is nothing to hoist, or when a template's
     index names cannot be mapped consistently (the caller then emits the
     plain document); otherwise a :class:`Hoisted`."""
-    # Keep a direct product's filtered coefficients inside their terms.
-    inline = [support_conditions is not None and en.band.guard is not None for en in entries]
+    # Keep filtered and joined product coefficients inside their terms.
+    inline = [
+        support_conditions is not None and (en.band.guard is not None or en.band.join is not None)
+        for en in entries
+    ]
     coefs = [0.0 if skip else en.band.coef for skip, en in zip(inline, entries, strict=True)]
     # Hoisted names must be fresh in the derived model's variable namespace.
     pfx = "Jcse"

@@ -299,12 +299,13 @@ fn conditional_subtrees(
         contains_mixed[id] = mixed[id] || t.kids[id].iter().any(|&k| contains_mixed[k - 1]);
         scan_root[id] = if lazy_kids.iter().any(|&k| contains_mixed[k - 1]) {
             id + 1
-        } else if let [child] = eager_kids {
-            // Without mixed candidates in the lazy operands, this root can reuse
-            // the result of its only eager child.
-            scan_root[child - 1]
-        } else if eager_kids.iter().any(|&k| scan_root[k - 1] != 0) {
-            id + 1
+        } else if let Some(&child) = eager_kids.iter().find(|&&k| scan_root[k - 1] != 0) {
+            // A sibling with eager work may make a lazy candidate safe.
+            if eager_kids.iter().any(|&k| k != child && eager_work[k - 1]) {
+                id + 1
+            } else {
+                scan_root[child - 1]
+            }
         } else {
             0
         };
