@@ -262,31 +262,31 @@ function flat_state_cells(flat)
 end
 
 """
-    flat_doc_call(doc, io, u, inputs; t = 0.0, compiler = :native) -> (name -> du)
+    flat_doc_evaluator(doc, io; compiler = :native) -> evaluate
 
-One right-hand-side call of a derived document of a flattened system (the
-component tree of esm-jacobian-spec.md §8.1), built as a runtime builds it:
-loaded, then `rhs_program(esm_problem(file, tspan))`. `u` sets the source's
-state cells (by their flattened names) and `inputs` the derived model's
-input cells (by their names in `io.model`, e.g. `"_v_SimpleOzone_O3[2,1]"`).
-Returns a lookup of `du` by a cell name of the derived model.
+Build the derived document's right-hand-side program using
+`rhs_program(esm_problem(file, tspan))`. Each `evaluate(u, inputs; t = 0.0)`
+sets the source states by flattened cell name and the derived inputs by
+cell name within `io.model`, returning a lookup of `du` by cell name.
 """
-function flat_doc_call(doc, io, u, inputs; t::Real = 0.0, compiler = :native)
+function flat_doc_evaluator(doc, io; compiler = :native)
     file = EarthSciAST.load_string(stable_json(doc))
     prob = EarthSciAST.esm_problem(file, (0.0, 1.0); compiler = compiler)
     prog = EarthSciAST.rhs_program(prob)
     vm = Dict{String, Int}(String(k) => Int(v) for (k, v) in prob.var_map)
-    x = zeros(length(prob.u0))
-    for (c, v) in u
-        x[vm[c]] = v
+    return function (u, inputs; t::Real = 0.0)
+        x = zeros(length(prob.u0))
+        for (c, v) in u
+            x[vm[c]] = v
+        end
+        for (c, v) in inputs
+            x[vm["$(io.model).$c"]] = v
+        end
+        du = zeros(length(x))
+        EarthSciAST.rhs!(
+            du, prog, EarthSciAST.rhs_workspace(prog), x, Float64[],
+            EarthSciAST.parameter_vector(prog), Float64(t), EarthSciAST.default_forcing_set(prog)
+        )
+        return c -> du[vm["$(io.model).$c"]]
     end
-    for (c, v) in inputs
-        x[vm["$(io.model).$c"]] = v
-    end
-    du = zeros(length(x))
-    EarthSciAST.rhs!(
-        du, prog, EarthSciAST.rhs_workspace(prog), x, Float64[],
-        EarthSciAST.parameter_vector(prog), Float64(t), EarthSciAST.default_forcing_set(prog)
-    )
-    return c -> du[vm["$(io.model).$c"]]
 end
