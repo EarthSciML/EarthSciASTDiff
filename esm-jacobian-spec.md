@@ -669,12 +669,17 @@ trailing parameters, sorted; each reference binds them to their own names).
   written by a `Jᵀλ` document, §9.3). For an array definition D, a
   parameter `p` and a binding shape, `D.vjp_p@<shape>` (`<shape>` as above)
   is a definition over the parameters of D its body reads, in D's order,
-  then one cotangent parameter: `cot`, with `_` appended until clear of D's
-  parameter names and of every name D's bands with respect to `p` read (row
-  and contracted names, the names in their coefficients, column indices and
-  `where`), then output-index names `_j1 … _jn` (one per dimension of
+  followed by one cotangent parameter.
+  In its name, `p` escapes `%`, `.` and `@` as `%25`, `%2E` and `%40`,
+  respectively, so scoped parameters can be recovered from the name.
+  Its cotangent parameter is `cot`, with `_` appended until clear of D's
+  parameter names and of the names read by its nonzero bands for `p`
+  (row and contracted names and names in their coefficients, column indices
+  and `where`). Use output-index names `_j1 … _jn` (one per dimension of
   `p`), each with `_` appended until clear of the same names and of `cot`.
-  Band `k` of D with respect to `p` at that shape (in order, coefficients
+  Bands with a literal-zero coefficient after normalization are omitted
+  from both the definition and its structural support. Each remaining
+  band `k` of D with respect to `p` at that shape (in order, coefficients
   written generically, `D.d_p.b<k>@<shape>` with its own parameter and
   index names) contributes `a_k · index(cot, ρ_k)` (`ifelse(index(cot,
   ρ_k) == 0, 0, a_k · index(cot, ρ_k))` in `D.vjp_p.strong@<shape>`, §9.1

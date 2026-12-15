@@ -430,3 +430,40 @@ end
         end
     end
 end
+
+@testset "adjoint support omits normalized zero bands" begin
+    path = joinpath(_PRODUCT_DIR, "..", "valid", "adjoint_zero_band.esm")
+    source = EarthSciASTDiff.JSON3.read(read(path, String), Dict{String, Any})
+    body = source["models"]["M"]["operators"]["Gate"]["body"]
+    for all_zero in (false, true)
+        all_zero && (body["values"][2] = 0.0)
+        file = EarthSciAST.load_string(stable_json(source))
+        doc, io = vjp_document(file; cse = false)
+        val = _eval_product(doc, io.model, Dict(), Dict(io.lam["u"] * "[$i]" => 2.0 for i in 1:2), 0.0)
+        @test [val(io.vjp["u"] * "[$i]") for i in 1:2] == [0.0, all_zero ? 0.0 : 0.5]
+        ops = get(doc["models"][io.model], "operators", Dict())
+        if all_zero
+            @test !haskey(ops, "Gate.vjp_x@2")
+        else
+            @test ops["Gate.vjp_x@2"]["body"]["regions"] == [[[1, 2]], [[2, 2]]]
+        end
+    end
+end
+
+@testset "inactive operator references need no output extents" begin
+    file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "adjoint_inferred_extent.esm"))
+    doc, io = vjp_document(file)
+    val = _eval_product(doc, io.model, Dict(), Dict(io.lam["u"] * "[$i]" => 1.0 for i in 1:3), 0.0)
+    @test [val(io.vjp["u"] * "[$i]") for i in 1:3] == zeros(3)
+end
+
+@testset "adjoint registry collision on retry" begin
+    path = joinpath(_PRODUCT_DIR, "..", "valid", "adjoint_zero_band.esm")
+    source = EarthSciASTDiff.JSON3.read(read(path, String), Dict{String, Any})
+    source["models"]["M"]["operators"]["Gate.vjp_x@2"] = Dict("params" => [], "body" => 0.0)
+    sv = sysview(EarthSciAST.load_string(stable_json(source)), "M")
+    info = EarthSciASTDiff._rec_info(sv)
+    for _ in 1:2
+        @test_throws "already a definition of the system" EarthSciASTDiff._product_pass(sv, :states, nothing, info; uses = true)
+    end
+end

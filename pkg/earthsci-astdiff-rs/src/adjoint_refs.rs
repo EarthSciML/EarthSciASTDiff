@@ -11,7 +11,7 @@
 //! respect to `p` written once in D's index space, generic in D's parameter
 //! names, with the cotangent a parameter.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use earthsci_ast::{free_variables, Expr};
@@ -20,12 +20,12 @@ use serde_json::{json, Map, Value};
 
 use crate::bands::{bands_in, merge_bands, normalize_band, Band, BandError, Ctx};
 use crate::clip::{index_box, RIdx};
-use crate::helpers::{ser_expr, skey};
+use crate::helpers::{is_zero, ser_expr, skey};
 use crate::inline::{all_names, binders};
 use crate::jacobian::{JacEntry, Wrt};
 use crate::operator_refs::{
-    abstract_refs, holds_guard, is_ref, key_text, ref_bands_skip, restore_band, shape_tag,
-    used_params, with_layer, DefInfo, RefLayer, ShapeKey,
+    abstract_refs, adjoint_param_tag, holds_guard, is_ref, key_text, ref_bands_skip, restore_band,
+    shape_tag, used_params, with_layer, DefInfo, RefLayer, ShapeKey,
 };
 use crate::products::{
     coefficient_support, covers_column, kahn, on_support, rho, row_names, sfold, shift_of, sop,
@@ -74,7 +74,19 @@ pub(crate) fn adjoint_def(
     if let Some(hit) = l.adjoint_memo(&key) {
         return Ok(hit);
     }
-    l.set_adjoint_memo(key.clone(), None);
+    // Memoize ineligibility only when generation returns normally.
+    let result = build_adjoint_def(l, d, sk, p, strong)?;
+    l.set_adjoint_memo(key, result.clone());
+    Ok(result)
+}
+
+fn build_adjoint_def(
+    l: &RefLayer,
+    d: &DefInfo,
+    sk: &ShapeKey,
+    p: &str,
+    strong: bool,
+) -> R<Option<String>> {
     if d.rank == 0 {
         return Err(BandError(format!(
             "`{}` is a scalar definition; it has no adjoint definition",
@@ -82,13 +94,14 @@ pub(crate) fn adjoint_def(
         )));
     }
     let bs = l.def_bands(d, sk, p, true)?;
+    let nonzero = || bs.iter().filter(|b| !is_zero(&b.coef));
     let shape_p = if d.array.contains(p) {
         sk_extents(sk, p)
     } else {
         Vec::new()
     };
     let mut taken: HashSet<String> = d.params.iter().cloned().collect();
-    for b in bs.iter() {
+    for b in nonzero() {
         if b.guard.is_some() || b.join.is_some() || b.cidx.len() != shape_p.len() {
             return Ok(None);
         }
@@ -104,7 +117,7 @@ pub(crate) fn adjoint_def(
         .map(|k| fresh(&mut taken, &format!("_j{k}"), "_"))
         .collect();
     let mut pieces: Vec<(CellBox, Value)> = Vec::new();
-    for b in bs.iter() {
+    for b in nonzero() {
         let lam = sread(&cot, rho(b));
         let mut prod = sop("*", vec![ser_expr(&b.coef), lam.clone()]);
         if strong {
@@ -210,18 +223,25 @@ pub(crate) fn adjoint_def(
             .map(|n| json!([1, n]))
             .collect::<Vec<_>>())];
         let mut vals = vec![json!(0.0)];
-        // the cells in lexicographic order of their lower corners
-        for cell in grid(&cuts) {
-            let act: Vec<Value> = pieces
+        // Visit only the cells each box holds, adding contributions in band order.
+        let mut occupied: BTreeMap<CellBox, Vec<&Value>> = BTreeMap::new();
+        for (bx, x) in &pieces {
+            let inside: Vec<_> = cuts
                 .iter()
-                .filter(|(bx, _)| {
-                    (0..cell.len()).all(|d| bx[d].0 <= cell[d].0 && cell[d].1 <= bx[d].1)
+                .zip(bx)
+                .map(|(axis, &(lo, hi))| {
+                    let start = axis.partition_point(|&(start, _)| start < lo);
+                    let end = axis.partition_point(|&(start, _)| start <= hi);
+                    &axis[start..end]
                 })
-                .map(|(_, x)| x.clone())
                 .collect();
-            if act.is_empty() {
-                continue;
-            }
+            walk_grid(&inside, &mut Vec::new(), &mut |cell| {
+                occupied.entry(cell.to_vec()).or_default().push(x);
+                true
+            });
+        }
+        // The cells in lexicographic order of their lower corners.
+        for (cell, act) in occupied {
             regions.push(json!(cell
                 .iter()
                 .map(|(lo, hi)| json!([lo, hi]))
@@ -233,7 +253,7 @@ pub(crate) fn adjoint_def(
                 .collect();
             vals.push(json!({
                 "op": "faq", "args": [], "output_idx": jn, "ranges": ranges,
-                "expr": sfold("+", act)
+                "expr": sfold("+", act.into_iter().cloned().collect())
             }));
         }
         json!({"op": "makearray", "args": [], "regions": regions, "values": vals})
@@ -243,7 +263,7 @@ pub(crate) fn adjoint_def(
     let name = format!(
         "{}.vjp_{}{}@{}",
         d.name,
-        p,
+        adjoint_param_tag(p),
         if strong { ".strong" } else { "" },
         shape_tag(sk)
     );
@@ -255,26 +275,27 @@ pub(crate) fn adjoint_def(
         body,
         &format!("the transpose of ∂{}/∂{}", d.name, p),
     )?;
-    l.set_adjoint_memo(key, Some(name.clone()));
     Ok(Some(name))
 }
 
-/// Every element of the product of `cuts`, the first dimension slowest.
-fn grid<T: Clone>(cuts: &[Vec<T>]) -> Vec<Vec<T>> {
-    let mut out: Vec<Vec<T>> = vec![Vec::new()];
-    for c in cuts {
-        out = out
-            .into_iter()
-            .flat_map(|pre| {
-                c.iter().map(move |x| {
-                    let mut v = pre.clone();
-                    v.push(x.clone());
-                    v
-                })
-            })
-            .collect();
+/// Visit the product of `cuts`, stopping when the visitor returns false.
+fn walk_grid<T: Copy>(
+    cuts: &[&[T]],
+    cell: &mut Vec<T>,
+    visit: &mut impl FnMut(&[T]) -> bool,
+) -> bool {
+    let Some((axis, rest)) = cuts.split_first() else {
+        return visit(cell);
+    };
+    for &point in *axis {
+        cell.push(point);
+        let more = walk_grid(rest, cell, visit);
+        cell.pop();
+        if !more {
+            return false;
+        }
     }
-    out
+    true
 }
 
 // ── use nodes (§9.1) ────────────────────────────────────────────────────────
@@ -489,12 +510,7 @@ fn make_use(u: &Uses, st: &Steps, l: &RefLayer, r: &Expr, k: &str) -> R<Option<U
     let d = l.def(n.name.as_deref().unwrap_or(""))?;
     let empty = HashMap::new();
     let b = n.bindings.as_ref().unwrap_or(&empty);
-    let sk = l.shapekey(&d, b, ctx)?;
-    let (ext, org) = l.ref_extents(&d, b, ctx)?;
-    if !org.iter().all(|&o| o == 1) {
-        return Ok(None);
-    }
-    let mut args = Vec::new();
+    let mut active = Vec::new();
     for p in &d.params {
         let Some(a) = b.get(p) else { continue };
         if !free_variables(a)
@@ -509,6 +525,21 @@ fn make_use(u: &Uses, st: &Steps, l: &RefLayer, r: &Expr, k: &str) -> R<Option<U
         let Expr::Variable(c) = a else {
             return Ok(None);
         };
+        if u.wrt == Wrt::Forcing && st.targets.contains(c) {
+            return Ok(None);
+        }
+        active.push((p, c));
+    }
+    if active.is_empty() {
+        return Ok(None);
+    }
+    let sk = l.shapekey(&d, b, ctx)?;
+    let (ext, org) = l.ref_extents(&d, b, ctx)?;
+    if !org.iter().all(|&o| o == 1) {
+        return Ok(None);
+    }
+    let mut args = Vec::new();
+    for (p, c) in active {
         let want = if d.array.contains(p) {
             sk_extents(&sk, p)
         } else {
@@ -517,16 +548,10 @@ fn make_use(u: &Uses, st: &Steps, l: &RefLayer, r: &Expr, k: &str) -> R<Option<U
         if ctx.shapes.get(c).cloned().unwrap_or_default() != want {
             return Ok(None);
         }
-        if u.wrt == Wrt::Forcing && st.targets.contains(c) {
-            return Ok(None);
-        }
         let Some(t) = adjoint_def(l, &d, &sk, p, false)? else {
             return Ok(None);
         };
         args.push((p.clone(), c.clone(), t));
-    }
-    if args.is_empty() {
-        return Ok(None);
     }
     // a provisional name (`§` occurs in no ESM name); `use_names` names the
     // use nodes the pass reaches
@@ -782,7 +807,8 @@ fn boxes_cover(boxes: &[CellBox], shape: &[i64]) -> bool {
             c.into_iter().collect()
         })
         .collect();
-    grid(&cuts).iter().all(|pt| {
+    let axes: Vec<_> = cuts.iter().map(Vec::as_slice).collect();
+    walk_grid(&axes, &mut Vec::new(), &mut |pt| {
         boxes
             .iter()
             .any(|bx| (0..shape.len()).all(|d| bx[d].0 <= pt[d] && pt[d] <= bx[d].1))
@@ -800,6 +826,9 @@ fn use_boxes(l: &RefLayer, x: &UseNode, c: &str, shape: &[i64]) -> R<(Vec<CellBo
             continue;
         }
         for b in l.def_bands(&x.d, &x.sk, p, true)?.iter() {
+            if is_zero(&b.coef) {
+                continue;
+            }
             match read_box(b, shape) {
                 ReadBox::NotBox => exact = false,
                 ReadBox::Empty => {}

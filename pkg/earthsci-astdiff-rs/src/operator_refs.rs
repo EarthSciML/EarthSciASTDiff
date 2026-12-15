@@ -199,7 +199,7 @@ fn derived_name(name: &str) -> Option<DerivedName> {
 }
 
 /// `<D>.vjp_<p>@<shape>` or `<D>.vjp_<p>.strong@<shape>` (the adjoint
-/// definition of an array definition's bands, adjoint_refs.rs): (D, p,
+/// definition of an array definition's bands, adjoint_refs.rs): (D, parameter tag,
 /// strong, shape). The rightmost `.vjp_` that parses wins, as
 /// operator_refs.jl's `_ADJOINT_NAME` regex.
 fn adjoint_name(name: &str) -> Option<(String, String, bool, String)> {
@@ -230,6 +230,13 @@ fn adjoint_name(name: &str) -> Option<(String, String, bool, String)> {
         ));
     }
     None
+}
+
+/// Keep a scoped parameter clear of the separators in the adjoint name.
+pub(crate) fn adjoint_param_tag(p: &str) -> String {
+    p.replace('%', "%25")
+        .replace('.', "%2E")
+        .replace('@', "%40")
 }
 
 /// The shape key a derived band name's `<shape>` tag denotes ([`shape_tag`]
@@ -325,15 +332,14 @@ impl RefLayer {
                 .insert(name.to_string(), d.clone());
             return Ok(d);
         }
-        if let Some((base, p, strong, tag)) = adjoint_name(name) {
+        if let Some((base, param_tag, strong, tag)) = adjoint_name(name) {
             let bd = self.def(&base)?;
-            if !bd.params.contains(&p) {
-                return Err(BandError(format!(
-                    "operator reference to `{name}`: `{base}` has no parameter `{p}`"
-                )));
-            }
+            let p = bd.params.iter().find(|p| adjoint_param_tag(p) == param_tag)
+                .ok_or_else(|| BandError(format!(
+                    "operator reference to `{name}`: `{base}` has no parameter with tag `{param_tag}`"
+                )))?;
             let sk = parse_shape_tag(&bd, &tag, name)?;
-            crate::adjoint_refs::adjoint_def(self, &bd, &sk, &p, strong)?;
+            crate::adjoint_refs::adjoint_def(self, &bd, &sk, p, strong)?;
             return self.st.borrow().defs.get(name).cloned().ok_or_else(|| {
                 BandError(format!(
                     "adjoint definition `{name}` is empty: `{base}` has no band with respect \
@@ -2333,6 +2339,57 @@ mod name_tests {
         };
         assert_eq!(parse_shape_tag(&d, "6x4,2", "D.d_f.b1@6x4,2").unwrap(), sk);
         assert!(parse_shape_tag(&d, "6x4", "D.d_f.b1@6x4").is_err());
+    }
+
+    #[test]
+    fn adjoint_definitions_regenerate_for_scoped_captures() {
+        let raw = IndexMap::from([(
+            "Copy".to_string(),
+            serde_json::json!({
+                "params": [], "body": {
+                    "op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": [1, 3]},
+                    "expr": {"op": "index", "args": ["M.strong", "i"]}
+                }
+            }),
+        )]);
+        let (reg, closing) = close_registry(&raw).unwrap();
+        assert_eq!(closing["Copy"], ["M.strong"]);
+        let l = RefLayer::new(&reg, HashMap::new());
+        let d = l.def("Copy").unwrap();
+        let sk = vec![("M.strong".into(), "[3]".into())];
+        for (strong, expected) in [
+            (false, "Copy.vjp_M%2Estrong@3"),
+            (true, "Copy.vjp_M%2Estrong.strong@3"),
+        ] {
+            let name = crate::adjoint_refs::adjoint_def(&l, &d, &sk, "M.strong", strong)
+                .unwrap()
+                .unwrap();
+            assert_eq!(name, expected);
+            let fresh = RefLayer::new(&reg, HashMap::new());
+            assert_eq!(fresh.def(&name).unwrap().entry, l.derived()[&name]);
+        }
+    }
+
+    #[test]
+    fn sparse_adjoint_definitions_enumerate_occupied_regions() {
+        use serde_json::json;
+        let n = 256;
+        let reg = IndexMap::from([(
+            "Diagonal".to_string(),
+            json!({
+                "params": ["x"], "body": {
+                    "op": "makearray", "args": [],
+                    "regions": (1..=n).rev().map(|k| [[k, k]]).collect::<Vec<_>>(),
+                    "values": (1..=n).rev().map(|k| json!({"op": "index", "args": ["x", k, k, k]})).collect::<Vec<_>>()
+                }
+            }),
+        )]);
+        let l = RefLayer::new(&reg, HashMap::new());
+        let adjoint = l.def(&format!("Diagonal.vjp_x@{n}x{n}x{n}")).unwrap();
+        let regions = adjoint.entry["body"]["regions"].as_array().unwrap();
+        assert_eq!(regions[0], json!([[1, n], [1, n], [1, n]]));
+        let diagonal: Vec<_> = (1..=n).map(|k| json!([[k, k], [k, k], [k, k]])).collect();
+        assert_eq!(regions[1..], diagonal);
     }
 }
 

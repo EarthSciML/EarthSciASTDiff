@@ -232,6 +232,73 @@ fn eval_product(
     move |cell: &str| du[slot(cell)]
 }
 
+#[test]
+fn adjoint_support_omits_normalized_zero_bands() {
+    let path = root().join("tests/valid/adjoint_zero_band.esm");
+    let mut source: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    for all_zero in [false, true] {
+        if all_zero {
+            source["models"]["M"]["operators"]["Gate"]["body"]["values"][1] = json!(0.0);
+        }
+        let file = earthsci_ast::load_document(&source).unwrap();
+        let sv = sysview(&file, None).unwrap();
+        let opts = ProductOptions {
+            cse: false,
+            ..Default::default()
+        };
+        let (doc, io) = vjp_document_view(&sv, Wrt::States, &opts).unwrap();
+        let inputs = (1..=2)
+            .map(|i| (format!("{}[{i}]", io.lam["u"]), 2.0))
+            .collect();
+        let val = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+        assert_eq!(val(&format!("{}[1]", io.vjp["u"])), 0.0);
+        assert_eq!(
+            val(&format!("{}[2]", io.vjp["u"])),
+            if all_zero { 0.0 } else { 0.5 }
+        );
+        let op = &doc["models"][&io.model]["operators"]["Gate.vjp_x@2"];
+        if all_zero {
+            assert!(op.is_null());
+        } else {
+            assert_eq!(op["body"]["regions"], json!([[[1, 2]], [[2, 2]]]));
+        }
+    }
+}
+
+#[test]
+fn inactive_operator_references_need_no_output_extents() {
+    let file = load("adjoint_inferred_extent");
+    let sv = sysview(&file, None).unwrap();
+    let (doc, io) = vjp_document_view(&sv, Wrt::States, &ProductOptions::default()).unwrap();
+    let inputs = (1..=3)
+        .map(|i| (format!("{}[{i}]", io.lam["u"]), 1.0))
+        .collect();
+    let val = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+    for i in 1..=3 {
+        assert_eq!(val(&format!("{}[{i}]", io.vjp["u"])), 0.0);
+    }
+}
+
+#[test]
+fn adjoint_registry_collision_on_retry() {
+    let path = root().join("tests/valid/adjoint_zero_band.esm");
+    let mut source: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    source["models"]["M"]["operators"]["Gate.vjp_x@2"] = json!({"params": [], "body": 0.0});
+    let file = earthsci_ast::load_document(&source).unwrap();
+    let sv = sysview(&file, None).unwrap();
+    for _ in 0..2 {
+        let Err(error) = vjp_document_view(&sv, Wrt::States, &ProductOptions::default()) else {
+            panic!("expected an adjoint registry collision");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("already a definition of the system"),
+            "{error}"
+        );
+    }
+}
+
 fn seed(n: usize, a: f64) -> Vec<f64> {
     (1..=n).map(|k| (a * k as f64 + 0.4).sin()).collect()
 }

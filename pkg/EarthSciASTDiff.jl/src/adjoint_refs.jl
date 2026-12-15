@@ -49,9 +49,13 @@ does not read: the use is then composed (adjoint_refs.jl). Registered once.
 function _adjoint_def!(L::RefLayer, D::_DefInfo, sk, p::String; strong::Bool = false)
     key = (D.name, sk, p, strong)
     haskey(L.adjoint, key) && return L.adjoint[key]
-    L.adjoint[key] = nothing
+    # Memoize ineligibility only when generation returns normally.
+    return L.adjoint[key] = _build_adjoint_def!(L, D, sk, p, strong)
+end
+
+function _build_adjoint_def!(L::RefLayer, D::_DefInfo, sk, p::String, strong::Bool)
     D.rank > 0 || throw(BandError("`$(D.name)` is a scalar definition; it has no adjoint definition"))
-    bs = _def_bands!(L, D, sk, p, true)
+    bs = filter(b -> !iszero_lit(b.coef), _def_bands!(L, D, sk, p, true))
     shape_p = p in D.array ? collect(Int, Dict(sk)[p]) : Int[]
     taken = Set{String}(D.params)
     for b in bs
@@ -120,28 +124,35 @@ function _adjoint_def!(L::RefLayer, D::_DefInfo, sk, p::String; strong::Bool = f
             cs = sort!(collect(c))
             push!(cuts, [(cs[i], i < length(cs) ? cs[i + 1] - 1 : n) for i in eachindex(cs)])
         end
-        cells = sort!(vec([collect(t) for t in Iterators.product(cuts...)]); by = c -> first.(c))
+        # Visit only the cells each box holds, adding contributions in band order.
+        occupied = Dict{Tuple, Vector{Any}}()
+        starts = [first.(axis) for axis in cuts]
+        for (bx, x) in pieces
+            inside = map(cuts, starts, bx) do axis, cs, (lo, hi)
+                return view(axis, searchsortedfirst(cs, lo):searchsortedlast(cs, hi))
+            end
+            for cell in Iterators.product(inside...)
+                push!(get!(() -> Any[], occupied, cell), x)
+            end
+        end
         regions = Any[Any[Any[1, n] for n in shape_p]]
         vals = Any[0.0]
-        for cell in cells
-            act = Any[x for (bx, x) in pieces if all(d -> bx[d][1] <= cell[d][1] && cell[d][2] <= bx[d][2], eachindex(cell))]
-            isempty(act) && continue
+        for cell in sort!(collect(keys(occupied)))
             push!(regions, Any[Any[lo, hi] for (lo, hi) in cell])
             push!(
                 vals, OrderedDict{String, Any}(
                     "op" => "faq", "args" => Any[], "output_idx" => Any[J...],
                     "ranges" => OrderedDict{String, Any}(J[d] => Any[cell[d]...] for d in eachindex(J)),
-                    "expr" => _sfold("+", deepcopy(act))
+                    "expr" => _sfold("+", deepcopy(occupied[cell]))
                 )
             )
         end
         OrderedDict{String, Any}("op" => "makearray", "args" => Any[], "regions" => regions, "values" => vals)
     end
     body = expression_from_json(body)
-    name = D.name * ".vjp_" * p * (strong ? ".strong" : "") * "@" * _shape_tag(D, sk)
+    name = D.name * ".vjp_" * _adjoint_param_tag(p) * (strong ? ".strong" : "") * "@" * _shape_tag(D, sk)
     params = vcat(_used_params(body, D.params), [cot])
     _register_derived!(L, name, params, body, "the transpose of ∂$(D.name)/∂$(p)")
-    L.adjoint[key] = name
     return name
 end
 
@@ -277,25 +288,27 @@ function _make_use(U::_Uses, st::_Steps, L::RefLayer, r::OpExpr, k::String)
     ctx = st.ctx
     D = _def!(L, r.name)
     B = r.bindings
+    active = Tuple{String, String}[]
+    for p in D.params
+        b = B[p]
+        any(x -> x in st.targets || x in st.cols, free_variables(b)) || continue
+        (p in D.structural && !(p in D.value) && !(p in D.array)) && return nothing
+        b isa VarExpr || return nothing
+        U.wrt == :forcing && b.name in st.targets && return nothing
+        push!(active, (p, b.name))
+    end
+    isempty(active) && return nothing
     sk = _shapekey(L, D, B, ctx)
     ext, org = _ref_extents(L, D, B, ctx)
     all(==(1), org) || return nothing
     args = Tuple{String, String, String}[]
-    for p in D.params
-        b = B[p]
-        reads = String[x for x in free_variables(b) if x in st.targets || x in st.cols]
-        isempty(reads) && continue
-        (p in D.structural && !(p in D.value) && !(p in D.array)) && return nothing
-        b isa VarExpr || return nothing
-        c = b.name
+    for (p, c) in active
         want = p in D.array ? collect(Int, Dict(sk)[p]) : Int[]
         get(ctx.shapes, c, Int[]) == want || return nothing
-        U.wrt == :forcing && c in st.targets && return nothing
         T = _adjoint_def!(L, D, sk, p)
         T === nothing && return nothing
         push!(args, (p, c, T))
     end
-    isempty(args) && return nothing
     # a provisional name (`§` occurs in no ESM name); `_use_names` names
     # the use nodes the pass reaches
     name = "§use" * string(length(U.byname) + 1)
@@ -466,6 +479,7 @@ function _use_boxes(L::RefLayer, x::_UseNode, c::String, shape::Vector{Int})
     for (p, col, _) in x.args
         col == c || continue
         for b in _def_bands!(L, x.D, x.sk, p, true)
+            iszero_lit(b.coef) && continue
             bx = _read_box(b, shape)
             bx === false && (exact = false; continue)
             bx === nothing || bx in boxes || push!(boxes, bx)

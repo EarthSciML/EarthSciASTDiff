@@ -86,7 +86,7 @@ mutable struct RefLayer
     bandkey::Dict{String, Any}                    # band definition → its shape key
     extents::Dict{Any, Tuple{Vector{Int}, Vector{Int}}}
     index_sets::Dict{String, Int}
-    adjoint::Dict{Any, Any}                       # (D, shape key, p) → adjoint name or nothing
+    adjoint::Dict{Any, Any}                       # (D, shape key, p, strong) → adjoint name or nothing
 end
 
 function RefLayer(registry::AbstractDict, index_sets::Dict{String, Int}; refop = nothing)
@@ -159,6 +159,9 @@ const _DERIVED_NAME = r"^(.+)\.d_([^.@]+)(?:\.([bs])(\d+)@(.*))?$"
 # `_adjoint_def!`).
 const _ADJOINT_NAME = r"^(.+)\.vjp_([^.@]+)(\.strong)?@(.*)$"
 
+# Keep a scoped parameter clear of the separators in the adjoint name.
+_adjoint_param_tag(p::String) = replace(p, "%" => "%25", "." => "%2E", "@" => "%40")
+
 # The definition `name`: a registry entry, or a derived definition — one this
 # layer wrote, or one a document written from another view of the same
 # system names (regenerated from its name alone: `<D>.d_<p>` from D's body,
@@ -182,10 +185,12 @@ function _def!(L::RefLayer, name::AbstractString)::_DefInfo
     a = match(_ADJOINT_NAME, name)
     if a !== nothing
         base = _def!(L, a.captures[1])
-        p = String(a.captures[2])
-        p in base.params || throw(
-            BandError("operator reference to `$name`: `$(base.name)` has no parameter `$p`")
+        tag = a.captures[2]
+        i = findfirst(p -> _adjoint_param_tag(p) == tag, base.params)
+        i === nothing && throw(
+            BandError("operator reference to `$name`: `$(base.name)` has no parameter with tag `$tag`")
         )
+        p = base.params[i]
         _adjoint_def!(L, base, _parse_shape_tag(base, String(a.captures[4]), name), p; strong = a.captures[3] !== nothing)
         d = get(L.defs, name, nothing)
         d === nothing && throw(
@@ -402,9 +407,9 @@ function _register_derived!(L::RefLayer, name::String, params::Vector{String}, b
         "reference_only" => true,
     )
     d = _DefInfo(name, params, body, entry, true, Set{String}(), Set{String}(), Set{String}(), 0)
+    _roles!(L, d)
     L.defs[name] = d
     L.derived[name] = entry
-    _roles!(L, d)
     return d
 end
 
