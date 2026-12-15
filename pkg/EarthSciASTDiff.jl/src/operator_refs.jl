@@ -86,6 +86,7 @@ mutable struct RefLayer
     bandkey::Dict{String, Any}                    # band definition → its shape key
     extents::Dict{Any, Tuple{Vector{Int}, Vector{Int}}}
     index_sets::Dict{String, Int}
+    adjoint::Dict{Any, Any}                       # (D, shape key, p, strong) → adjoint name or nothing
 end
 
 function RefLayer(registry::AbstractDict, index_sets::Dict{String, Int}; refop = nothing)
@@ -96,7 +97,8 @@ function RefLayer(registry::AbstractDict, index_sets::Dict{String, Int}; refop =
     return RefLayer(
         reg, Dict{String, _DefInfo}(), OrderedDict{String, Any}(), op,
         Dict{Tuple{String, String}, ASTExpr}(), Dict{Any, Vector{Band}}(),
-        Dict{String, Any}(), Dict{Any, Tuple{Vector{Int}, Vector{Int}}}(), index_sets
+        Dict{String, Any}(), Dict{Any, Tuple{Vector{Int}, Vector{Int}}}(), index_sets,
+        Dict{Any, Any}()
     )
 end
 
@@ -152,6 +154,14 @@ _with_index_params(f, ip) = task_local_storage(f, :esad_index_params, ip)
 # an array parameter: its sites, §3.6).
 const _DERIVED_NAME = r"^(.+)\.d_([^.@]+)(?:\.([bs])(\d+)@(.*))?$"
 
+# `<D>.vjp_<p>@<shape>` (`<D>.vjp_<p>.strong@<shape>`): the adjoint of array
+# definition D's bands with respect to `p` at one binding shape (§3.6,
+# `_adjoint_def!`).
+const _ADJOINT_NAME = r"^(.+)\.vjp_([^.@]+)(\.strong)?@(.*)$"
+
+# Keep a scoped parameter clear of the separators in the adjoint name.
+_adjoint_param_tag(p::String) = replace(p, "%" => "%25", "." => "%2E", "@" => "%40")
+
 # The definition `name`: a registry entry, or a derived definition — one this
 # layer wrote, or one a document written from another view of the same
 # system names (regenerated from its name alone: `<D>.d_<p>` from D's body,
@@ -170,6 +180,22 @@ function _def!(L::RefLayer, name::AbstractString)::_DefInfo
         )
         L.defs[name] = d
         _roles!(L, d)
+        return d
+    end
+    a = match(_ADJOINT_NAME, name)
+    if a !== nothing
+        base = _def!(L, a.captures[1])
+        tag = a.captures[2]
+        i = findfirst(p -> _adjoint_param_tag(p) == tag, base.params)
+        i === nothing && throw(
+            BandError("operator reference to `$name`: `$(base.name)` has no parameter with tag `$tag`")
+        )
+        p = base.params[i]
+        _adjoint_def!(L, base, _parse_shape_tag(base, String(a.captures[4]), name), p; strong = a.captures[3] !== nothing)
+        d = get(L.defs, name, nothing)
+        d === nothing && throw(
+            BandError("adjoint definition `$name` is empty: `$(base.name)` has no band with respect to `$p` there")
+        )
         return d
     end
     m = match(_DERIVED_NAME, name)
@@ -381,9 +407,9 @@ function _register_derived!(L::RefLayer, name::String, params::Vector{String}, b
         "reference_only" => true,
     )
     d = _DefInfo(name, params, body, entry, true, Set{String}(), Set{String}(), Set{String}(), 0)
+    _roles!(L, d)
     L.defs[name] = d
     L.derived[name] = entry
-    _roles!(L, d)
     return d
 end
 
@@ -911,9 +937,11 @@ end
 references are differentiated by the derivative table's reference row
 (`_dref`); every array reference is read as an intermediate array whose own
 bands (`_ref_value_bands`) are composed with the bands of `rhs` with respect
-to it. Not merged (the caller merges per row and column variable).
+to it. Not merged (the caller merges per row and column variable). The
+references whose `skey` is in `skip` (read with no scope dimensions) are
+left out: the use nodes of a product pass (adjoint_refs.jl).
 """
-function _ref_bands(rhs::ASTExpr, v::String, ctx::Ctx, shape_u::Vector{Int}, co::Bool)
+function _ref_bands(rhs::ASTExpr, v::String, ctx::Ctx, shape_u::Vector{Int}, co::Bool; skip = nothing)
     L = ctx.refs
     L === nothing && return bands(rhs, v, ctx; shape_u = shape_u, coefficients = co)
     return _with_layer(L) do
@@ -930,6 +958,9 @@ function _ref_bands(rhs::ASTExpr, v::String, ctx::Ctx, shape_u::Vector{Int}, co:
         for (n, P) in ps
             n in fv || continue
             v in free_variables(P.ref) || continue
+            # a use node of a product pass (§9.1) is a column of the row,
+            # not composed into the columns its arguments read
+            skip !== nothing && isempty(P.scope) && skey(P.ref) in skip && continue
             inner = _ref_value_bands(L, P.ref, v, ctx, co)
             isempty(inner) && continue
             inner = Band[_one_hot_band(_with_scope(b, P), v, ctx) for b in inner]

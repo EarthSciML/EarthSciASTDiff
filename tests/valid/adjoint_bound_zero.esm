@@ -1,0 +1,31 @@
+{
+  "esm": "2.4.0",
+  "metadata": {"name": "AdjointBoundZero"},
+  "index_sets": {"cell": {"kind": "interval", "size": 2}},
+  "models": {
+    "M": {
+      "variables": {
+        "u": {"type": "unknown", "shape": ["cell"], "default": [4.0, 0.0]},
+        "o": {"type": "unknown", "shape": ["cell"]},
+        "q": {"type": "parameter", "default": 0.0}
+      },
+      "operators": {
+        "Gate": {"params": ["x", "s"], "body": {
+          "op": "makearray", "args": [], "regions": [[[1, 1]], [[2, 2]]],
+          "values": [
+            {"op": "faq", "args": [], "output_idx": ["i"], "reduce": "+",
+             "ranges": {"i": [1, 1], "j": [1, 2]},
+             "expr": {"op": "*", "args": [{"op": "-", "args": ["i", 1]}, {"op": "index", "args": ["x", "j"]}]}},
+            {"op": "*", "args": ["s", {"op": "index", "args": ["x", 2]}]}
+          ]
+        }}
+      },
+      "equations": [
+        {"lhs": "o", "rhs": {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": [1, 2]},
+                            "expr": {"op": "sqrt", "args": [{"op": "index", "args": ["u", "i"]}]}}},
+        {"lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+         "rhs": {"op": "apply_operator", "args": [], "name": "Gate", "bindings": {"x": "o", "s": 0}}}
+      ]
+    }
+  }
+}

@@ -14,6 +14,11 @@ use earthsci_ast::{free_variables, Expr};
 use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
 
+use crate::adjoint_refs::{
+    adjoint_term, rename_uses, use_covers, use_demotions, use_landing, use_names,
+    use_support_terms, uses_closure, uses_ctx, uses_direct_row, uses_orders, uses_reads, Landing,
+    UseNode, Uses,
+};
 use crate::bands::{merge_bands, normalize_band, Band, BandError, Ctx};
 use crate::branches::SimpMemo;
 use crate::clip::{index_bounds, index_box, RIdx};
@@ -101,12 +106,12 @@ pub enum HvpForm {
     Symmetric,
 }
 
-fn sop(o: &str, args: Vec<Value>) -> Value {
+pub(crate) fn sop(o: &str, args: Vec<Value>) -> Value {
     json!({"op": o, "args": args})
 }
 
 /// `index(v, idx…)`, or the bare name for a scalar read.
-fn sread(v: &str, idx: Vec<Value>) -> Value {
+pub(crate) fn sread(v: &str, idx: Vec<Value>) -> Value {
     if idx.is_empty() {
         return json!(v);
     }
@@ -116,7 +121,7 @@ fn sread(v: &str, idx: Vec<Value>) -> Value {
 }
 
 /// An `op` over terms as a left fold, so the association is fixed (§9.1).
-fn sfold(o: &str, xs: Vec<Value>) -> Value {
+pub(crate) fn sfold(o: &str, xs: Vec<Value>) -> Value {
     let mut it = xs.into_iter();
     let first = it.next().expect("a fold over at least one term");
     it.fold(first, |a, b| sop(o, vec![a, b]))
@@ -342,7 +347,19 @@ impl Doc<'_, '_> {
         &mut self,
         outs: &IoMap,
         owner: &[(usize, &str)],
+        term: impl FnMut(usize, &Ctx) -> R<Option<Value>>,
+    ) -> R<()> {
+        self.outputs_extra(outs, owner, term, |_| Ok(Vec::new()))
+    }
+
+    /// [`Doc::outputs_at`] with `extra(c)` the terms after the entries' (a
+    /// use node's adjoint terms, §9.3).
+    fn outputs_extra(
+        &mut self,
+        outs: &IoMap,
+        owner: &[(usize, &str)],
         mut term: impl FnMut(usize, &Ctx) -> R<Option<Value>>,
+        mut extra: impl FnMut(&str) -> R<Vec<Value>>,
     ) -> R<()> {
         // each output's entries, in entry order: one pass, not one per output
         let mut by_owner: IndexMap<&str, Vec<usize>> = IndexMap::new();
@@ -356,6 +373,7 @@ impl Doc<'_, '_> {
                     terms.push(t);
                 }
             }
+            terms.extend(extra(c)?);
             let rhs = (!terms.is_empty()).then(|| sfold("+", terms));
             self.declare(nm, c, rhs);
         }
@@ -386,12 +404,26 @@ fn product_base<'s, 'a>(
     ctx: Option<Ctx>,
     inters: bool,
 ) -> R<(Doc<'s, 'a>, Vec<Expr>)> {
+    product_base_reads(sv, name, bands, opts, ctx, inters, &[])
+}
+
+/// [`product_base`] keeping the observed `reads` read too (the arguments of
+/// a use node's adjoint terms, adjoint_refs.rs).
+fn product_base_reads<'s, 'a>(
+    sv: &'s SysView<'a>,
+    name: &str,
+    bands: &[&Band],
+    opts: &ProductOptions,
+    ctx: Option<Ctx>,
+    inters: bool,
+    reads: &[Expr],
+) -> R<(Doc<'s, 'a>, Vec<Expr>)> {
     let (mut doc, mut model) = base_document(sv, name);
     let ctx = match ctx {
         Some(c) => c,
         None => ctx_of(sv)?,
     };
-    let mut roots: Vec<&Expr> = Vec::new();
+    let mut roots: Vec<&Expr> = reads.iter().collect();
     for b in bands {
         roots.push(&b.coef);
         roots.extend(&b.cidx);
@@ -578,7 +610,7 @@ fn point_in_extent(b: &Band, v: &str, ci: &[Expr], shape: &[i64], wrt: Wrt) -> R
     Ok(ok)
 }
 
-fn row_names(b: &Band) -> HashSet<String> {
+pub(crate) fn row_names(b: &Band) -> HashSet<String> {
     b.ridx
         .iter()
         .filter_map(|r| match r {
@@ -620,7 +652,7 @@ fn closed_point(b: &Band) -> R<bool> {
 }
 
 /// The row index of `b` as a read: its names and fixed indices.
-fn rho(b: &Band) -> Vec<Value> {
+pub(crate) fn rho(b: &Band) -> Vec<Value> {
     b.ridx
         .iter()
         .map(|r| match r {
@@ -794,7 +826,7 @@ fn jvp_supported_term(
 
 /// The shift `c` of a column index `r + c` (`r`, `r + c`, `c + r`, `r - c`,
 /// `c` an integer literal) on a row name `r`, or `None`.
-fn shift_of(e: &Expr, rownames: &HashSet<String>) -> Option<(String, i64)> {
+pub(crate) fn shift_of(e: &Expr, rownames: &HashSet<String>) -> Option<(String, i64)> {
     match e {
         Expr::Variable(n) if rownames.contains(n) => Some((n.clone(), 0)),
         Expr::Operator(n) if n.args.len() == 2 => {
@@ -826,7 +858,7 @@ fn shift_of(e: &Expr, rownames: &HashSet<String>) -> Option<(String, i64)> {
 
 /// `x` (a serialized expression) with each variable `r` of `sub` read as
 /// `sub[r]`; `None` when a name of `sub` is bound inside `x`.
-fn ssubst(x: &Value, sub: &HashMap<String, Value>) -> Option<Value> {
+pub(crate) fn ssubst(x: &Value, sub: &HashMap<String, Value>) -> Option<Value> {
     match x {
         Value::String(s) => Some(sub.get(s).cloned().unwrap_or_else(|| x.clone())),
         Value::Array(a) => a
@@ -1205,26 +1237,33 @@ fn through_recurrence(info: &RecInfo, targets: &[String]) -> bool {
 /// (`nodes`, dependencies first) and reverse node order (`rev`, readers
 /// first). Nothing is composed: the product's tangents and cotangents run
 /// through the nodes instead.
-struct ProductPass {
+pub(crate) struct ProductPass {
     wrt: Wrt,
-    st: Steps,
+    pub(crate) st: Steps,
     rows: Vec<JacEntry>,
-    nodes: Vec<String>,
-    rev: Vec<String>,
+    pub(crate) nodes: Vec<String>,
+    pub(crate) rev: Vec<String>,
     node_rows: HashMap<String, Vec<JacEntry>>,
+    /// the use nodes (adjoint_refs.rs), by name
+    pub(crate) uses: IndexMap<String, UseNode>,
 }
 
 impl ProductPass {
     fn is_node(&self, v: &str) -> bool {
-        self.node_rows.contains_key(v)
+        self.node_rows.contains_key(v) || self.uses.contains_key(v)
     }
 
     /// The band list (§9.1): the states' direct bands, then each node's,
-    /// nodes in node order.
-    fn band_list(&self) -> Vec<&JacEntry> {
+    /// nodes in node order (a use node has none).
+    pub(crate) fn band_list(&self) -> Vec<&JacEntry> {
         self.rows
             .iter()
-            .chain(self.nodes.iter().flat_map(|o| &self.node_rows[o]))
+            .chain(
+                self.nodes
+                    .iter()
+                    .filter_map(|o| self.node_rows.get(o))
+                    .flatten(),
+            )
             .collect()
     }
 }
@@ -1269,8 +1308,12 @@ fn product_pass(
     wrt: Wrt,
     forcing: Option<&[String]>,
     info: &RecInfo,
+    with_uses: bool,
 ) -> R<ProductPass> {
     let mut st = product_steps(sv, wrt, forcing, info)?;
+    if with_uses && st.co && st.ctx.refs.is_some() {
+        return uses_pass(sv, st, wrt);
+    }
     let mut rows = Vec::new();
     for eq in sv.equations.iter() {
         let Some(u) = lhs_state(eq) else {
@@ -1304,7 +1347,72 @@ fn product_pass(
         nodes,
         rev,
         node_rows,
+        uses: IndexMap::new(),
     })
+}
+
+/// Intern the bands of a pass: the rows', then each node's, nodes in
+/// code-point order.
+fn intern_pass(rows: &mut [JacEntry], node_rows: &mut HashMap<String, Vec<JacEntry>>) {
+    let mut keys: Vec<String> = node_rows.keys().cloned().collect();
+    keys.sort();
+    let mut all: Vec<&mut Band> = rows.iter_mut().map(|en| &mut en.band).collect();
+    let mut by: HashMap<&String, &mut Vec<JacEntry>> = node_rows.iter_mut().collect();
+    for k in &keys {
+        if let Some(es) = by.remove(k) {
+            all.extend(es.iter_mut().map(|en| &mut en.band));
+        }
+    }
+    intern_entries(all.into_iter());
+}
+
+/// The pass with use nodes (§9.1; products.jl `_uses_pass`): built with
+/// every eligible array reference a use node, then again with those
+/// [`use_demotions`] keeps composed, until none is.
+fn uses_pass(sv: &SysView, mut st: Steps, wrt: Wrt) -> R<ProductPass> {
+    let mut names: HashSet<String> = sv.variables.keys().cloned().collect();
+    names.extend(sv.index_sets.keys().cloned());
+    let mut exclude: HashSet<String> = HashSet::new();
+    loop {
+        let mut u = Uses::new(wrt, exclude.clone());
+        let mut rows = Vec::new();
+        for eq in sv.equations.iter() {
+            let Some(lhs) = lhs_state(eq) else {
+                if is_derivative(eq) {
+                    return Err(unsupported_derivative(eq));
+                }
+                continue;
+            };
+            let shape_u = shape_of(&st.ctx, &lhs);
+            rows.extend(uses_direct_row(
+                &st, &mut u, &lhs, &eq.rhs, &st.inline, &shape_u,
+            )?);
+        }
+        let mut node_rows = uses_closure(&st, &mut u, &rows)?;
+        let (uses, ren) = use_names(&u, &names, rows.iter().chain(node_rows.values().flatten()));
+        rename_uses(&mut rows, &ren);
+        for es in node_rows.values_mut() {
+            rename_uses(es, &ren);
+        }
+        check_product_columns(wrt, &st, rows.iter().chain(node_rows.values().flatten()))?;
+        intern_pass(&mut rows, &mut node_rows);
+        let (nodes, rev) = uses_orders(&node_rows, &uses)?;
+        let pp = ProductPass {
+            wrt,
+            st,
+            rows,
+            nodes,
+            rev,
+            node_rows,
+            uses,
+        };
+        let d = use_demotions(&pp, &uses_ctx(&pp.st.ctx, &pp.uses))?;
+        if d.is_empty() {
+            return Ok(pp);
+        }
+        exclude.extend(d);
+        st = pp.st;
+    }
 }
 
 /// The nodes `bands` reach (their column observed, `extra` too) and every
@@ -1368,7 +1476,7 @@ fn node_orders(node_rows: &HashMap<String, Vec<JacEntry>>) -> R<(Vec<String>, Ve
     Ok((kahn(&deps, &readers)?, kahn(&readers, &deps)?))
 }
 
-fn kahn(
+pub(crate) fn kahn(
     before: &HashMap<String, HashSet<String>>,
     after: &HashMap<String, HashSet<String>>,
 ) -> R<Vec<String>> {
@@ -1410,7 +1518,7 @@ fn kahn(
 /// `body` (a product with factor `x`) is zero where `x` is, whatever its
 /// other factor — the guard of a coefficient (§4.5, the composition, step 3)
 /// also holds over a node's tangent or cotangent that is not finite there.
-fn strong_zero(x: Value, body: Value) -> Value {
+pub(crate) fn strong_zero(x: Value, body: Value) -> Value {
     sop(
         "ifelse",
         vec![sop("==", vec![x, json!(0.0)]), json!(0.0), body],
@@ -1426,7 +1534,11 @@ fn strong_gather(pp: &ProductPass, en: &JacEntry) -> bool {
 /// The nodes whose cotangent a guard can make zero (§9.1): those a band
 /// with a guard lands on, or a band read from such a node, in reverse node
 /// order (`rev`). The terms read from their cotangent are strong in it.
-fn guarded_nodes<S: AsRef<str>>(list: &[&JacEntry], rev: &[S]) -> HashSet<String> {
+fn guarded_nodes<S: AsRef<str>>(
+    list: &[&JacEntry],
+    rev: &[S],
+    landing: Option<&Landing>,
+) -> HashSet<String> {
     let mut bycol: HashMap<&str, Vec<&JacEntry>> = HashMap::new();
     for en in list {
         bycol.entry(en.v.as_str()).or_default().push(en);
@@ -1434,10 +1546,14 @@ fn guarded_nodes<S: AsRef<str>>(list: &[&JacEntry], rev: &[S]) -> HashSet<String
     let mut out: HashSet<String> = HashSet::new();
     for o in rev {
         let o = o.as_ref();
+        // a use node landing on a node (adjoint_refs.rs) reads onto it as a
+        // band from the use would
         let hit = bycol.get(o).is_some_and(|es| {
             es.iter()
                 .any(|en| holds_guard(&en.band.coef) || out.contains(&en.u))
-        });
+        }) || landing
+            .and_then(|l| l.get(o))
+            .is_some_and(|ls| ls.iter().any(|(n, _, _)| out.contains(n)));
         if hit {
             out.insert(o.to_string());
         }
@@ -1446,7 +1562,7 @@ fn guarded_nodes<S: AsRef<str>>(list: &[&JacEntry], rev: &[S]) -> HashSet<String
 }
 
 /// Structural path support is independent of stage data and cancellation.
-fn on_support(body: Value, masks: impl IntoIterator<Item = Option<Value>>) -> Value {
+pub(crate) fn on_support(body: Value, masks: impl IntoIterator<Item = Option<Value>>) -> Value {
     let tests: Vec<_> = masks
         .into_iter()
         .flatten()
@@ -1463,7 +1579,7 @@ fn support_read(masks: &IoMap, v: &str, idx: impl FnOnce() -> Vec<Value>) -> Opt
     masks.get(v).map(|nm| sread(nm, idx()))
 }
 
-fn coefficient_support(coef: &Expr) -> Option<Value> {
+pub(crate) fn coefficient_support(coef: &Expr) -> Option<Value> {
     match coef {
         Expr::Integer(0) => return Some(json!(0.0)),
         Expr::Number(x) if *x == 0.0 => return Some(json!(0.0)),
@@ -1556,7 +1672,7 @@ fn covers_rows(b: &Band, shape: &[i64]) -> bool {
         && b.rows.iter().zip(shape).all(|(bx, n)| *bx == (1, *n))
 }
 
-fn covers_column(b: &Band, ci: &[Expr], shape: &[i64]) -> bool {
+pub(crate) fn covers_column(b: &Band, ci: &[Expr], shape: &[i64]) -> bool {
     if !unguarded_box(b) || ci.len() != shape.len() {
         return false;
     }
@@ -1582,10 +1698,12 @@ fn mask_node(
     masks: &mut IoMap,
     o: &str,
     prefix: &str,
-    terms: Vec<Value>,
+    mut terms: Vec<Value>,
+    extra: Vec<Value>,
     d: &mut Doc<'_, '_>,
     taken: &mut HashSet<String>,
 ) {
+    terms.extend(extra);
     let name = fresh(taken, &format!("{prefix}_{o}"));
     let rhs = if terms.is_empty() {
         zeros(&shape_of(&d.ctx, o))
@@ -1635,17 +1753,21 @@ fn tangent_support<S: AsRef<str>>(
                 terms.push(t);
             }
         }
-        mask_node(&mut masks, o, "_vdot_support", terms, d, taken);
+        mask_node(&mut masks, o, "_vdot_support", terms, Vec::new(), d, taken);
     }
     Ok(masks)
 }
 
+/// `covered(o, masks)`: whether use nodes cover node `o`, and `extra(o)`
+/// the support terms they give its mask (adjoint_refs.rs).
 fn cotangent_support<S: AsRef<str>>(
     d: &mut Doc<'_, '_>,
     taken: &mut HashSet<String>,
     list: &[&JacEntry],
     nodes: &[S],
     bycol: &HashMap<&str, Vec<usize>>,
+    covered: impl Fn(&str, &IoMap) -> R<bool>,
+    extra: impl Fn(&str) -> R<Vec<Value>>,
 ) -> R<IoMap> {
     let mut masks = IoMap::new();
     for o in nodes {
@@ -1656,7 +1778,8 @@ fn cotangent_support<S: AsRef<str>>(
             !masks.contains_key(&en.u)
                 && !holds_guard(&en.band.coef)
                 && covers_column(&en.band, &en.band.cidx, &shape_of(&d.ctx, o))
-        }) {
+        }) || covered(o, &masks)?
+        {
             continue;
         }
         let mut terms = Vec::new();
@@ -1677,7 +1800,7 @@ fn cotangent_support<S: AsRef<str>>(
                 terms.push(t);
             }
         }
-        mask_node(&mut masks, o, "_vbar_support", terms, d, taken);
+        mask_node(&mut masks, o, "_vbar_support", terms, extra(o)?, d, taken);
     }
     Ok(masks)
 }
@@ -1788,7 +1911,7 @@ pub fn jvp_document_view(sv: &SysView, wrt: Wrt, opts: &ProductOptions) -> R<(Va
         let ext = extended_for(sv, wrt, opts.forcing)?;
         return jvp_sweeps(sv, &ext, &ext.rows, wrt, opts);
     }
-    let pp = product_pass(sv, wrt, opts.forcing, &info)?;
+    let pp = product_pass(sv, wrt, opts.forcing, &info, false)?;
     jvp_pass(sv, &pp, opts)
 }
 
@@ -1820,7 +1943,7 @@ pub fn vjp_document_view(sv: &SysView, wrt: Wrt, opts: &ProductOptions) -> R<(Va
         let ext = extended_for(sv, wrt, opts.forcing)?;
         return vjp_sweeps(sv, &ext, &ext.rows, wrt, opts);
     }
-    let pp = product_pass(sv, wrt, opts.forcing, &info)?;
+    let pp = product_pass(sv, wrt, opts.forcing, &info, true)?;
     vjp_pass(sv, &pp, opts)
 }
 
@@ -1907,7 +2030,17 @@ fn vjp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, 
     let wrt = pp.wrt;
     let list = pp.band_list();
     let bands: Vec<&Band> = list.iter().map(|en| &en.band).collect();
-    let (mut d, coefs) = product_base(sv, model, &bands, opts, Some(pp.st.ctx.clone()), false)?;
+    let reads = uses_reads(pp)?;
+    let (mut d, coefs) = product_base_reads(
+        sv,
+        model,
+        &bands,
+        opts,
+        Some(pp.st.ctx.clone()),
+        false,
+        &reads,
+    )?;
+    d.ctx = uses_ctx(&d.ctx, &pp.uses);
     let mut taken = doc_names(&d.doc, &d.model);
     let lam: IoMap = view_states(sv, &observed_defs(sv)?)
         .into_iter()
@@ -1931,12 +2064,50 @@ fn vjp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, 
     for (r, nm) in &lam {
         d.declare(nm, r, None);
     }
-    let gn = guarded_nodes(&list, &pp.rev);
+    let landing = use_landing(pp);
+    let gn = guarded_nodes(&list, &pp.rev, Some(&landing));
     let mut bycol: HashMap<&str, Vec<usize>> = HashMap::new();
     for (k, en) in list.iter().enumerate() {
         bycol.entry(en.v.as_str()).or_default().push(k);
     }
-    let masks = cotangent_support(&mut d, &mut taken, &list, &pp.rev, &bycol)?;
+    // a use node's adjoint terms land on its argument columns (§9.3), after
+    // the bands', use nodes in node order
+    let refs = d.ctx.refs.clone();
+    let ushapes = d.ctx.shapes.clone();
+    let lands = |o: &str| landing.get(o).map_or(&[][..], Vec::as_slice);
+    let ushape = |o: &str| ushapes.get(o).cloned().unwrap_or_default();
+    let covered = |o: &str, ms: &IoMap| -> R<bool> {
+        for (n, _, _) in lands(o) {
+            if !ms.contains_key(n)
+                && use_covers(refs.as_ref().unwrap(), &pp.uses[n], o, &ushape(o))?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    let sup = |o: &str| -> R<Vec<Value>> {
+        let ls = lands(o);
+        if ls.is_empty() {
+            return Ok(Vec::new());
+        }
+        use_support_terms(refs.as_ref().unwrap(), &pp.uses, ls, o, &ushape(o))
+    };
+    let adj = |c: &str| -> R<Vec<Value>> {
+        lands(c)
+            .iter()
+            .map(|(n, p, _)| {
+                adjoint_term(
+                    refs.as_ref().unwrap(),
+                    &pp.uses[n],
+                    p,
+                    &vbar[n],
+                    gn.contains(n),
+                )
+            })
+            .collect()
+    };
+    let masks = cotangent_support(&mut d, &mut taken, &list, &pp.rev, &bycol, covered, sup)?;
     let term = |k: usize, a: Wrt, ctx: &Ctx| -> R<Option<Value>> {
         let en = list[k];
         let cot = sread(
@@ -1962,6 +2133,7 @@ fn vjp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, 
                 terms.push(t);
             }
         }
+        terms.extend(adj(o)?);
         let rhs = if terms.is_empty() {
             zeros(&shape_of(&d.ctx, o))
         } else {
@@ -1975,7 +2147,7 @@ fn vjp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, 
         .filter(|(_, en)| !pp.is_node(&en.v))
         .map(|(k, en)| (k, en.v.as_str()))
         .collect();
-    d.outputs_at(&out, &owner, |k, ctx| term(k, wrt, ctx))?;
+    d.outputs_extra(&out, &owner, |k, ctx| term(k, wrt, ctx), adj)?;
     let io = VjpIo {
         model: model.into(),
         lam,
@@ -2146,7 +2318,7 @@ fn hvp_reverse(
     opts: &ProductOptions,
 ) -> R<(Value, HvpIo)> {
     let same = a1 == a2;
-    let mut p1 = product_pass(sv, a1, opts.forcing, info)?;
+    let mut p1 = product_pass(sv, a1, opts.forcing, info, false)?;
     let mut p2o = if same {
         None
     } else {
@@ -2357,10 +2529,18 @@ fn hvp_reverse(
         Ok(sread(lookup(&vdot[i], &w[i], node1(v), v)?, ser_all(ci)))
     };
     let strong1 = |en: &JacEntry| strong_gather(p1, en);
-    let g1 = guarded_nodes(&sel_e, &cnodes);
+    let g1 = guarded_nodes(&sel_e, &cnodes, None);
     let axis1 = |en: &JacEntry| if node1(&en.v) { Wrt::States } else { a1 };
     let tmasks = tangent_support(&mut d, &mut taken, &sel_e, &tnodes, &byrow, axis1)?;
-    let cmasks = cotangent_support(&mut d, &mut taken, &sel_e, &cnodes, &bycol)?;
+    let cmasks = cotangent_support(
+        &mut d,
+        &mut taken,
+        &sel_e,
+        &cnodes,
+        &bycol,
+        |_, _| Ok(false),
+        |_| Ok(Vec::new()),
+    )?;
     for i in 0..stages {
         let dir = |en: &JacEntry| -> R<(String, Wrt)> {
             let node = node1(&en.v);
@@ -2573,7 +2753,15 @@ fn hvp_reverse(
                     terms.push(t);
                 }
             }
-            mask_node(&mut hmasks, o, "_hbar_support", terms, &mut d, &mut taken);
+            mask_node(
+                &mut hmasks,
+                o,
+                "_hbar_support",
+                terms,
+                Vec::new(),
+                &mut d,
+                &mut taken,
+            );
         }
         let mut terms = Vec::new();
         for &k in i2 {

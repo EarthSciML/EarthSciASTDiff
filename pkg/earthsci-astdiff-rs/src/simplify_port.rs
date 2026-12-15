@@ -50,12 +50,12 @@ pub fn simplify_jl(e: &Expr) -> Expr {
     let args = &node.args;
     let o = node.op.as_str();
 
-    // Constant folding through the official evaluator; refusal (unbound
-    // names, arity errors) or a NaN result (the DomainError analogue)
-    // declines to fold and falls through to the algebraic rules.
+    // Constant folding through the official evaluator. NaN usually
+    // corresponds to a Julia DomainError, but division returns NaN for
+    // quotients like 0 / 0 and needs to preserve it through the zero rule.
     if !NOFOLD_OPS.contains(&o) && args.iter().all(is_lit) {
         if let Ok(rv) = evaluate(&node_e, &HashMap::new()) {
-            if !rv.is_nan() {
+            if !rv.is_nan() || o == "/" {
                 let all_int = args.iter().all(|a| matches!(a, Expr::Integer(_)));
                 if all_int && rv.is_finite() && rv == rv.trunc() && rv.abs() <= TWO63 {
                     if rv.abs() != TWO63 {

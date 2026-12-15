@@ -15,7 +15,7 @@ use earthsci_astdiff::points::{cellname, foreach_point, outside};
 use earthsci_astdiff::system::{observed_defs, view_states};
 use earthsci_astdiff::{
     ctx_of, evaluation_document, jacobian_bands_view, jvp_document, serialize_band, stable_json,
-    sysview_flat, vjp_document, IoMap, ProductOptions, SysView, Wrt,
+    sysview_flat, vjp_document, vjp_document_view, IoMap, ProductOptions, SysView, Wrt,
 };
 use serde_json::{json, Value};
 
@@ -92,6 +92,26 @@ fn band_goldens() {
         assert_eq!(
             text,
             golden(&format!("{NAME}{tag}.bands.json")),
+            "{wrt:?} diverges"
+        );
+    }
+}
+
+/// The flattened coupled document's `Jᵀλ` documents (spec §3.6, §9.1 use
+/// nodes, §9.3 adjoint terms): each stencil use read through its adjoint
+/// definition, written once, byte-identical to the reference's
+/// `coupled_chem_advection[.parameters].vjp.evaldoc.json`.
+#[test]
+fn vjp_use_node_goldens() {
+    let flat = common::flat_refs(NAME);
+    let sv = sysview_flat(&flat).unwrap();
+    for (wrt, tag) in [(Wrt::States, ""), (Wrt::Parameters, ".parameters")] {
+        let (doc, _) = vjp_document_view(&sv, wrt, &ProductOptions::default()).unwrap();
+        let text = stable_json(&doc);
+        assert!(text.contains("central_grad_lon_zero_grad_bc.vjp_"));
+        assert_eq!(
+            text,
+            golden(&format!("{NAME}{tag}.vjp.evaldoc.json")),
             "{wrt:?} diverges"
         );
     }

@@ -3,6 +3,7 @@
 //! (§3 derivative rules, §4 band entries). Gated byte-for-byte by the same
 //! goldens as the Julia reference and the Python binding.
 
+pub(crate) mod adjoint_refs;
 pub mod bands;
 pub mod branches;
 pub mod clip;
