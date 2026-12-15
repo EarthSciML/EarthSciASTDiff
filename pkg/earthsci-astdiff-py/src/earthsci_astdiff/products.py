@@ -60,24 +60,6 @@ def _sfold(o: str, xs: list):
     return xs[0] if len(xs) == 1 else _sop(o, *xs)
 
 
-def _sum_terms(terms: list, doc, m, sv, ctx, taken, name: str, like: str):
-    """Bound array sum arity and nesting depth with named partial sums (§9.1).
-
-    Using the preceding result first preserves the left fold.
-    """
-    if not terms:
-        return _zeros(ctx, like)
-    arity = 16
-    if len(terms) <= arity or not ctx.shapes.get(like):
-        return _sfold("+", terms)
-    acc = _sop("+", *terms[:arity])
-    for k, start in enumerate(range(arity, len(terms), arity - 1), 1):
-        partial = _fresh(taken, f"_sum_{name}_{k}")
-        _node(doc, m, sv, ctx, partial, like, acc)
-        acc = _sop("+", partial, *terms[start : start + arity - 1])
-    return acc
-
-
 def _sand(cs: list):
     return cs[0] if len(cs) == 1 else _sop("and", *cs)
 
@@ -641,7 +623,7 @@ def _vjp_term_read(
 # ── the documents ────────────────────────────────────────────────────────────
 
 
-def _outputs(doc, m, sv: SysView, ctx, taken, outs: dict[str, str], term, owner) -> None:
+def _outputs(m: dict, sv: SysView, ctx, outs: dict[str, str], term, owner: list) -> None:
     """Each output's equation: the left fold of its entries' terms (§9.1).
     ``owner`` lists ``(k, the output variable entry k lands in)``."""
     by_owner: dict[str, list[int]] = {}
@@ -653,7 +635,7 @@ def _outputs(doc, m, sv: SysView, ctx, taken, outs: dict[str, str], term, owner)
             t = term(k)
             if t is not None:
                 terms.append(t)
-        _declare(m, sv, ctx, nm, c, _sum_terms(terms, doc, m, sv, ctx, taken, nm, c))
+        _declare(m, sv, ctx, nm, c, _sfold("+", terms) if terms else None)
 
 
 # ── the pass of a product document (§9.1): direct bands and nodes ───────────
@@ -969,7 +951,7 @@ def _mask_node(masks, o, name, term, ids, doc, m, sv, ctx, taken):
         if val is not None:
             terms.append(val)
     nm = masks[o] = _fresh(taken, f"{name}_{o}")
-    _node(doc, m, sv, ctx, nm, o, _sum_terms(terms, doc, m, sv, ctx, taken, nm, o))
+    _node(doc, m, sv, ctx, nm, o, _scatter_sum(terms, ctx, o))
 
 
 def _tangent_support(doc, m, sv, ctx, taken, lst, nodes, byrow, axis):
@@ -1024,8 +1006,8 @@ def _cotangent_support(doc, m, sv, ctx, taken, lst, nodes, bycol):
 
 
 def _node(doc: dict, m: dict, sv: SysView, ctx, name: str, o: str, rhs) -> None:
-    """Declare a product intermediate (§9.1): an observed ``{"type":
-    "unknown"}`` with ``o``'s declared shape when it has one, else,
+    """Declare a node's tangent or cotangent (§9.1): an observed ``{"type":
+    "unknown"}`` with the observed's declared shape when it has one, else,
     when its extents (read off its definition) are not scalar, the
     ``jcax<size>`` axis index sets of those extents (added to the document's
     index sets as the hoisted observed's are), defined by a bare-LHS
@@ -1048,8 +1030,8 @@ def _node(doc: dict, m: dict, sv: SysView, ctx, name: str, o: str, rhs) -> None:
     m["equations"].append({"lhs": name, "rhs": rhs})
 
 
-def _gather_terms(lst, coefs, ks, dir, axis, ctx, strong, masks):
-    """Terms of a tangent ``Σ a_k · dir[col_k]`` over a row's bands ``ks`` (indices
+def _gather_sum(lst, coefs, ks, dir, axis, ctx, like: str, strong, masks):
+    """A tangent ``Σ a_k · dir[col_k]`` over a row's bands ``ks`` (indices
     into ``lst``, coefficients ``coefs``), written as §9.2 writes an output:
     ``dir(en)`` the name a column reads (an input or a node's tangent),
     ``axis(en)`` its ghost rule."""
@@ -1067,7 +1049,11 @@ def _gather_terms(lst, coefs, ks, dir, axis, ctx, strong, masks):
         )
         if t is not None:
             terms.append(t)
-    return terms
+    return _sfold("+", terms) if terms else _zeros(ctx, like)
+
+
+def _scatter_sum(terms: list, ctx, like: str):
+    return _sfold("+", terms) if terms else _zeros(ctx, like)
 
 
 def _jvp_document(
@@ -1100,9 +1086,8 @@ def _jvp_document(
 
     masks = _tangent_support(doc, m, sv, ctx, taken, lst, pp.nodes, byrow, axis)
     for o in pp.nodes:
-        terms = _gather_terms(lst, coefs, byrow.get(o, []), dir, axis, ctx, strong, masks)
-        rhs = _sum_terms(terms, doc, m, sv, ctx, taken, vdot[o], o)
-        _node(doc, m, sv, ctx, vdot[o], o, rhs)
+        gs = _gather_sum(lst, coefs, byrow.get(o, []), dir, axis, ctx, o, strong, masks)
+        _node(doc, m, sv, ctx, vdot[o], o, gs)
 
     def term(k):
         en = lst[k]
@@ -1117,11 +1102,9 @@ def _jvp_document(
         )
 
     _outputs(
-        doc,
         m,
         sv,
         ctx,
-        taken,
         out,
         term,
         [(k, lst[k].u) for k in range(len(pp.rows))],
@@ -1176,14 +1159,11 @@ def _vjp_document(
             t = term(k, "states")
             if t is not None:
                 terms.append(t)
-        rhs = _sum_terms(terms, doc, m, sv, ctx, taken, vbar[o], o)
-        _node(doc, m, sv, ctx, vbar[o], o, rhs)
+        _node(doc, m, sv, ctx, vbar[o], o, _scatter_sum(terms, ctx, o))
     _outputs(
-        doc,
         m,
         sv,
         ctx,
-        taken,
         out,
         lambda k: term(k, wrt),
         [(k, en.v) for k, en in enumerate(lst) if not pp.is_node(en.v)],
@@ -1351,9 +1331,8 @@ def _hvp_reverse(
             return vdot[i][en.v] if node1(en.v) else w[i][en.v]
 
         for o in tnodes:
-            terms = _gather_terms(sel, c1s, byrow.get(o, []), dir, axis, ctx, strong1, tmasks)
-            rhs = _sum_terms(terms, doc, m, sv, ctx, taken, vdot[i][o], o)
-            _node(doc, m, sv, ctx, vdot[i][o], o, rhs)
+            gs = _gather_sum(sel, c1s, byrow.get(o, []), dir, axis, ctx, o, strong1, tmasks)
+            _node(doc, m, sv, ctx, vdot[i][o], o, gs)
         for o in cnodes:
             terms = []
             for k in bycol.get(o, []):
@@ -1365,8 +1344,7 @@ def _hvp_reverse(
                 )
                 if t is not None:
                     terms.append(t)
-            rhs = _sum_terms(terms, doc, m, sv, ctx, taken, vbar[i][o], o)
-            _node(doc, m, sv, ctx, vbar[i][o], o, rhs)
+            _node(doc, m, sv, ctx, vbar[i][o], o, _scatter_sum(terms, ctx, o))
 
     def cot(i, en):
         return _sread(vbar[i][en.u] if node1(en.u) else mu[i][en.u], _rho(en.band))
@@ -1540,21 +1518,11 @@ def _hvp_reverse(
             t = back_term(k, "states")
             if t is not None:
                 terms.append(t)
-        rhs = _sum_terms(terms, doc, m, sv, ctx, taken, hbar[o], o)
-        _node(doc, m, sv, ctx, hbar[o], o, rhs)
+        _node(doc, m, sv, ctx, hbar[o], o, _scatter_sum(terms, ctx, o))
     owner = [(k, scat(e2[k])) for k in range(n2) if not node2(scat(e2[k]))]
     owner += [(n2 + k, en.v) for k, (en, _) in enumerate(back) if not node2(en.v)]
     a_out = "states" if sym else a2
-    _outputs(
-        doc,
-        m,
-        sv,
-        ctx,
-        taken,
-        out,
-        lambda k: term2(k) if k < n2 else back_term(k - n2, a_out),
-        owner,
-    )
+    _outputs(m, sv, ctx, out, lambda k: term2(k) if k < n2 else back_term(k - n2, a_out), owner)
     return _finish_derived(doc, sv, model), {"model": model, "mu": mu, "w": w, "hvp": out}
 
 
@@ -1701,9 +1669,10 @@ def _cot_read(b: Band, u: str, plain: dict, rev: dict, ext):
     return _sread(plain[u], _rho(b))
 
 
-def _cot_terms(v: str, entries: list, coefs: list, lam: dict, rev: dict, ext, ctx, taken):
-    # Terms of recurrence `v`'s cotangent source: `coef · λ[row]` for the bands
-    # reading `v` (other than its own), scattered onto `v`'s cells (§9.3).
+def _cot_source(v: str, entries: list, coefs: list, lam: dict, rev: dict, ext, ctx, taken):
+    # The cotangent source of recurrence `v`: Σ over the bands reading `v`
+    # (other than `v`'s own) of `coef · λ[row]`, scattered onto `v`'s cells
+    # (an equality-filter scatter, §9.3); zero when none reads it.
     terms = []
     for en, c in zip(entries, coefs, strict=True):
         if en.v != v or en.u == v:
@@ -1711,7 +1680,7 @@ def _cot_terms(v: str, entries: list, coefs: list, lam: dict, rev: dict, ext, ct
         t = _vjp_term_read(en, c, _cot_read(en.band, en.u, lam, rev, ext), ctx, "states", taken)
         if t is not None:
             terms.append(t)
-    return terms
+    return _sfold("+", terms) if terms else _zeros(ctx, v)
 
 
 def _rec_names(taken: set[str], ext, tag: str) -> dict:
@@ -1738,7 +1707,7 @@ def _jvp_sweeps(sv: SysView, ext, wrt: str, forcing, cse: bool, cse_min_nodes: i
             return _jvp_term(en, coefs[k], vdot[en.v], ctx, "states")
         return _jvp_term(en, coefs[k], vin[en.v], ctx, wrt)
 
-    _outputs(doc, m, sv, ctx, taken, out, term, [(k, en.u) for k, en in enumerate(ext.rows)])
+    _outputs(m, sv, ctx, out, term, [(k, en.u) for k, en in enumerate(ext.rows)])
     return _finish_derived(doc, sv, "JvpEval"), {"model": "JvpEval", "v": vin, "jvp": out}
 
 
@@ -1755,9 +1724,7 @@ def _vjp_sweeps(sv: SysView, ext, wrt: str, forcing, cse: bool, cse_min_nodes: i
     nrow = len(ext.rows)
     for rec in ext.recurrences:
         v = rec.name
-        terms = _cot_terms(v, every, coefs, lam, vrev, ext, ctx, taken)
-        src = _sum_terms(terms, doc, m, sv, ctx, taken, vbar[v], v)
-        _observe(m, sv, vbar[v], v, src)
+        _observe(m, sv, vbar[v], v, _cot_source(v, every, coefs, lam, vrev, ext, ctx, taken))
         _observe(m, sv, vrev[v], v, _adjoint(rec, every[nrow:], coefs[nrow:], vrev[v], vbar[v]))
 
     def term(k):
@@ -1765,7 +1732,7 @@ def _vjp_sweeps(sv: SysView, ext, wrt: str, forcing, cse: bool, cse_min_nodes: i
         lr = _cot_read(en.band, en.u, lam, vrev, ext)
         return _vjp_term_read(en, coefs[k], lr, ctx, wrt, taken)
 
-    _outputs(doc, m, sv, ctx, taken, out, term, [(k, en.v) for k, en in enumerate(every)])
+    _outputs(m, sv, ctx, out, term, [(k, en.v) for k, en in enumerate(every)])
     return _finish_derived(doc, sv, "VjpEval"), {"model": "VjpEval", "lam": lam, "vjp": out}
 
 
@@ -1824,8 +1791,7 @@ def _hvp_sweeps(
             v = rec.name
             t = _tangent(rec, first[nrow:], c1s[nrow:], vdot[i][v], w[i], vdot[i], ctx, a1)
             _observe(m, sv, vdot[i][v], v, t)
-            terms = _cot_terms(v, first, c1s, mu[i], vrev[i], e1, ctx, taken)
-            src = _sum_terms(terms, doc, m, sv, ctx, taken, vbar[i][v], v)
+            src = _cot_source(v, first, c1s, mu[i], vrev[i], e1, ctx, taken)
             _observe(m, sv, vbar[i][v], v, src)
             _observe(
                 m,
@@ -1908,13 +1874,10 @@ def _hvp_sweeps(
                 t = back_term(k)
                 if t is not None:
                     terms.append(t)
-        src = _sum_terms(terms, doc, m, sv, ctx, taken, hbar[v], v)
-        _observe(m, sv, hbar[v], v, src)
+        _observe(m, sv, hbar[v], v, _sfold("+", terms) if terms else _zeros(ctx, v))
         _observe(m, sv, hrev[v], v, _adjoint(rec, back, cbs, hrev[v], hbar[v]))
     owner = [(k, o) for k, o in enumerate(owner2)] + [(n2 + k, en.v) for k, en in enumerate(back)]
-    _outputs(
-        doc, m, sv, ctx, taken, out, lambda k: term2(k) if k < n2 else back_term(k - n2), owner
-    )
+    _outputs(m, sv, ctx, out, lambda k: term2(k) if k < n2 else back_term(k - n2), owner)
     return _finish_derived(doc, sv, model), {"model": model, "mu": mu, "w": w, "hvp": out}
 
 

@@ -102,10 +102,7 @@ pub enum HvpForm {
 }
 
 fn sop(o: &str, args: Vec<Value>) -> Value {
-    Value::Object(Map::from_iter([
-        ("op".into(), Value::String(o.into())),
-        ("args".into(), Value::Array(args)),
-    ]))
+    json!({"op": o, "args": args})
 }
 
 /// `index(v, idx…)`, or the bare name for a scalar read.
@@ -295,8 +292,8 @@ impl Doc<'_, '_> {
         }
     }
 
-    /// Declare a product intermediate (§9.1): an observed `{"type":
-    /// "unknown"}` with `o`'s declared shape when it has one, else,
+    /// Declare a node's tangent or cotangent (§9.1): an observed `{"type":
+    /// "unknown"}` with observed `o`'s declared shape when it has one, else,
     /// when its extents (read off its definition) are not scalar, the
     /// `jcax<size>` axis index sets of those extents (§8.1's naming rule,
     /// added to the document's index sets as the hoisted observed's are),
@@ -332,49 +329,16 @@ impl Doc<'_, '_> {
         }
     }
 
-    /// Bound array sum arity and nesting depth with named partial sums (§9.1).
-    /// Using the preceding result first preserves the left fold.
-    fn sum_terms(
-        &mut self,
-        terms: Vec<Value>,
-        taken: &mut HashSet<String>,
-        name: &str,
-        like: &str,
-    ) -> Value {
-        const ARITY: usize = 16;
-        let shape = self.ctx.shapes.get(like).map_or(&[][..], Vec::as_slice);
-        if terms.is_empty() {
-            return zeros(shape);
-        }
-        if terms.len() <= ARITY || shape.is_empty() {
-            return sfold("+", terms);
-        }
-        let mut terms = terms.into_iter();
-        let mut acc = sop("+", terms.by_ref().take(ARITY).collect());
-        let mut k = 1;
-        while terms.len() > 0 {
-            let partial = fresh(taken, &format!("_sum_{name}_{k}"));
-            self.node(&partial, like, acc);
-            let mut args = Vec::with_capacity(ARITY);
-            args.push(Value::String(partial));
-            args.extend(terms.by_ref().take(ARITY - 1));
-            acc = sop("+", args);
-            k += 1;
-        }
-        acc
-    }
-
     /// Each output's equation: the left fold of its entries' terms (§9.1).
     /// `owner[k]` is the output variable entry `k` lands in.
     fn outputs(
         &mut self,
         outs: &IoMap,
         owner: &[&str],
-        taken: &mut HashSet<String>,
-        term: impl FnMut(usize, &Ctx, &HashSet<String>) -> R<Option<Value>>,
+        term: impl FnMut(usize, &Ctx) -> R<Option<Value>>,
     ) -> R<()> {
         let at: Vec<(usize, &str)> = owner.iter().copied().enumerate().collect();
-        self.outputs_at(outs, &at, taken, term)
+        self.outputs_at(outs, &at, term)
     }
 
     /// [`Doc::outputs`] over the pairs `(k, the output variable entry k
@@ -383,8 +347,7 @@ impl Doc<'_, '_> {
         &mut self,
         outs: &IoMap,
         owner: &[(usize, &str)],
-        taken: &mut HashSet<String>,
-        mut term: impl FnMut(usize, &Ctx, &HashSet<String>) -> R<Option<Value>>,
+        mut term: impl FnMut(usize, &Ctx) -> R<Option<Value>>,
     ) -> R<()> {
         // each output's entries, in entry order: one pass, not one per output
         let mut by_owner: IndexMap<&str, Vec<usize>> = IndexMap::new();
@@ -394,12 +357,12 @@ impl Doc<'_, '_> {
         for (c, nm) in outs {
             let mut terms = Vec::new();
             for &k in by_owner.get(c.as_str()).map_or(&[][..], Vec::as_slice) {
-                if let Some(t) = term(k, &self.ctx, taken)? {
+                if let Some(t) = term(k, &self.ctx)? {
                     terms.push(t);
                 }
             }
-            let rhs = self.sum_terms(terms, taken, nm, c);
-            self.declare(nm, c, Some(rhs));
+            let rhs = (!terms.is_empty()).then(|| sfold("+", terms));
+            self.declare(nm, c, rhs);
         }
         Ok(())
     }
@@ -1629,7 +1592,11 @@ fn mask_node(
     taken: &mut HashSet<String>,
 ) {
     let name = fresh(taken, &format!("{prefix}_{o}"));
-    let rhs = d.sum_terms(terms, taken, &name, o);
+    let rhs = if terms.is_empty() {
+        zeros(&shape_of(&d.ctx, o))
+    } else {
+        sfold("+", terms)
+    };
     d.node(&name, o, rhs);
     masks.insert(o.to_owned(), name);
 }
@@ -1760,19 +1727,21 @@ fn lookup<'m>(nodes: &'m IoMap, inputs: &'m IoMap, is_node: bool, v: &str) -> R<
     }
 }
 
-/// Terms of a tangent `Σ a_k · dir[col_k]` over a row's bands `ks` (indices into
+/// A tangent `Σ a_k · dir[col_k]` over a row's bands `ks` (indices into
 /// `list`, coefficients `coefs`), written as §9.2 writes an output: `dir`
 /// the name a column reads (an input or a node's tangent) with its ghost
 /// rule's axis.
-fn gather_terms(
+#[allow(clippy::too_many_arguments)]
+fn gather_sum(
     list: &[&JacEntry],
     coefs: &[Expr],
     ks: &[usize],
     dir: impl Fn(&JacEntry) -> R<(String, Wrt)>,
     ctx: &Ctx,
+    like: &str,
     strong: impl Fn(&JacEntry) -> bool,
     masks: &IoMap,
-) -> R<Vec<Value>> {
+) -> R<Value> {
     let mut terms = Vec::new();
     for &k in ks {
         let en = list[k];
@@ -1783,7 +1752,11 @@ fn gather_terms(
             terms.push(t);
         }
     }
-    Ok(terms)
+    Ok(if terms.is_empty() {
+        zeros(&shape_of(ctx, like))
+    } else {
+        sfold("+", terms)
+    })
 }
 
 // ── the documents ───────────────────────────────────────────────────────────
@@ -1899,20 +1872,20 @@ fn jvp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, 
     let masks = tangent_support(&mut d, &mut taken, &list, &pp.nodes, &byrow, axis)?;
     for o in &pp.nodes {
         let ks = byrow.get(o.as_str()).map_or(&[][..], Vec::as_slice);
-        let terms = gather_terms(
+        let rhs = gather_sum(
             &list,
             &coefs,
             ks,
             dir,
             &d.ctx,
+            o,
             |en| strong_gather(pp, en),
             &masks,
         )?;
-        let rhs = d.sum_terms(terms, &mut taken, &vdot[o], o);
         d.node(&vdot[o], o, rhs);
     }
     let owner: Vec<&str> = pp.rows.iter().map(|en| en.u.as_str()).collect();
-    d.outputs(&out, &owner, &mut taken, |k, ctx, _| {
+    d.outputs(&out, &owner, |k, ctx| {
         let (nm, axis) = dir(list[k])?;
         jvp_supported_term(
             list[k],
@@ -1969,7 +1942,7 @@ fn vjp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, 
         bycol.entry(en.v.as_str()).or_default().push(k);
     }
     let masks = cotangent_support(&mut d, &mut taken, &list, &pp.rev, &bycol)?;
-    let term = |k: usize, a: Wrt, ctx: &Ctx, taken: &HashSet<String>| -> R<Option<Value>> {
+    let term = |k: usize, a: Wrt, ctx: &Ctx| -> R<Option<Value>> {
         let en = list[k];
         let cot = sread(
             lookup(&vbar, &lam, pp.is_node(&en.u), &en.u)?,
@@ -1981,7 +1954,7 @@ fn vjp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, 
             cot,
             ctx,
             a,
-            taken,
+            &taken,
             gn.contains(&en.u),
             support_read(&masks, &en.u, || rho(&en.band)),
             false,
@@ -1990,11 +1963,15 @@ fn vjp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, 
     for o in &pp.rev {
         let mut terms = Vec::new();
         for &k in bycol.get(o.as_str()).map_or(&[][..], Vec::as_slice) {
-            if let Some(t) = term(k, Wrt::States, &d.ctx, &taken)? {
+            if let Some(t) = term(k, Wrt::States, &d.ctx)? {
                 terms.push(t);
             }
         }
-        let rhs = d.sum_terms(terms, &mut taken, &vbar[o], o);
+        let rhs = if terms.is_empty() {
+            zeros(&shape_of(&d.ctx, o))
+        } else {
+            sfold("+", terms)
+        };
         d.node(&vbar[o], o, rhs);
     }
     let owner: Vec<(usize, &str)> = list
@@ -2003,9 +1980,7 @@ fn vjp_pass(sv: &SysView, pp: &ProductPass, opts: &ProductOptions) -> R<(Value, 
         .filter(|(_, en)| !pp.is_node(&en.v))
         .map(|(k, en)| (k, en.v.as_str()))
         .collect();
-    d.outputs_at(&out, &owner, &mut taken, |k, ctx, taken| {
-        term(k, wrt, ctx, taken)
-    })?;
+    d.outputs_at(&out, &owner, |k, ctx| term(k, wrt, ctx))?;
     let io = VjpIo {
         model: model.into(),
         lam,
@@ -2399,10 +2374,8 @@ fn hvp_reverse(
         };
         for o in &tnodes {
             let ks = byrow.get(o.as_str()).map_or(&[][..], Vec::as_slice);
-            let terms = gather_terms(&sel_e, c1s, ks, dir, &d.ctx, strong1, &tmasks)?;
-            let name = &vdot[i][o.as_str()];
-            let rhs = d.sum_terms(terms, &mut taken, name, o);
-            d.node(name, o, rhs);
+            let rhs = gather_sum(&sel_e, c1s, ks, dir, &d.ctx, o, strong1, &tmasks)?;
+            d.node(&vdot[i][o.as_str()], o, rhs);
         }
         for o in &cnodes {
             let mut terms = Vec::new();
@@ -2423,9 +2396,12 @@ fn hvp_reverse(
                     terms.push(t);
                 }
             }
-            let name = &vbar[i][o.as_str()];
-            let rhs = d.sum_terms(terms, &mut taken, name, o);
-            d.node(name, o, rhs);
+            let rhs = if terms.is_empty() {
+                zeros(&shape_of(&d.ctx, o))
+            } else {
+                sfold("+", terms)
+            };
+            d.node(&vbar[i][o.as_str()], o, rhs);
         }
     }
     let node2 = |v: &str| rows2.contains_key(v);
@@ -2615,7 +2591,11 @@ fn hvp_reverse(
                 terms.push(t);
             }
         }
-        let rhs = d.sum_terms(terms, &mut taken, &hbar[o], o);
+        let rhs = if terms.is_empty() {
+            zeros(&shape_of(&ctx, o))
+        } else {
+            sfold("+", terms)
+        };
         d.node(&hbar[o], o, rhs);
     }
     let scats: Vec<String> = e2.iter().map(scat).collect();
@@ -2632,11 +2612,11 @@ fn hvp_reverse(
             .map(|(k, (en, _))| (n2 + k, en.v.as_str())),
     );
     let a_back = if sym { Wrt::States } else { a2 };
-    d.outputs_at(&out, &owner, &mut taken, |k, ctx, taken| {
+    d.outputs_at(&out, &owner, |k, ctx| {
         if k < n2 {
-            term2(k, ctx, taken, false)
+            term2(k, ctx, &taken, false)
         } else {
-            back_term(k - n2, a_back, ctx, taken, &hmasks, false)
+            back_term(k - n2, a_back, ctx, &taken, &hmasks, false)
         }
     })?;
     let io = HvpIo {
@@ -2843,10 +2823,11 @@ fn cot_read(b: &Band, u: &str, plain: &IoMap, rev: &IoMap, ext: &ExtendedBands) 
     }
 }
 
-/// Terms of recurrence `v`'s cotangent source: `coef · λ[row]` for the bands
-/// reading `v` (other than its own), scattered onto `v`'s cells (§9.3).
+/// The cotangent source of recurrence `v`: Σ over the bands reading `v`
+/// (`entries`, other than `v`'s own) of `coef · λ[row]`, scattered onto
+/// `v`'s cells (an equality-filter scatter, §9.3); zero when none reads it.
 #[allow(clippy::too_many_arguments)]
-fn cot_terms(
+fn cot_source(
     v: &str,
     entries: &[&JacEntry],
     coefs: &[Expr],
@@ -2855,7 +2836,7 @@ fn cot_terms(
     ext: &ExtendedBands,
     ctx: &Ctx,
     taken: &HashSet<String>,
-) -> R<Vec<Value>> {
+) -> R<Value> {
     let mut terms = Vec::new();
     for (en, c) in entries.iter().zip(coefs) {
         if en.v != v || en.u == v {
@@ -2866,7 +2847,11 @@ fn cot_terms(
             terms.push(t);
         }
     }
-    Ok(terms)
+    Ok(if terms.is_empty() {
+        zeros(&shape_of(ctx, v))
+    } else {
+        sfold("+", terms)
+    })
 }
 
 /// Fresh names `_<tag><stage>_<V>` for every recurrence, in order.
@@ -2922,7 +2907,7 @@ fn jvp_sweeps(
         d.observe(&vdot[&rec.name], &rec.name, e);
     }
     let owner: Vec<&str> = rows.iter().map(|en| en.u.as_str()).collect();
-    d.outputs(&out, &owner, &mut taken, |k, ctx, _| {
+    d.outputs(&out, &owner, |k, ctx| {
         let en = &rows[k];
         match vdot.get(&en.v) {
             Some(nm) => jvp_term(en, &coefs[k], nm, ctx, Wrt::States, false),
@@ -2971,14 +2956,13 @@ fn vjp_sweeps(
     let nrow = rows.len();
     for rec in &ext.recurrences {
         let v = &rec.name;
-        let terms = cot_terms(v, &all, &coefs, &lam, &vrev, ext, &d.ctx, &taken)?;
-        let src = d.sum_terms(terms, &mut taken, &vbar[v], v);
+        let src = cot_source(v, &all, &coefs, &lam, &vrev, ext, &d.ctx, &taken)?;
         d.observe(&vbar[v], v, src);
         let e = adjoint(rec, &all[nrow..], &coefs[nrow..], &vrev[v], &vbar[v])?;
         d.observe(&vrev[v], v, e);
     }
     let owner: Vec<&str> = all.iter().map(|en| en.v.as_str()).collect();
-    d.outputs(&out, &owner, &mut taken, |k, ctx, taken| {
+    d.outputs(&out, &owner, |k, ctx| {
         let en = all[k];
         let l = cot_read(&en.band, &en.u, &lam, &vrev, ext)?;
         if ext.recurrences.is_empty() {
@@ -2998,12 +2982,12 @@ fn vjp_sweeps(
                 Vec::new(),
                 sop("*", vec![ser_expr(coef), l]),
                 &bodynames,
-                taken,
+                &taken,
                 Some(ctx),
                 false,
             );
         }
-        vjp_term_read(en, &coefs[k], l, ctx, wrt, taken, false)
+        vjp_term_read(en, &coefs[k], l, ctx, wrt, &taken, false)
     })?;
     let io = VjpIo {
         model: model.into(),
@@ -3126,8 +3110,7 @@ fn hvp_sweeps(
                 a1,
             )?;
             d.observe(&vdot[i][v], v, t);
-            let terms = cot_terms(v, &first, c1s, &mu[i], &vrev[i], e1, &d.ctx, &taken)?;
-            let src = d.sum_terms(terms, &mut taken, &vbar[i][v], v);
+            let src = cot_source(v, &first, c1s, &mu[i], &vrev[i], e1, &d.ctx, &taken)?;
             d.observe(&vbar[i][v], v, src);
             let a = adjoint(rec, &first[nrow..], &c1s[nrow..], &vrev[i][v], &vbar[i][v])?;
             d.observe(&vrev[i][v], v, a);
@@ -3145,7 +3128,7 @@ fn hvp_sweeps(
     let axis = |v: &str, a: Wrt| if e1.is_recurrence(v) { Wrt::States } else { a };
     // one second-order entry's scatter term: by `col2` (contract) or by
     // the first column (symmetric)
-    let term2 = |k: usize, ctx: &Ctx, taken: &HashSet<String>| -> R<Option<Value>> {
+    let term2 = |k: usize, ctx: &Ctx| -> R<Option<Value>> {
         let en = &entries[k];
         let b = &en.band;
         let coef = &c2s[k];
@@ -3179,7 +3162,7 @@ fn hvp_sweeps(
                     g,
                     sop("*", vec![ser_expr(coef), m]),
                     &bodynames,
-                    taken,
+                    &taken,
                     Some(ctx),
                     !e1.recurrences.is_empty(),
                 )
@@ -3214,7 +3197,7 @@ fn hvp_sweeps(
                     g,
                     body,
                     &bodynames,
-                    taken,
+                    &taken,
                     Some(ctx),
                     !e1.recurrences.is_empty(),
                 )
@@ -3229,40 +3212,44 @@ fn hvp_sweeps(
         })
         .collect();
     // a recurrence row of the second axis carries Ĥ to its column
-    let back_term = |k: usize, ctx: &Ctx, taken: &HashSet<String>| -> R<Option<Value>> {
+    let back_term = |k: usize, ctx: &Ctx| -> R<Option<Value>> {
         let en = back[k];
         let l = cot_read(&en.band, &en.u, &IoMap::new(), &hrev, e2)?;
-        vjp_term_read(en, &cbs[k], l, ctx, axis(&en.v, a2), taken, false)
+        vjp_term_read(en, &cbs[k], l, ctx, axis(&en.v, a2), &taken, false)
     };
     for rec in &e1.recurrences {
         let v = &rec.name;
         let mut terms = Vec::new();
         for k in 0..n2 {
             if owner2[k] == v {
-                if let Some(t) = term2(k, &ctx, &taken)? {
+                if let Some(t) = term2(k, &ctx)? {
                     terms.push(t);
                 }
             }
         }
         for k in 0..back.len() {
             if back[k].v == *v && back[k].u != *v {
-                if let Some(t) = back_term(k, &ctx, &taken)? {
+                if let Some(t) = back_term(k, &ctx)? {
                     terms.push(t);
                 }
             }
         }
-        let src = d.sum_terms(terms, &mut taken, &hbar[v], v);
+        let src = if terms.is_empty() {
+            zeros(&shape_of(&ctx, v))
+        } else {
+            sfold("+", terms)
+        };
         d.observe(&hbar[v], v, src);
         let a = adjoint(rec, &back, cbs, &hrev[v], &hbar[v])?;
         d.observe(&hrev[v], v, a);
     }
     let mut owner: Vec<&str> = owner2.clone();
     owner.extend(back.iter().map(|en| en.v.as_str()));
-    d.outputs(&out, &owner, &mut taken, |k, ctx, taken| {
+    d.outputs(&out, &owner, |k, ctx| {
         if k < n2 {
-            term2(k, ctx, taken)
+            term2(k, ctx)
         } else {
-            back_term(k - n2, ctx, taken)
+            back_term(k - n2, ctx)
         }
     })?;
     let io = HvpIo {

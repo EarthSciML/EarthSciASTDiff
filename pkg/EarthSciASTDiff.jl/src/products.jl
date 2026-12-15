@@ -18,22 +18,6 @@ function _sfold(op, xs)
     return length(xs) == 1 ? only(xs) : _sop(op, xs...)
 end
 
-# Bound array sum arity and nesting depth with named partial sums (§9.1).
-# Using the preceding result first preserves the left fold.
-function _sum_terms(terms, doc, m, sv, ctx, taken, name::String, like::String)
-    isempty(terms) && return _zeros(ctx, like)
-    arity = 16
-    (length(terms) <= arity || isempty(get(ctx.shapes, like, Int[]))) && return _sfold("+", terms)
-    acc = _sop("+", terms[1:arity]...)
-    for (k, first) in enumerate((arity + 1):(arity - 1):length(terms))
-        last = min(first + arity - 2, length(terms))
-        partial = _iofresh!(taken, "_sum_$(name)_$k")
-        _node!(doc, m, sv, ctx, partial, like, acc)
-        acc = _sop("+", partial, terms[first:last]...)
-    end
-    return acc
-end
-
 _sand(cs) = length(cs) == 1 ? only(cs) : _sop("and", cs...)
 
 # Every name of a derived document (§9.1): the variable and index-set names,
@@ -554,7 +538,7 @@ end
 
 # Each output's equation: the left fold of its entries' terms (§9.1).
 # `owner` yields `(k, the output variable entry k lands in)`.
-function _outputs!(doc, m, sv, ctx, taken, outs::OrderedDict{String, String}, term, owner)
+function _outputs!(m, sv, ctx, outs::OrderedDict{String, String}, term, owner)
     landing = Dict{String, Vector{Int}}()
     for (k, o) in owner
         push!(get!(landing, o, Int[]), k)
@@ -565,7 +549,7 @@ function _outputs!(doc, m, sv, ctx, taken, outs::OrderedDict{String, String}, te
             t = term(k)
             t === nothing || push!(terms, t)
         end
-        _declare!(m, sv, ctx, nm, c, _sum_terms(terms, doc, m, sv, ctx, taken, nm, c))
+        _declare!(m, sv, ctx, nm, c, isempty(terms) ? nothing : _sfold("+", terms))
     end
     return
 end
@@ -840,7 +824,7 @@ function _mask_node!(masks, o, name, term, ids, doc, m, sv, ctx, taken)
         val === nothing || push!(values, val)
     end
     nm = masks[o] = _iofresh!(taken, "$(name)_$o")
-    _node!(doc, m, sv, ctx, nm, o, _sum_terms(values, doc, m, sv, ctx, taken, nm, o))
+    _node!(doc, m, sv, ctx, nm, o, isempty(values) ? _zeros(ctx, o) : _sfold("+", values))
     return
 end
 
@@ -881,8 +865,8 @@ function _cotangent_support!(doc, m, sv, ctx, taken, list, nodes, bycol)
     return masks
 end
 
-# Declare a product intermediate (§9.1): an observed `{"type":
-# "unknown"}` with `o`'s declared shape when it has one, else, when
+# Declare a node's tangent or cotangent (§9.1): an observed `{"type":
+# "unknown"}` with the observed's declared shape when it has one, else, when
 # its extents (read off its definition) are not scalar, the `jcax<size>`
 # axis index sets of those extents (§8.1's naming rule, added to the
 # document's index sets as the hoisted observed's are), defined by a
@@ -902,10 +886,10 @@ function _node!(doc, m, sv::SysView, ctx, name::String, o::String, rhs)
     return
 end
 
-# Terms of a tangent `Σ a_k · dir[col_k]` over a row's bands `ks` (indices into `list`,
+# A tangent `Σ a_k · dir[col_k]` over a row's bands `ks` (indices into `list`,
 # coefficients `coefs`), written as §9.2 writes an output: `dir(en)` the name
 # a column reads (an input or a node's tangent), `axis(en)` its ghost rule.
-function _gather_terms(list, coefs, ks, dir, axis, ctx, strong, masks)
+function _gather_sum(list, coefs, ks, dir, axis, ctx, like::String, strong, masks)
     terms = Any[]
     for k in ks
         en = list[k]
@@ -913,7 +897,7 @@ function _gather_terms(list, coefs, ks, dir, axis, ctx, strong, masks)
         t = _jvp_term(en, coefs[k], dir(en), ctx, axis(en); strong = strong(en), mask)
         t === nothing || push!(terms, t)
     end
-    return terms
+    return isempty(terms) ? _zeros(ctx, like) : _sfold("+", terms)
 end
 
 # The §9.2 / §9.3 documents over a pass without an active recurrence.
@@ -939,13 +923,11 @@ function _jvp_document(sv::SysView, pp::_ProductPass, forcing; cse::Bool = true,
     strong(en) = _strong_gather(pp, en)
     masks = _tangent_support!(doc, m, sv, ctx, taken, list, pp.nodes, byrow, axis)
     for o in pp.nodes
-        terms = _gather_terms(list, coefs, get(byrow, o, Int[]), dir, axis, ctx, strong, masks)
-        rhs = _sum_terms(terms, doc, m, sv, ctx, taken, vdot[o], o)
-        _node!(doc, m, sv, ctx, vdot[o], o, rhs)
+        _node!(doc, m, sv, ctx, vdot[o], o, _gather_sum(list, coefs, get(byrow, o, Int[]), dir, axis, ctx, o, strong, masks))
     end
     nr = length(pp.rows)
     _outputs!(
-        doc, m, sv, ctx, taken, out,
+        m, sv, ctx, out,
         k -> _jvp_term(
             list[k], coefs[k], dir(list[k]), ctx, axis(list[k]);
             strong = strong(list[k]), mask = _column_support(masks, list[k].v, list[k].band.cidx)
@@ -985,11 +967,10 @@ function _vjp_document(sv::SysView, pp::_ProductPass, forcing; cse::Bool = true,
             t = term(k, :states)
             t === nothing || push!(terms, t)
         end
-        rhs = _sum_terms(terms, doc, m, sv, ctx, taken, vbar[o], o)
-        _node!(doc, m, sv, ctx, vbar[o], o, rhs)
+        _node!(doc, m, sv, ctx, vbar[o], o, isempty(terms) ? _zeros(ctx, o) : _sfold("+", terms))
     end
     _outputs!(
-        doc, m, sv, ctx, taken, out, k -> term(k, wrt),
+        m, sv, ctx, out, k -> term(k, wrt),
         ((k, en.v) for (k, en) in enumerate(list) if !_is_node(pp, en.v))
     )
     return _finish_derived!(doc, sv, "VjpEval"), (model = "VjpEval", lam = lam, vjp = out)
@@ -1144,9 +1125,7 @@ function _hvp_reverse(
     for i in 1:stages
         dir(en) = node1(en.v) ? vdot[i][en.v] : w[i][en.v]
         for o in tnodes
-            terms = _gather_terms(sel, c1s, get(byrow, o, Int[]), dir, axis1, ctx, strong1, tmasks)
-            rhs = _sum_terms(terms, doc, m, sv, ctx, taken, vdot[i][o], o)
-            _node!(doc, m, sv, ctx, vdot[i][o], o, rhs)
+            _node!(doc, m, sv, ctx, vdot[i][o], o, _gather_sum(sel, c1s, get(byrow, o, Int[]), dir, axis1, ctx, o, strong1, tmasks))
         end
         for o in cnodes
             terms = Any[]
@@ -1157,8 +1136,7 @@ function _hvp_reverse(
                 t = _vjp_term_read(en, c1s[k], cr, ctx, :states, taken; strong = en.u in g1, mask, sweep = true)
                 t === nothing || push!(terms, t)
             end
-            rhs = _sum_terms(terms, doc, m, sv, ctx, taken, vbar[i][o], o)
-            _node!(doc, m, sv, ctx, vbar[i][o], o, rhs)
+            _node!(doc, m, sv, ctx, vbar[i][o], o, isempty(terms) ? _zeros(ctx, o) : _sfold("+", terms))
         end
     end
     cot(i, en) = _sread(node1(en.u) ? vbar[i][en.u] : mu[i][en.u], _rho(en.band))
@@ -1270,14 +1248,13 @@ function _hvp_reverse(
             t = back_term(k, :states)
             t === nothing || push!(terms, t)
         end
-        rhs = _sum_terms(terms, doc, m, sv, ctx, taken, hbar[o], o)
-        _node!(doc, m, sv, ctx, hbar[o], o, rhs)
+        _node!(doc, m, sv, ctx, hbar[o], o, isempty(terms) ? _zeros(ctx, o) : _sfold("+", terms))
     end
     owner = vcat(
         Tuple{Int, String}[(k, scat(e2[k])) for k in 1:n2 if !node2(scat(e2[k]))],
         Tuple{Int, String}[(n2 + k, en.v) for (k, (en, _)) in enumerate(back) if !node2(en.v)]
     )
-    _outputs!(doc, m, sv, ctx, taken, out, k -> k <= n2 ? term2(k) : back_term(k - n2, sym ? :states : a2), owner)
+    _outputs!(m, sv, ctx, out, k -> k <= n2 ? term2(k) : back_term(k - n2, sym ? :states : a2), owner)
     return _finish_derived!(doc, sv, model), (model = model, mu = mu, w = w, hvp = out)
 end
 
@@ -1392,16 +1369,17 @@ function _cot_read(b::Band, u::String, plain, rev, ext::ExtendedBands)
     return _sread(plain[u], _rho(b))
 end
 
-# Terms of recurrence `v`'s cotangent source: `coef · λ[row]` for the bands
-# reading `v` (other than its own), scattered onto `v`'s cells (§9.3).
-function _cot_terms(v::String, entries, coefs, lam, rev, ext::ExtendedBands, ctx, taken)
+# The cotangent source of recurrence `v`: Σ over the bands reading `v` (other
+# than `v`'s own) of `coef · λ[row]`, scattered onto `v`'s cells (an
+# equality-filter scatter, §9.3); zero when none reads it.
+function _cot_source(v::String, entries, coefs, lam, rev, ext::ExtendedBands, ctx, taken)
     terms = Any[]
     for (en, c) in zip(entries, coefs)
         (en.v != v || en.u == v) && continue
         t = _vjp_term_read(en, c, _cot_read(en.band, en.u, lam, rev, ext), ctx, :states, taken)
         t === nothing || push!(terms, t)
     end
-    return terms
+    return isempty(terms) ? _zeros(ctx, v) : _sfold("+", terms)
 end
 
 _rec_names(taken::Set{String}, ext::ExtendedBands, tag::String) = OrderedDict{String, String}(
@@ -1430,7 +1408,7 @@ function _jvp_sweeps(sv::SysView, ext::ExtendedBands, wrt::Symbol, forcing, cse:
         haskey(vdot, en.v) && return _jvp_term(en, coefs[k], vdot[en.v], ctx, :states)
         return _jvp_term(en, coefs[k], vin[en.v], ctx, wrt)
     end
-    _outputs!(doc, m, sv, ctx, taken, out, term, ((k, en.u) for (k, en) in enumerate(ext.rows)))
+    _outputs!(m, sv, ctx, out, term, ((k, en.u) for (k, en) in enumerate(ext.rows)))
     return _finish_derived!(doc, sv, "JvpEval"), (model = "JvpEval", v = vin, jvp = out)
 end
 
@@ -1448,9 +1426,7 @@ function _vjp_sweeps(sv::SysView, ext::ExtendedBands, wrt::Symbol, forcing, cse:
     nrow = length(ext.rows)
     for rec in ext.recurrences
         v = rec.name
-        terms = _cot_terms(v, every, coefs, lam, vrev, ext, ctx, taken)
-        src = _sum_terms(terms, doc, m, sv, ctx, taken, vbar[v], v)
-        _observe!(m, sv, vbar[v], v, src)
+        _observe!(m, sv, vbar[v], v, _cot_source(v, every, coefs, lam, vrev, ext, ctx, taken))
         _observe!(
             m, sv, vrev[v], v,
             _adjoint(rec, every[(nrow + 1):end], coefs[(nrow + 1):end], vrev[v], vbar[v])
@@ -1461,7 +1437,7 @@ function _vjp_sweeps(sv::SysView, ext::ExtendedBands, wrt::Symbol, forcing, cse:
         lr = _cot_read(en.band, en.u, lam, vrev, ext)
         return _vjp_term_read(en, coefs[k], lr, ctx, wrt, taken)
     end
-    _outputs!(doc, m, sv, ctx, taken, out, term, ((k, en.v) for (k, en) in enumerate(every)))
+    _outputs!(m, sv, ctx, out, term, ((k, en.v) for (k, en) in enumerate(every)))
     return _finish_derived!(doc, sv, "VjpEval"), (model = "VjpEval", lam = lam, vjp = out)
 end
 
@@ -1525,9 +1501,7 @@ function _hvp_sweeps(
     for i in 1:stages, rec in e1.recurrences
         v = rec.name
         _observe!(m, sv, vdot[i][v], v, _tangent(rec, own1, oc1, vdot[i][v], w[i], vdot[i], ctx, a1))
-        terms = _cot_terms(v, first_, c1s, mu[i], vrev[i], e1, ctx, taken)
-        src = _sum_terms(terms, doc, m, sv, ctx, taken, vbar[i][v], v)
-        _observe!(m, sv, vbar[i][v], v, src)
+        _observe!(m, sv, vbar[i][v], v, _cot_source(v, first_, c1s, mu[i], vrev[i], e1, ctx, taken))
         _observe!(m, sv, vrev[i][v], v, _adjoint(rec, own1, oc1, vrev[i][v], vbar[i][v]))
     end
     cot(i, b, u) = _cot_read(b, u, mu[i], vrev[i], e1)
@@ -1587,15 +1561,14 @@ function _hvp_sweeps(
             t = back_term(k)
             t === nothing || push!(terms, t)
         end
-        src = _sum_terms(terms, doc, m, sv, ctx, taken, hbar[v], v)
-        _observe!(m, sv, hbar[v], v, src)
+        _observe!(m, sv, hbar[v], v, isempty(terms) ? _zeros(ctx, v) : _sfold("+", terms))
         _observe!(m, sv, hrev[v], v, _adjoint(rec, back, cbs, hrev[v], hbar[v]))
     end
     owner = vcat(
         Tuple{Int, String}[(k, owner2[k]) for k in 1:n2],
         Tuple{Int, String}[(n2 + k, en.v) for (k, en) in enumerate(back)]
     )
-    _outputs!(doc, m, sv, ctx, taken, out, k -> k <= n2 ? term2(k) : back_term(k - n2), owner)
+    _outputs!(m, sv, ctx, out, k -> k <= n2 ? term2(k) : back_term(k - n2), owner)
     return _finish_derived!(doc, sv, model), (model = model, mu = mu, w = w, hvp = out)
 end
 
