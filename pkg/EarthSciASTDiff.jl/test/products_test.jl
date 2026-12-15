@@ -360,18 +360,40 @@ end
 
 end
 
+@testset "a coefficient's inactive branch is zero over a nonfinite cotangent" begin
+    # `g = ifelse(u > 1, u, 0)`: at cell 1 the guard is inactive, and the
+    # cotangent of `g[1]` is infinite (`sqrt` at zero). The guard's literal
+    # zero holds over it (§9.1): every product is exactly zero there.
+    file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "product_support_folded.esm"))
+    doc, io = vjp_document(file)
+    val = _eval_product(doc, io.model, Dict(), Dict(io.lam["s"] => 1.0, io.lam["r"] => 1.0), 0.0)
+    @test [val(io.vjp["u"] * "[$i]") for i in 1:2] == [0.0, 4.0]
+
+    doc, io = jvp_document(file)
+    val = _eval_product(doc, io.model, Dict(), Dict(io.v["u"] * "[$i]" => 1.0 for i in 1:2), 0.0)
+    @test (val(io.jvp["s"]), val(io.jvp["r"])) == (0.0, 4.0)
+
+    for form in (:contract, :symmetric)
+        doc, io = hvp_document(file; stages = 1, form)
+        vals = Dict(
+            io.mu[1]["s"] => 1.0, io.mu[1]["r"] => 1.0,
+            io.w[1]["u"] * "[1]" => 1.0, io.w[1]["u"] * "[2]" => 1.0
+        )
+        val = _eval_product(doc, io.model, Dict(), vals, 0.0)
+        @test [val(io.hvp["u"] * "[$i]") for i in 1:2] == [0.0, 2.0]
+    end
+end
+
 @testset "support tests read hoisted conditions" begin
     # `o` clamps a sum of products: the branch conditions of its derivative
-    # are hoisted. The support masks and the gates read them from the hoisted
-    # observed, so the clamp's operand (holding 0.375) is written only where
-    # `o` and the hoisted observed are defined and in the coefficient values.
+    # are hoisted. The folded guards read them from the hoisted observed, so
+    # the clamp's operand (holding 0.375) is written only where `o` and the
+    # hoisted observed are defined and in the coefficient values, and no
+    # support mask is written.
     file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "product_support_hoisted.esm"))
     for (doc, _) in (jvp_document(file), vjp_document(file), hvp_document(file; stages = 1))
         m = only(values(doc["models"]))
-        for eq in m["equations"]
-            eq["lhs"] isa String && occursin("_support_", eq["lhs"]) || continue
-            @test !occursin("0.375", stable_json(eq["rhs"]))
-        end
+        @test !any(eq -> eq["lhs"] isa String && occursin("_support_", eq["lhs"]), m["equations"])
         @test count("0.375", stable_json(doc)) <= 5
     end
 end

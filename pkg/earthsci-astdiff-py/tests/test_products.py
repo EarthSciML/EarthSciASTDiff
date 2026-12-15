@@ -546,6 +546,27 @@ def test_hvp_hoisted_clamp_support(valid_dir):
         assert [val(io["hvp"]["v"] + f"[{i}]") for i in (1, 2, 3)] == [0.0, 3.0, 0.0]
 
 
+def test_product_folded_guard(valid_dir):
+    # `g = ifelse(u > 1, u, 0)`: at cell 1 the guard is inactive, and the
+    # cotangent of `g[1]` is infinite (`sqrt` at zero). The guard's literal
+    # zero holds over it (§9.1): every product is exactly zero there.
+    file = ea.load_path(valid_dir / "product_support_folded.esm")
+    doc, io = vjp_document(file)
+    val = _eval_product(doc, io["model"], {}, {io["lam"]["s"]: 1.0, io["lam"]["r"]: 1.0}, 0.0)
+    assert [val(io["vjp"]["u"] + f"[{i}]") for i in (1, 2)] == [0.0, 4.0]
+
+    doc, io = jvp_document(file)
+    val = _eval_product(doc, io["model"], {}, {io["v"]["u"] + f"[{i}]": 1.0 for i in (1, 2)}, 0.0)
+    assert (val(io["jvp"]["s"]), val(io["jvp"]["r"])) == (0.0, 4.0)
+
+    for form in ("contract", "symmetric"):
+        doc, io = hvp_document(file, 1, form=form)
+        mu, w = io["mu"][0], io["w"][0]
+        inputs = {mu["s"]: 1.0, mu["r"]: 1.0, w["u"] + "[1]": 1.0, w["u"] + "[2]": 1.0}
+        val = _eval_product(doc, io["model"], {}, inputs, 0.0)
+        assert [val(io["hvp"]["u"] + f"[{i}]") for i in (1, 2)] == [0.0, 2.0]
+
+
 @needs_esm26
 def test_mixed_product_does_not_differentiate_unrelated_state_rows(valid_dir):
     file = ea.load_path(valid_dir / "product_mixed_gamma.esm")

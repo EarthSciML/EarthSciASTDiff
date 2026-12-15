@@ -841,6 +841,43 @@ fn sweep_preserves_structural_zeros() {
     }
 }
 
+/// `g = ifelse(u > 1, u, 0)`: at cell 1 the guard is inactive, and the
+/// cotangent of `g[1]` is infinite (`sqrt` at zero). The guard's literal
+/// zero holds over it (§9.1): every product is exactly zero there.
+#[test]
+fn folded_guard_is_zero_over_a_nonfinite_cotangent() {
+    let file = load("product_support_folded");
+    let sv = sysview(&file, None).unwrap();
+    let opts = ProductOptions::default();
+    let (doc, io) = vjp_document_view(&sv, Wrt::States, &opts).unwrap();
+    let inputs = HashMap::from([(io.lam["s"].clone(), 1.0), (io.lam["r"].clone(), 1.0)]);
+    let val = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+    assert_eq!(val(&doc_cell(&io.vjp, "u[1]")), 0.0);
+    assert_eq!(val(&doc_cell(&io.vjp, "u[2]")), 4.0);
+
+    let (doc, io) = jvp_document_view(&sv, Wrt::States, &opts).unwrap();
+    let inputs = HashMap::from([
+        (doc_cell(&io.v, "u[1]"), 1.0),
+        (doc_cell(&io.v, "u[2]"), 1.0),
+    ]);
+    let val = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+    assert_eq!(val(&io.jvp["s"]), 0.0);
+    assert_eq!(val(&io.jvp["r"]), 4.0);
+
+    for form in [HvpForm::Contract, HvpForm::Symmetric] {
+        let (doc, io) = hvp_document_view(&sv, SS, 1, form, &opts).unwrap();
+        let inputs = HashMap::from([
+            (io.mu[0]["s"].clone(), 1.0),
+            (io.mu[0]["r"].clone(), 1.0),
+            (doc_cell(&io.w[0], "u[1]"), 1.0),
+            (doc_cell(&io.w[0], "u[2]"), 1.0),
+        ]);
+        let val = eval_product(&doc, &io.model, &json!({}), &inputs, None, 0.0);
+        assert_eq!(val(&doc_cell(&io.hvp, "u[1]")), 0.0);
+        assert_eq!(val(&doc_cell(&io.hvp, "u[2]")), 2.0);
+    }
+}
+
 #[test]
 fn direct_jvp_only_counts_emitted_support_tests() {
     let file = load("product_support_guards");
