@@ -169,7 +169,8 @@ def _conditional_subtrees(t, roots, min_nodes, conditions):
             if child is not None:
                 # A sibling with eager work may make a lazy candidate safe.
                 scan_root[i + 1] = (
-                    scan_root[child] if all(k == child or not eager_work[k] for k in eager_kids)
+                    scan_root[child]
+                    if all(k == child or not eager_work[k] for k in eager_kids)
                     else i + 1
                 )
         eager_work[i + 1] = (
