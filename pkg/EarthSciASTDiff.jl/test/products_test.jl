@@ -30,10 +30,12 @@ _axistag(wrt::Symbol) = wrt == :states ? "" : ".$wrt"
 
 # An equality-filtered `faq` is refused by EarthSciAST's native compiler until
 # it implements §9.3's equality-filter scatter; the interpreter evaluates it.
-function _eval_product(doc, model, u::AbstractDict, inputs::AbstractDict, t; params = nothing)
-    f!, x0, p, _, vm = tw_build(
-        EarthSciASTDiff.JSON3.read(stable_json(doc)); model_name = model,
+function _eval_product(
+        doc, model, u::AbstractDict, inputs::AbstractDict, t; params = nothing,
         compiler = :interpreter
+    )
+    f!, x0, p, _, vm = tw_build(
+        EarthSciASTDiff.JSON3.read(stable_json(doc)); model_name = model, compiler
     )
     if params !== nothing
         for (k, v) in params
@@ -494,9 +496,9 @@ end
         rhs = stable_json(eq["rhs"])
         @test !any(op -> occursin("\"op\":\"$op\"", rhs), ("log", "sin", "cos"))
     end
-    u = Dict("$(io.model).x[$i]" => x for (i, x) in enumerate((-1.0, 1.0, 0.25)))
+    u = Dict("x[$i]" => x for (i, x) in enumerate((-1.0, 1.0, 0.25)))
     inputs = Dict(io.lam["u"] * "[$i]" => 2.0 for i in 1:3)
-    val = flat_doc_call(doc, io, u, inputs; compiler = :native)
+    val = _eval_product(doc, io.model, u, inputs, 0.0; compiler = :native)
     @test [val(io.vjp["u"] * "[$i]") for i in 1:3] == [0.0, 2.0, 0.0]
     @test [val(io.vjp["y"] * "[$i]") for i in 1:3] == [0.0, 4.0, 0.0]
 end
