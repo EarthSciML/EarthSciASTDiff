@@ -30,10 +30,12 @@ _axistag(wrt::Symbol) = wrt == :states ? "" : ".$wrt"
 
 # An equality-filtered `faq` is refused by EarthSciAST's native compiler until
 # it implements §9.3's equality-filter scatter; the interpreter evaluates it.
-function _eval_product(doc, model, u::AbstractDict, inputs::AbstractDict, t; params = nothing)
-    f!, x0, p, _, vm = tw_build(
-        EarthSciASTDiff.JSON3.read(stable_json(doc)); model_name = model,
+function _eval_product(
+        doc, model, u::AbstractDict, inputs::AbstractDict, t; params = nothing,
         compiler = :interpreter
+    )
+    f!, x0, p, _, vm = tw_build(
+        EarthSciASTDiff.JSON3.read(stable_json(doc)); model_name = model, compiler
     )
     if params !== nothing
         for (k, v) in params
@@ -425,10 +427,25 @@ end
     # hoisted observed are defined and in the coefficient values, and no
     # support mask is written.
     file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "product_support_hoisted.esm"))
-    for (doc, _) in (jvp_document(file), vjp_document(file), hvp_document(file; stages = 1))
+    hvp = hvp_document(file; stages = 1)
+    for (doc, _) in (jvp_document(file), vjp_document(file), hvp)
         m = only(values(doc["models"]))
         @test !any(eq -> eq["lhs"] isa String && occursin("_support_", eq["lhs"]), m["equations"])
         @test count("0.375", stable_json(doc)) <= 5
+    end
+
+    # At the fixture defaults, cells 1 and 3 are clamped and cell 2 is
+    # interior. Seed D(u) = v*o in each cell and differentiate along u.
+    # At cell 2, v*∂²o/∂u² = 1 and ∂o/∂u + v*∂²o/∂u∂v = 3.
+    # A clamped cell contributes zero even with a nonfinite direction.
+    for (doc, io) in (hvp, hvp_document(file; stages = 1, cse = false))
+        inputs = Dict(_doc_cell(io.mu[1], "u[$i]") => 1.0 for i in 1:3)
+        for (i, w) in enumerate((Inf, 1.0, Inf))
+            inputs[_doc_cell(io.w[1], "u[$i]")] = w
+        end
+        val = _eval_product(doc, io.model, Dict(), inputs, 0.0)
+        @test [val(_doc_cell(io.hvp, "u[$i]")) for i in 1:3] == [0.0, 1.0, 0.0]
+        @test [val(_doc_cell(io.hvp, "v[$i]")) for i in 1:3] == [0.0, 3.0, 0.0]
     end
 end
 
@@ -479,9 +496,9 @@ end
         rhs = stable_json(eq["rhs"])
         @test !any(op -> occursin("\"op\":\"$op\"", rhs), ("log", "sin", "cos"))
     end
-    u = Dict("$(io.model).x[$i]" => x for (i, x) in enumerate((-1.0, 1.0, 0.25)))
+    u = Dict("x[$i]" => x for (i, x) in enumerate((-1.0, 1.0, 0.25)))
     inputs = Dict(io.lam["u"] * "[$i]" => 2.0 for i in 1:3)
-    val = flat_doc_call(doc, io, u, inputs; compiler = :native)
+    val = _eval_product(doc, io.model, u, inputs, 0.0; compiler = :native)
     @test [val(io.vjp["u"] * "[$i]") for i in 1:3] == [0.0, 2.0, 0.0]
     @test [val(io.vjp["y"] * "[$i]") for i in 1:3] == [0.0, 4.0, 0.0]
 end

@@ -69,9 +69,12 @@ consistently — the caller then emits the plain document). Otherwise:
 function hoist_observed(
         entries::Vector{JacEntry}, sv::SysView; min_nodes::Int = 12, support_conditions = nothing
     )
-    # A direct product's filter can protect reads outside the band's valid
-    # domain. Its coefficient must stay inside the filtered term.
-    inline = [support_conditions !== nothing && en.band.guard !== nothing for en in entries]
+    # Product coefficients on filtered or joined domains must stay inside
+    # their terms, since hoisted arrays evaluate over rectangular boxes.
+    inline = [
+        support_conditions !== nothing && (en.band.guard !== nothing || en.band.join !== nothing)
+            for en in entries
+    ]
     coefs = ASTExpr[skip ? NumExpr(0.0) : en.band.coef for (skip, en) in zip(inline, entries)]
     # Hoisted names must be fresh in the derived model's variable namespace.
     pfx = "Jcse"

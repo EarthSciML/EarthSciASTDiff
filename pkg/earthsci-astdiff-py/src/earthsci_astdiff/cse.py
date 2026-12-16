@@ -164,12 +164,15 @@ def _conditional_subtrees(t, roots, min_nodes, conditions):
         contains_mixed[i + 1] = mixed[i + 1] or any(contains_mixed[k] for k in kids)
         if any(contains_mixed[k] for k in kids[split:]):
             scan_root[i + 1] = i + 1
-        elif split == 1:
-            # Without mixed candidates in the lazy operands, this root can reuse
-            # the result of its only eager child.
-            scan_root[i + 1] = scan_root[kids[0]]
-        elif any(scan_root[k] for k in eager_kids):
-            scan_root[i + 1] = i + 1
+        else:
+            child = next((k for k in eager_kids if scan_root[k]), None)
+            if child is not None:
+                # A sibling with eager work may make a lazy candidate safe.
+                scan_root[i + 1] = (
+                    scan_root[child]
+                    if all(k == child or not eager_work[k] for k in eager_kids)
+                    else i + 1
+                )
         eager_work[i + 1] = (
             mixed[i + 1] or scan_root[i + 1] != 0 or any(eager_work[k] for k in eager_kids)
         )

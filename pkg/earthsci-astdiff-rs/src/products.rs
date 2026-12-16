@@ -445,7 +445,7 @@ fn product_base_reads<'s, 'a>(
     if opts.cse {
         let defs = Defs::new();
         for b in support_bands.unwrap_or_default() {
-            if b.guard.is_some() {
+            if b.guard.is_some() || b.join.is_some() {
                 continue;
             }
             if let Some(mask) = coefficient_support_expr(&b.coef, &b.coef, &defs) {

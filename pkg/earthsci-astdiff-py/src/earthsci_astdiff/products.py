@@ -166,7 +166,7 @@ def _product_base(
         support_conditions = tuple(
             cond
             for en in (entries if support_entries is None else support_entries)
-            if en.band.guard is None
+            if en.band.guard is None and en.band.join is None
             for cond in _support_conditions(
                 _coefficient_support_expr(en.band.coef, en.band.coef, {})
             )
