@@ -1753,6 +1753,43 @@ there are none; a literal coefficient is kept as it is. A
 reader's composite then reads the intermediate at the composed indices, and
 an intermediate's own definition reads those of the observed below it.
 
+**Direct partials.** In full mode the direct bands of an observed `o`'s
+own row onto a column observed `o′` are written over named direct partials
+before they are composed, so that a partial is computed once over its own
+names and not inline in every composite that multiplies it (one per band of
+`o′`, each over the band's row and contracted names, which may be more than
+the partial reads). In each such direct band's coefficient, every maximal
+sub-term that holds no guard (§4.5's guarded product: an `ifelse` with a
+literal-zero branch, or a sum, difference, negation, product, quotient
+numerator or `ifelse` branch that holds one) is replaced by the read of a
+named direct partial, descending as the guarded product does: into both
+branches of an `ifelse` (its condition kept as written), each term of a sum
+or difference, a negation's operand, each factor of a product and a
+quotient's numerator; a quotient's denominator is such a sub-term. A
+sub-term that is a literal, a name, or a read `index(v, …)` of a variable at
+names and integer literals is kept as it is. The guards stay in the
+coefficient, so every composite keeps §4.5's guarded form and a partial
+that is not finite where a guard is off is never multiplied in. A band that
+carries a join (§3.5) keeps its coefficient. The partials of `o` are
+numbered `k` = 1, 2, … in the order they are named: by column `o′` in
+column-name order, then by direct band in band order, then by position in
+the coefficient (depth first, an `ifelse`'s branches in order, left to
+right). Partial `k` is the intermediate `_dd<a>_<o>_<k>` (`P._dd<a>_<v>_<k>`
+for `o` = `P.v`), with `_` appended until it is clear of every variable and
+index-set name of the source: a partial is keyed by its position, never by
+comparing trees. Its dimensions and definition are those of an intermediate
+of the band with the sub-term as its coefficient and no `where` (the band's
+row names and then the contracted names the sub-term reads), except that
+where the partial runs over the whole of every dimension, a dimension runs
+over an index set by name (`{"from": X}`) when one names it: a row
+dimension over the set `o`'s axis names at that position (its declared
+index sets, or §4.3.4's), a contracted dimension over the set `o′`'s axis
+names at the column position whose index is that name, each only when the
+set's size is the dimension's extent. A partial may read its names only
+through operator references, so its ranges name the sets a consumer would
+otherwise find from a subscripted read. A state's row is not written over
+direct partials: its composites are the band fields themselves.
+
 There is ONE intermediate per band, never one per column and column index:
 two bands of one column and column index may overlap with different `where`
 conditions, and a definition summing both, read by the composite of each,
@@ -1760,8 +1797,8 @@ would count the overlap twice. (The time axis has one intermediate per
 observed, `_dt_<o>`, because its single scalar column lets every reader
 multiply by the whole derivative, §4.2.)
 
-An intermediate is declared as an observed with no `shape`: its definition
-gives its extents. The block's `intermediates` field (§4) carries every
+An intermediate, a direct partial included, is declared as an observed
+with no `shape`: its definition gives its extents. The block's `intermediates` field (§4) carries every
 intermediate some coefficient or `where` reads, directly or through
 another's definition, in the code-point order of `of`, then of the name; the
 evaluation document (§8.1) and every product document (§9.1) declare them as

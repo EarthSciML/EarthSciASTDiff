@@ -127,7 +127,10 @@ Julia source map (`pkg/EarthSciASTDiff.jl/src/`):
   each observed differentiated once and its composed bands memoized; in
   full mode each band's coefficient is a named intermediate
   `_d<u|p|f>_<o>_<k>` over the names it reads (`_intermediates` finds
-  those a band list reads, time companions included). `_steps_direct_row`
+  those a band list reads, time companions included), and each guard-free
+  sub-term of an observed's direct band onto a column observed is a named
+  direct partial `_dd<u|p|f>_<o>_<k>`, keyed by its position, never by
+  comparing trees. `_steps_direct_row`
   / `_steps_direct!` give the DIRECT bands (nothing composed) that the
   product documents read. Never inline the
   observed of these axes into rows again (Rust `steps.rs`, Python

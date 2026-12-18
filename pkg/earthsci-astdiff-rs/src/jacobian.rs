@@ -678,6 +678,7 @@ pub(crate) fn extended_pass_in(
                 &inl,
                 &shape_r,
                 false,
+                false,
             )?);
         }
         for en in &rec_rows {
