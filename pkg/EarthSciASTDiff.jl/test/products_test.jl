@@ -528,14 +528,10 @@ end
 end
 
 @testset "mixed products differentiate only relevant second-axis rows" begin
-    if pkgversion(EarthSciAST) < v"0.17"
-        @test_skip "gamma needs esm 2.6.0"
-    else
-        file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "product_mixed_gamma.esm"))
-        doc, io = hvp_document(file; stages = 1, wrt = (:states, :parameters))
-        val = _eval_product(doc, io.model, Dict(), Dict(io.mu[1]["u"] => 1.0, io.w[1]["u"] => 1.0), 0.0)
-        @test val(io.hvp["p"]) == 0.0
-    end
+    file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "product_mixed_gamma.esm"))
+    doc, io = hvp_document(file; stages = 1, wrt = (:states, :parameters))
+    val = _eval_product(doc, io.model, Dict(), Dict(io.mu[1]["u"] => 1.0, io.w[1]["u"] => 1.0), 0.0)
+    @test val(io.hvp["p"]) == 0.0
 end
 
 @testset "product gather shifts nested operator bindings" begin
