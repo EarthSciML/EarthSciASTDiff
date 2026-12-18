@@ -14,7 +14,10 @@
 use std::collections::{BTreeMap, HashMap};
 
 use earthsci_ast::precision::Precision;
-use earthsci_ast::{rhs_program_with_options, Compiler, ProblemOptions, RhsOptions};
+use earthsci_ast::{
+    rhs_program_with_options, Compiler, EsmFile, ProblemOptions, RhsOptions, RhsProgram,
+    SimulateError,
+};
 use earthsci_astdiff::points::{cellname, foreach_point, outside};
 use earthsci_astdiff::{
     ctx_of, evaluation_document, jacobian_bands, jacobian_bands_view, jacobian_structure,
@@ -762,18 +765,21 @@ fn a_peer_subscript_that_can_round_is_refused() {
     }
 }
 
-#[test]
-fn the_extracted_lag_must_also_be_exact() {
-    let m = 1i64 << 53;
+fn lag_three_with_inexact_offset(m: i64) -> Value {
     // ((k - M) - 1) + (M - 2) is exact for k in 1..=6, but removing
     // k from the subscript would compute -M - 1 in the extracted offset.
-    let doc = lag_three_group(o(
+    lag_three_group(o(
         "+",
         vec![
             o("-", vec![o("-", vec![json!("k"), json!(m)]), json!(1)]),
             json!(m - 2),
         ],
-    ));
+    ))
+}
+
+#[test]
+fn the_extracted_lag_must_also_be_exact() {
+    let doc = lag_three_with_inexact_offset(1i64 << 53);
     let err = jacobian_bands(&file(&doc), None, Wrt::States).unwrap_err();
     assert!(err.0.contains("exact in f64"), "{err}");
 }
@@ -795,6 +801,20 @@ fn peer_subscripts_respect_float32_precision() {
     }
 }
 
+fn build_rhs(source: &EsmFile, precision: Precision) -> Result<RhsProgram, SimulateError> {
+    rhs_program_with_options(
+        source,
+        (0.0, 1.0),
+        ProblemOptions {
+            compiler: Some(Compiler::Interpreter),
+            ..Default::default()
+        },
+        RhsOptions {
+            unspecified_evaluation: precision,
+        },
+    )
+}
+
 #[test]
 fn peer_subscripts_respect_runtime_rhs_precision() {
     if !evaluates_groups() {
@@ -803,26 +823,19 @@ fn peer_subscripts_respect_runtime_rhs_precision() {
     let mut doc = lag_three_with_cancellation(1i64 << 24);
     doc["esm"] = json!("2.4.0");
     let source = file(&doc);
-    let build = |precision| {
-        rhs_program_with_options(
-            &source,
-            (0.0, 1.0),
-            ProblemOptions {
-                compiler: Some(Compiler::Interpreter),
-                ..Default::default()
-            },
-            RhsOptions {
-                unspecified_evaluation: precision,
-            },
-        )
-        .unwrap()
+    let float64 = build_rhs(&source, Precision::Float64).unwrap();
+    // EarthSciAST 0.21 refuses the binary32 build outright, since its
+    // subscript arithmetic passes 2^24; earlier releases build it and round.
+    let float32 = match build_rhs(&source, Precision::Float32) {
+        Ok(prog) => Some(prog),
+        Err(e) if format!("{e:?}").contains("Float32Unsupported") => None,
+        Err(e) => panic!("{e:?}"),
     };
-    let float64 = build(Precision::Float64);
-    let float32 = build(Precision::Float32);
 
     // Give b[1] and b[2] distinct values. In f32, 5 + 2^24 rounds down
     // and the original subscript at row 5 reads b[1]; in f64 it reads b[2].
-    for (prog, expected) in [(&float64, 1.0), (&float32, 2.0)] {
+    for (prog, expected) in [(Some(&float64), 1.0), (float32.as_ref(), 2.0)] {
+        let Some(prog) = prog else { continue };
         let (mut u, aux) = prog.default_state();
         u.copy_from_slice(&[2.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
         let mut du = vec![0.0; u.len()];
@@ -841,6 +854,27 @@ fn peer_subscripts_respect_runtime_rhs_precision() {
 
     let view64 = sysview_flat(float64.flattened()).unwrap();
     jacobian_bands_view(&view64, Wrt::States, None).unwrap();
+    if let Some(float32) = float32 {
+        let view32 = sysview_flat(float32.flattened()).unwrap();
+        let err = jacobian_bands_view(&view32, Wrt::States, None).unwrap_err();
+        assert!(err.0.contains("exact in f32"), "{err}");
+    }
+}
+
+#[test]
+fn extracted_peer_lags_respect_runtime_rhs_precision() {
+    if !evaluates_groups() {
+        return;
+    }
+    let mut doc = lag_three_with_inexact_offset(1i64 << 24);
+    doc["esm"] = json!("2.4.0");
+    let source = file(&doc);
+
+    let float64 = build_rhs(&source, Precision::Float64).unwrap();
+    let view64 = sysview_flat(float64.flattened()).unwrap();
+    jacobian_bands_view(&view64, Wrt::States, None).unwrap();
+
+    let float32 = build_rhs(&source, Precision::Float32).unwrap();
     let view32 = sysview_flat(float32.flattened()).unwrap();
     let err = jacobian_bands_view(&view32, Wrt::States, None).unwrap_err();
     assert!(err.0.contains("exact in f32"), "{err}");
