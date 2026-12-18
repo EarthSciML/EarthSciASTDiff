@@ -385,19 +385,17 @@ end
 # ── direct partials named once (full mode) ───────────────────────────────────
 
 # The direct bands `bs` of observed `o`'s row (shape `shape`) onto column
-# observed `v`, each coefficient written over named direct partials: every
-# maximal sub-term that holds no guard, at the places where the composition's
-# guarded product (`guarded_mul`) multiplies a sub-term by the inner
-# coefficient as it is, is the read of an intermediate
+# observed `v`, each coefficient written over named direct partials:
+# eligible sub-terms are replaced by reads of an intermediate
 # `_dd<letter>_<o>_<k>` over the band's names that the sub-term reads
 # (§4.6). The coefficient keeps its guards, so each composite keeps the
 # guarded form of §4.6's composition, and the partial is computed once, over
 # its own names, however many composites read it and whatever dimensions
-# the inner bands add. A band carrying a join keeps its coefficient.
+# the inner bands add. A band carrying a join or a `where` keeps its coefficient.
 function _steps_partials!(st::_Steps, o::String, v::String, bs::Vector{Band}, shape::Vector{Int})
     out = Band[]
     for (j, b) in enumerate(bs)
-        if b.coef === nothing || b.join !== nothing
+        if b.coef === nothing || b.join !== nothing || b.guard !== nothing
             push!(out, b)
             continue
         end
@@ -408,16 +406,14 @@ function _steps_partials!(st::_Steps, o::String, v::String, bs::Vector{Band}, sh
     return out
 end
 
-# `e` with each maximal sub-term that holds no guard replaced by `namer` of
-# it, descending as `guarded_mul` does: into both branches of an `ifelse`
-# (its condition kept), the terms of a sum or difference, a negation's
-# operand, the factors of a product and a quotient's numerator (its
-# denominator is such a sub-term).
+# Name the maximal sub-terms that hold no guard and are evaluated
+# unconditionally. A guarded `ifelse` evaluates only the selected branch.
+# A product with a guard factor moves its other factors into those branches
+# during composition, so keep the entire product inline too.
 function _name_guard_free(e::ASTExpr, namer)
     _holds_guard(e) || return namer(e)
-    if e.op == "ifelse"
-        return op("ifelse", e.args[1], _name_guard_free(e.args[2], namer), _name_guard_free(e.args[3], namer))
-    elseif e.op == "/"
+    (e.op == "ifelse" || (e.op == "*" && any(_is_guard, e.args))) && return e
+    if e.op == "/"
         return op("/", _name_guard_free(e.args[1], namer), namer(e.args[2]))
     end
     return op(e.op, ASTExpr[_name_guard_free(a, namer) for a in e.args]...)
@@ -437,9 +433,12 @@ function _partial_read!(st::_Steps, o::String, key, x::ASTExpr, b::Band, shape::
     _plain_term(x) && return x
     hit = get(st.partials, key, nothing)
     hit === nothing || return hit
-    name = _partial_name!(st, o)
     pb = Band(b.rows, b.ridx, b.cidx, x, b.contracted, nothing, nothing)
     dims = _inter_dims(pb, shape)
+    # Naming before composition would pad a contracted window to 1:hi,
+    # even when composition sums it out over lo:hi.
+    any(((n, lo, _),) -> lo != 1 && any(d -> d[1] == n, dims), b.contracted) && return x
+    name = _partial_name!(st, o)
     sets = _partial_sets(st.ctx, o, key[2], pb, dims)
     st.inters[name] = (o, _inter_definition(pb, dims; sets), 1)
     read = _inter_read(name, dims)

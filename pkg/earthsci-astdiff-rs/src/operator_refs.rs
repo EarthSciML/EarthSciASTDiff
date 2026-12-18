@@ -1746,7 +1746,7 @@ fn int_lit(e: &Expr) -> Option<i64> {
 /// w.r.t. `W` (columns: cells of `W`), `inner` the bands of `W` (rows: cells
 /// of `W`); see operator_refs.jl `_compose`.
 /// Whether `e` is an `ifelse` with a literal-zero branch: a guard.
-fn is_guard(e: &Expr) -> bool {
+pub(crate) fn is_guard(e: &Expr) -> bool {
     matches!(e, Expr::Operator(n) if n.op == "ifelse" && n.args.len() == 3
         && (is_zero(&n.args[1]) || is_zero(&n.args[2])))
 }

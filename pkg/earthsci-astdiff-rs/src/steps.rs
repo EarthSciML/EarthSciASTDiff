@@ -19,7 +19,7 @@ use crate::helpers::stable_json;
 use crate::helpers::{op, skey};
 use crate::jacobian::JacEntry;
 use crate::jacobian::Wrt;
-use crate::operator_refs::{compose, holds_guard, ref_bands};
+use crate::operator_refs::{compose, holds_guard, is_guard, ref_bands};
 use crate::reductions::{conj_list, conjuncts, fresh};
 use crate::system::{moving_observed, subscript_observed, SysView};
 use earthsci_ast::extension::types::RangeSpec;
@@ -511,20 +511,18 @@ fn inter_definition(b: &Band, dims: &[Dim], sets: Option<&[Option<String>]>) -> 
 // ── direct partials named once (full mode) ──────────────────────────────────
 
 /// The direct bands `bs` of observed `o`'s row (shape `shape`) onto column
-/// observed `v`, each coefficient written over named direct partials: every
-/// maximal sub-term that holds no guard, at the places where the
-/// composition's guarded product (`guarded_mul`) multiplies a sub-term by
-/// the inner coefficient as it is, is the read of an intermediate
+/// observed `v`, each coefficient written over named direct partials:
+/// eligible sub-terms are replaced by reads of an intermediate
 /// `_dd<letter>_<o>_<k>` over the band's names that the sub-term reads
 /// (§4.6). The coefficient keeps its guards, so each composite keeps the
 /// guarded form of §4.6's composition, and the partial is computed once,
 /// over its own names, however many composites read it and whatever
-/// dimensions the inner bands add. A band carrying a join keeps its
+/// dimensions the inner bands add. A band carrying a join or a `where` keeps its
 /// coefficient (steps.jl `_steps_partials!`).
 fn steps_partials(st: &mut Steps, o: &str, v: &str, bs: Vec<Band>, shape: &[i64]) -> Vec<Band> {
     let mut out = Vec::with_capacity(bs.len());
     for (j, b) in bs.into_iter().enumerate() {
-        if b.join.is_some() {
+        if b.join.is_some() || b.guard.is_some() {
             out.push(b);
             continue;
         }
@@ -547,11 +545,9 @@ fn steps_partials(st: &mut Steps, o: &str, v: &str, bs: Vec<Band>, shape: &[i64]
     out
 }
 
-/// `e` with each maximal sub-term that holds no guard replaced by `namer` of
-/// it, descending as `guarded_mul` does: into both branches of an `ifelse`
-/// (its condition kept), the terms of a sum or difference, a negation's
-/// operand, the factors of a product and a quotient's numerator (its
-/// denominator is such a sub-term) (steps.jl `_name_guard_free`).
+/// Name the maximal unconditionally evaluated sub-terms that hold no guard.
+/// Composition moves sibling factors of a guard into its branches
+/// (steps.jl `_name_guard_free`).
 fn name_guard_free(e: &Expr, namer: &mut dyn FnMut(&Expr) -> Expr) -> Expr {
     let Expr::Operator(n) = e else {
         return namer(e);
@@ -560,14 +556,8 @@ fn name_guard_free(e: &Expr, namer: &mut dyn FnMut(&Expr) -> Expr) -> Expr {
         return namer(e);
     }
     match n.op.as_str() {
-        "ifelse" => op(
-            "ifelse",
-            vec![
-                n.args[0].clone(),
-                name_guard_free(&n.args[1], namer),
-                name_guard_free(&n.args[2], namer),
-            ],
-        ),
+        "ifelse" => e.clone(),
+        "*" if n.args.iter().any(is_guard) => e.clone(),
         "/" => {
             let num = name_guard_free(&n.args[0], namer);
             op("/", vec![num, namer(&n.args[1])])
@@ -611,13 +601,6 @@ fn partial_read(
     if let Some(hit) = st.partials.get(&key) {
         return hit.clone();
     }
-    let k = st.npartials.get(o).copied().unwrap_or(0) + 1;
-    st.npartials.insert(o.to_string(), k);
-    let base = match o.rfind('.') {
-        None => format!("_dd{}_{o}_{k}", st.letter),
-        Some(i) => format!("{}._dd{}_{}_{k}", &o[..i], st.letter, &o[i + 1..]),
-    };
-    let name = fresh(&mut st.taken, &base, "_");
     let pb = Band {
         rows: b.rows.clone(),
         ridx: b.ridx.clone(),
@@ -628,6 +611,19 @@ fn partial_read(
         join: None,
     };
     let dims = inter_dims(&pb, shape);
+    if b.contracted
+        .iter()
+        .any(|(n, lo, _)| *lo != 1 && dims.iter().any(|(d, _, _)| d == n))
+    {
+        return x.clone();
+    }
+    let k = st.npartials.get(o).copied().unwrap_or(0) + 1;
+    st.npartials.insert(o.to_string(), k);
+    let base = match o.rfind('.') {
+        None => format!("_dd{}_{o}_{k}", st.letter),
+        Some(i) => format!("{}._dd{}_{}_{k}", &o[..i], st.letter, &o[i + 1..]),
+    };
+    let name = fresh(&mut st.taken, &base, "_");
     let sets = partial_sets(&st.ctx, o, &key.1, &pb, &dims);
     let def = inter_definition(&pb, &dims, sets.as_deref());
     st.inters.insert(name.clone(), (o.to_string(), def, 1));

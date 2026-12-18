@@ -446,18 +446,16 @@ def _inter_definition(b: Band, dims: list, sets=None):
 def _steps_partials(st: Steps, o: str, v: str, bs: list, shape: list) -> list:
     """The direct bands ``bs`` of observed ``o``'s row (shape ``shape``) onto
     column observed ``v``, each coefficient written over named direct
-    partials: every maximal sub-term that holds no guard, at the places where
-    the composition's guarded product (``guarded_mul``) multiplies a sub-term
-    by the inner coefficient as it is, is the read of an intermediate
+    partials: eligible sub-terms are replaced by reads of an intermediate
     ``_dd<letter>_<o>_<k>`` over the band's names that the sub-term reads
     (§4.6). The coefficient keeps its guards, so each composite keeps the
     guarded form of §4.6's composition, and the partial is computed once,
     over its own names, however many composites read it and whatever
-    dimensions the inner bands add. A band carrying a join keeps its
-    coefficient (steps.jl ``_steps_partials!``)."""
+    dimensions the inner bands add. A band carrying a join or a ``where``
+    keeps its coefficient (steps.jl ``_steps_partials!``)."""
     out = []
     for j, b in enumerate(bs, start=1):
-        if b.coef is None or b.join is not None:
+        if b.coef is None or b.join is not None or b.guard is not None:
             out.append(b)
             continue
         pos = [0]
@@ -471,21 +469,13 @@ def _steps_partials(st: Steps, o: str, v: str, bs: list, shape: list) -> list:
 
 
 def _name_guard_free(e, namer):
-    """``e`` with each maximal sub-term that holds no guard replaced by
-    ``namer`` of it, descending as ``guarded_mul`` does: into both branches
-    of an ``ifelse`` (its condition kept), the terms of a sum or difference,
-    a negation's operand, the factors of a product and a quotient's
-    numerator (its denominator is such a sub-term) (steps.jl
-    ``_name_guard_free``)."""
+    """Name the maximal unconditionally evaluated sub-terms that hold no
+    guard. Composition moves sibling factors of a guard into its branches
+    (steps.jl ``_name_guard_free``)."""
     if not _holds_guard(e):
         return namer(e)
-    if e.op == "ifelse":
-        return op(
-            "ifelse",
-            e.args[0],
-            _name_guard_free(e.args[1], namer),
-            _name_guard_free(e.args[2], namer),
-        )
+    if e.op == "ifelse" or (e.op == "*" and any(_is_guard(a) for a in e.args)):
+        return e
     if e.op == "/":
         return op("/", _name_guard_free(e.args[0], namer), namer(e.args[1]))
     return op(e.op, *[_name_guard_free(a, namer) for a in e.args])
@@ -517,13 +507,15 @@ def _partial_read(st: Steps, o: str, key, x, b: Band, shape: list):
     hit = st.partials.get(key)
     if hit is not None:
         return hit
+    pb = replace(b, coef=x, guard=None, join=None)
+    dims = _inter_dims(pb, shape)
+    if any(lo != 1 and any(d[0] == n for d in dims) for n, lo, _ in b.contracted):
+        return x
     k = st.npartials.get(o, 0) + 1
     st.npartials[o] = k
     i = o.rfind(".")
     base = f"_dd{st.letter}_{o}_{k}" if i < 0 else f"{o[:i]}._dd{st.letter}_{o[i + 1 :]}_{k}"
     name = fresh(st.taken, base, "_")
-    pb = replace(b, coef=x, guard=None, join=None)
-    dims = _inter_dims(pb, shape)
     sets = _partial_sets(st.ctx, o, key[1], pb, dims)
     st.inters[name] = (o, _inter_definition(pb, dims, sets), 1)
     read = _inter_read(name, dims)

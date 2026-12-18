@@ -1758,24 +1758,25 @@ own row onto a column observed `o′` are written over named direct partials
 before they are composed, so that a partial is computed once over its own
 names and not inline in every composite that multiplies it (one per band of
 `o′`, each over the band's row and contracted names, which may be more than
-the partial reads). In each such direct band's coefficient, every maximal
-sub-term that holds no guard (§4.5's guarded product: an `ifelse` with a
-literal-zero branch, or a sum, difference, negation, product, quotient
-numerator or `ifelse` branch that holds one) is replaced by the read of a
-named direct partial, descending as the guarded product does: into both
-branches of an `ifelse` (its condition kept as written), each term of a sum
-or difference, a negation's operand, each factor of a product and a
-quotient's numerator; a quotient's denominator is such a sub-term. A
-sub-term that is a literal, a name, or a read `index(v, …)` of a variable at
-names and integer literals is kept as it is. The guards stay in the
-coefficient, so every composite keeps §4.5's guarded form and a partial
-that is not finite where a guard is off is never multiplied in. A band that
-carries a join (§3.5) keeps its coefficient. The partials of `o` are
-numbered `k` = 1, 2, … in the order they are named: by column `o′` in
-column-name order, then by direct band in band order, then by position in
-the coefficient (depth first, an `ifelse`'s branches in order, left to
-right). Partial `k` is the intermediate `_dd<a>_<o>_<k>` (`P._dd<a>_<v>_<k>`
-for `o` = `P.v`), with `_` appended until it is clear of every variable and
+the partial reads). In each such direct band's coefficient, each maximal
+unconditionally evaluated sub-term that holds no guard (§4.5's guarded
+product: an `ifelse` with a literal-zero branch, or a sum, difference,
+negation, product, quotient numerator or `ifelse` branch that holds one)
+is replaced by the read of a named direct partial. The traversal visits
+each term of a sum or difference, a negation's operand, each factor of a
+product and a quotient's numerator. It considers a quotient's denominator
+as a whole. It leaves a guarded `ifelse` and a product with
+a guard factor inline, since §4.5 may evaluate those sub-terms only in
+the selected branch. A band that carries a join (§3.5) or a `where` keeps
+its coefficient. Literals, names, reads `index(v, …)` of a variable at
+names and integer literals, and sub-terms that read a contracted name
+whose lower bound differs from 1 stay inline. This avoids padding a
+contracted window to its upper bound before composition can sum it out.
+The partials of `o` are numbered `k` = 1, 2, … in the order they are named
+by column `o′` in column-name order, then by direct band in band order,
+then by position in the coefficient (depth first, left to right).
+Partial `k` is the intermediate `_dd<a>_<o>_<k>` (`P._dd<a>_<v>_<k>` for
+`o` = `P.v`), with `_` appended until it is clear of every variable and
 index-set name of the source: a partial is keyed by its position, never by
 comparing trees. Its dimensions and definition are those of an intermediate
 of the band with the sub-term as its coefficient and no `where` (the band's

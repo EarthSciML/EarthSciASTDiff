@@ -114,3 +114,63 @@ end
     @test all(==(want), got)
     @test length(EarthSciASTDiff._STEP_CACHE) <= EarthSciASTDiff._STEP_CACHE_SIZE
 end
+
+@testset "named steps: direct partials stay inside domain guards" begin
+    file = EarthSciAST.load_string("""
+    {"esm": "1.1.0", "metadata": {"name": "GuardedPartial"},
+     "index_sets": {"cell": {"kind": "interval", "size": 2}},
+     "models": {"M": {
+       "variables": {
+         "x": {"type": "unknown", "shape": ["cell"], "default": [-1.0, 2.0]},
+         "v": {"type": "unknown", "shape": ["cell"]},
+         "o": {"type": "unknown", "shape": ["cell"]}},
+       "equations": [
+         {"lhs": "v", "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+           "ranges": {"i": {"from": "cell"}},
+           "expr": {"op": "*", "args": [2, {"op": "index", "args": ["x", "i"]}]}}},
+         {"lhs": "o", "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+           "ranges": {"i": {"from": "cell"}},
+           "expr": {"op": "ifelse", "args": [
+             {"op": ">", "args": [{"op": "index", "args": ["v", "i"]}, 0]},
+             {"op": "sqrt", "args": [{"op": "index", "args": ["v", "i"]}]}, 0]}}},
+         {"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": "o"}]}}}
+    """)
+    flat = EarthSciAST.flatten(file)
+    sv = sysview(flat)
+    inters = EarthSciASTDiff._intermediates(sv, jacobian_bands(sv))
+    @test all(it -> !startswith(it[1], "M._ddu_o_"), inters)
+    J, _ = flat_band_jacobian(flat; u = Dict("M.x[1]" => -1.0, "M.x[2]" => 2.0))
+    @test J[("M.x[1]", "M.x[1]")] == 0.0
+    @test J[("M.x[2]", "M.x[2]")] == 0.5
+end
+
+@testset "named steps: direct partials avoid padding contraction windows" begin
+    file = EarthSciAST.load_string("""
+    {"esm": "1.1.0", "metadata": {"name": "WindowPartial"},
+     "index_sets": {"cell": {"kind": "interval", "size": 16}},
+     "models": {"M": {
+       "variables": {
+         "x": {"type": "unknown", "default": 1.0},
+         "y": {"type": "unknown", "shape": ["cell"], "default": 0.0},
+         "a": {"type": "parameter", "shape": ["cell"], "default": 0.5},
+         "b": {"type": "parameter", "shape": ["cell"], "default": 2.0},
+         "v": {"type": "unknown", "shape": ["cell"]},
+         "o": {"type": "unknown", "shape": ["cell"]}},
+       "equations": [
+         {"lhs": "v", "rhs": {"op": "faq", "args": [], "output_idx": ["j"],
+           "ranges": {"j": {"from": "cell"}},
+           "expr": {"op": "*", "args": ["x", {"op": "index", "args": ["b", "j"]}]}}},
+         {"lhs": "o", "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
+           "ranges": {"i": {"from": "cell"}, "j": [15, 16]}, "reduce": "+",
+           "expr": {"op": "exp", "args": [{"op": "*", "args": [
+             {"op": "index", "args": ["a", "i"]}, {"op": "index", "args": ["v", "j"]}]}]}}},
+         {"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": 0},
+         {"lhs": {"op": "D", "args": ["y"], "wrt": "t"}, "rhs": "o"}]}}}
+    """)
+    sv = sysview(file, "M")
+    entries = jacobian_bands(sv)
+    @test isempty(only(entries).band.contracted)
+    inters = EarthSciASTDiff._intermediates(sv, entries)
+    @test any(it -> it[1] == "_du_o_1", inters)
+    @test all(it -> !startswith(it[1], "_ddu_o_"), inters)
+end
