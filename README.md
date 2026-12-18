@@ -116,7 +116,7 @@ on a path or a git branch:
 
 | Binding | Manifest | Range |
 |---|---|---|
-| Julia | `pkg/EarthSciASTDiff.jl/Project.toml` `[compat]` | `EarthSciAST = "0.21"` |
+| Julia | `pkg/EarthSciASTDiff.jl/Project.toml` `[compat]` | `EarthSciAST = "0.21.1"` |
 | Rust | `pkg/earthsci-astdiff-rs/Cargo.toml` | `earthsci-ast = "0.21"` |
 | Python | `pkg/earthsci-astdiff-py/pyproject.toml` | `earthsci-ast>=0.21,<0.22` |
 
