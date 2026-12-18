@@ -815,14 +815,20 @@ fn peer_subscripts_respect_runtime_rhs_precision() {
                 unspecified_evaluation: precision,
             },
         )
-        .unwrap()
     };
-    let float64 = build(Precision::Float64);
-    let float32 = build(Precision::Float32);
+    let float64 = build(Precision::Float64).unwrap();
+    // EarthSciAST 0.21 refuses the binary32 build outright, since its
+    // subscript arithmetic passes 2^24; earlier releases build it and round.
+    let float32 = match build(Precision::Float32) {
+        Ok(prog) => Some(prog),
+        Err(e) if format!("{e:?}").contains("Float32Unsupported") => None,
+        Err(e) => panic!("{e:?}"),
+    };
 
     // Give b[1] and b[2] distinct values. In f32, 5 + 2^24 rounds down
     // and the original subscript at row 5 reads b[1]; in f64 it reads b[2].
-    for (prog, expected) in [(&float64, 1.0), (&float32, 2.0)] {
+    for (prog, expected) in [(Some(&float64), 1.0), (float32.as_ref(), 2.0)] {
+        let Some(prog) = prog else { continue };
         let (mut u, aux) = prog.default_state();
         u.copy_from_slice(&[2.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
         let mut du = vec![0.0; u.len()];
@@ -841,9 +847,11 @@ fn peer_subscripts_respect_runtime_rhs_precision() {
 
     let view64 = sysview_flat(float64.flattened()).unwrap();
     jacobian_bands_view(&view64, Wrt::States, None).unwrap();
-    let view32 = sysview_flat(float32.flattened()).unwrap();
-    let err = jacobian_bands_view(&view32, Wrt::States, None).unwrap_err();
-    assert!(err.0.contains("exact in f32"), "{err}");
+    if let Some(float32) = float32 {
+        let view32 = sysview_flat(float32.flattened()).unwrap();
+        let err = jacobian_bands_view(&view32, Wrt::States, None).unwrap_err();
+        assert!(err.0.contains("exact in f32"), "{err}");
+    }
 }
 
 #[test]
