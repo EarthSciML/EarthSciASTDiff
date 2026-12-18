@@ -144,7 +144,10 @@ end
     @test J[("M.x[2]", "M.x[2]")] == 0.5
 end
 
-@testset "named steps: direct partials avoid padding contraction windows" begin
+@testset "named steps: direct partials avoid padding $region" for (region, row_lo, j_lo) in (
+        ("contraction windows", 1, 15),
+        ("clipped rows", 15, 1),
+    )
     file = EarthSciAST.load_string("""
     {"esm": "1.1.0", "metadata": {"name": "WindowPartial"},
      "index_sets": {"cell": {"kind": "interval", "size": 16}},
@@ -161,16 +164,23 @@ end
            "ranges": {"j": {"from": "cell"}},
            "expr": {"op": "*", "args": ["x", {"op": "index", "args": ["b", "j"]}]}}},
          {"lhs": "o", "rhs": {"op": "faq", "args": [], "output_idx": ["i"],
-           "ranges": {"i": {"from": "cell"}, "j": [15, 16]}, "reduce": "+",
-           "expr": {"op": "exp", "args": [{"op": "*", "args": [
-             {"op": "index", "args": ["a", "i"]}, {"op": "index", "args": ["v", "j"]}]}]}}},
+           "ranges": {"i": {"from": "cell"}, "j": [$j_lo, 16]}, "reduce": "+",
+           "expr": {"op": "ifelse", "args": [{"op": ">=", "args": ["i", $row_lo]},
+             {"op": "exp", "args": [{"op": "*", "args": [
+               {"op": "index", "args": ["a", "i"]}, {"op": "index", "args": ["v", "j"]}]}]}, 0]}}},
          {"lhs": {"op": "D", "args": ["x"], "wrt": "t"}, "rhs": 0},
          {"lhs": {"op": "D", "args": ["y"], "wrt": "t"}, "rhs": "o"}]}}}
     """)
     sv = sysview(file, "M")
     entries = jacobian_bands(sv)
-    @test isempty(only(entries).band.contracted)
+    band = only(entries).band
+    @test band.rows == [(row_lo, 16)]
+    @test isempty(band.contracted)
     inters = EarthSciASTDiff._intermediates(sv, entries)
     @test any(it -> it[1] == "_du_o_1", inters)
     @test all(it -> !startswith(it[1], "_ddu_o_"), inters)
+    u = Dict("M.y[$i]" => 0.0 for i in 1:16)
+    u["M.x"] = 1.0
+    J, _ = flat_band_jacobian(EarthSciAST.flatten(file); u)
+    @test all(i -> J[("M.y[$i]", "M.x")] ≈ (17 - j_lo) * exp(1), row_lo:16)
 end

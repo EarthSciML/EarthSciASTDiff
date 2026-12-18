@@ -611,9 +611,10 @@ fn partial_read(
         join: None,
     };
     let dims = inter_dims(&pb, shape);
-    if b.contracted
-        .iter()
-        .any(|(n, lo, _)| *lo != 1 && dims.iter().any(|(d, _, _)| d == n))
+    if dims.iter().any(|(_, bx, n)| *bx != (1, *n))
+        && b.contracted
+            .iter()
+            .any(|(n, _, _)| dims.iter().any(|(d, _, _)| d == n))
     {
         return x.clone();
     }

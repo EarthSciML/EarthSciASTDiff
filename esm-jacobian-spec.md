@@ -1768,10 +1768,11 @@ product and a quotient's numerator. It considers a quotient's denominator
 as a whole. It leaves a guarded `ifelse` and a product with
 a guard factor inline, since §4.5 may evaluate those sub-terms only in
 the selected branch. A band that carries a join (§3.5) or a `where` keeps
-its coefficient. Literals, names, reads `index(v, …)` of a variable at
-names and integer literals, and sub-terms that read a contracted name
-whose lower bound differs from 1 stay inline. This avoids padding a
-contracted window to its upper bound before composition can sum it out.
+its coefficient. Literals, names and reads `index(v, …)` of a variable at
+names and integer literals stay inline. A sub-term that reads a contracted
+name also stays inline if any dimension it reads would require padding.
+This avoids materializing a padded row or contraction box before
+composition can sum over the contracted names.
 The partials of `o` are numbered `k` = 1, 2, … in the order they are named
 by column `o′` in column-name order, then by direct band in band order,
 then by position in the coefficient (depth first, left to right).

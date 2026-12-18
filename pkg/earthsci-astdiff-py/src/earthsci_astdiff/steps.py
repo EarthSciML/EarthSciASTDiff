@@ -509,7 +509,9 @@ def _partial_read(st: Steps, o: str, key, x, b: Band, shape: list):
         return hit
     pb = replace(b, coef=x, guard=None, join=None)
     dims = _inter_dims(pb, shape)
-    if any(lo != 1 and any(d[0] == n for d in dims) for n, lo, _ in b.contracted):
+    if any(box != (1, extent) for _, box, extent in dims) and any(
+        any(d[0] == n for d in dims) for n, _, _ in b.contracted
+    ):
         return x
     k = st.npartials.get(o, 0) + 1
     st.npartials[o] = k

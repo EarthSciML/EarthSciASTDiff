@@ -435,9 +435,12 @@ function _partial_read!(st::_Steps, o::String, key, x::ASTExpr, b::Band, shape::
     hit === nothing || return hit
     pb = Band(b.rows, b.ridx, b.cidx, x, b.contracted, nothing, nothing)
     dims = _inter_dims(pb, shape)
-    # Naming before composition would pad a contracted window to 1:hi,
-    # even when composition sums it out over lo:hi.
-    any(((n, lo, _),) -> lo != 1 && any(d -> d[1] == n, dims), b.contracted) && return x
+    # A partial that varies over a contracted name would materialize the
+    # padded row or contraction box before composition can sum it out.
+    if any(((_, box, extent),) -> box != (1, extent), dims) &&
+            any(((n, _, _),) -> any(d -> d[1] == n, dims), b.contracted)
+        return x
+    end
     name = _partial_name!(st, o)
     sets = _partial_sets(st.ctx, o, key[2], pb, dims)
     st.inters[name] = (o, _inter_definition(pb, dims; sets), 1)
