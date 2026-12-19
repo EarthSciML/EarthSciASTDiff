@@ -62,6 +62,7 @@ using EarthSciAST: ASTExpr, NumExpr, IntExpr, VarExpr, OpExpr, IndexSetRef,
 using SparseArrays
 using OrderedCollections: OrderedDict
 using JSON3
+using SHA: sha256
 
 export Site, dscalar, simplify_branches,
     Band, JacEntry, bands, jacobian_bands, forcing_names, jacobian_columns,
@@ -98,6 +99,7 @@ include("coalesce.jl")       # structure-only pieces coalesced through a recurre
 include("steps.jl")          # named steps: bands composed through the observed graph
 include("eval_cse.jl")       # evaluation-model CSE (hoisted observed buffers)
 include("emit.jl")           # "jacobians" document block: emit / parse / goldens
+include("scans.jl")          # exclusion products read from prefix and suffix scans (§3.5.1)
 include("assemble.jl")       # structural pattern over the source layout
 include("structure.jl")      # structure detection + jac_prototype
 include("factorization.jl")  # factorization-info interface + block-diagonal plan

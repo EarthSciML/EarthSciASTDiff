@@ -510,7 +510,8 @@ where `M = ⊕_{c' ∈ W(o)} b(o, c')` is the node's own reduction,
 `M< = ⊕_{c' ∈ W(o), c' < c} b(o, c')` the reduction over the earlier terms
 (the semiring identity, `∓∞`, on an empty window), and
 `E = Π_{c' ∈ W(o), c' ≠ c} b(o, c')` the exclusion product — never a division,
-so no division by a zero factor can occur. `M`, `M<` and `E` are scalar faq
+so no division by a zero factor can occur (a derived document reads `E` from
+prefix and suffix scans, §3.5.1). `M`, `M<` and `E` are scalar faq
 nodes with the node's `ranges` and `filter` over the contracted names renamed apart: each
 name `c` becomes `c_p` (`_p` appended again until clear of every name in the
 node), and `M<` conjoins `c_p < c`, `E` conjoins `c_p != c` (`or` of one
@@ -592,140 +593,123 @@ value. An array definition whose body is such a node has extent 1 and
 origin 1 on each singleton dimension. Any other literal entry is not a
 dimension, and producers MUST fail on it. Fixture: `singleton_output_idx.esm`.
 
-#### 3.5.1 Prefix and suffix products (`*` over one contracted name)
+#### 3.5.1 Prefix and suffix products in derived documents
 
-This section is a draft for the scan lowering. The current producers use
-the inline exclusion product of §3.5.
+For a window of `w` admitted terms, the `w` exclusion products of §3.5 cost
+`w(w − 1)` factor evaluations, and each pinned piece and each document entry
+that reads them evaluates its own. A derived document (§8.1, §9.1) reads them
+instead from two scans of the same factors: split at `X`,
+`Π_{c' ≠ X} b(o, c') = L(o, X) · R(o, X)`, where
 
-For a window of `w` admitted terms, evaluating all `w` inline exclusion
-products costs `w(w − 1)` factor evaluations. Gathered and pinned columns
-can share those products by splitting each at `c` as
-`E(o, c) = L(o, c) · R(o, c)`, where
-
-- `L(o, c) = Π_{c' ∈ W(o), c' < c} b(o, c')`, the exclusive forward
-  scan, and
-- `R(o, c) = Π_{c' ∈ W(o), c' > c} b(o, c')`, the exclusive reverse scan,
+- `L(o, X) = Π_{c' < X} b(o, c')`, the exclusive forward scan, and
+- `R(o, X) = Π_{c' > X} b(o, c')`, the exclusive reverse scan,
 
 each `1` (the identity of `*`) on an empty window. Each is an esm-spec
 §4.3.1 scan over its own output index: an evaluator runs it as one sweep
-with a running accumulator, `O(n)` per outer tuple for the full range of
-`c` of extent `n`, and every column reads the same values.
+with a running accumulator, `O(n)` per outer tuple for a range of extent
+`n`, and every read shares its values. Blocks (§4) keep `E`; the rewrite
+below is part of writing a derived document's model, after its equations
+are written and before its component tree is laid out (§8.1).
 
-**When.** A `*` reduction whose weighted terms the producer writes (§3.5
-above) uses `L · R` in place of `E` when all of the following hold;
-otherwise it writes `E` as above:
+**What is rewritten.** The producer walks the right-hand side of each
+equation of the model, in equation order, depth first, operands in order.
+Walking it keeps the *binders* around the current node (every enclosing
+`faq`, binding the names of its `ranges`; its names ordered as its
+`output_idx`, then the rest of its `ranges` keys in code-point order) and the
+*gates* (the predicate of every enclosing `ifelse` with the arm the node is
+in, and the `filter` of every enclosing `faq` as a taken arm), outermost
+first. A binder becomes *unusable* where the node lies inside a `makearray`
+value, a second or later operand of `and` or `or`, or the body of a `faq`
+with a `join` that the binder encloses, since those are evaluated on fewer
+tuples than the binder's ranges. The walk does not enter `apply_operator` or
+`apply_expression_template` nodes. A node is an *exclusion product* when it
+is a `faq` with `reduce: "*"`, no `semiring` and no `join`, an empty or
+absent `output_idx`, exactly one range `c_p` and a `filter` that is exactly
+`{"op": "!=", "args": [c_p, X]}`, where
 
-1. the node contracts exactly one name `c`;
-2. `c`'s range is an integer interval or a `{"from": <set>}` range of a set
-   that is not ragged (no `of`);
-3. every name other than `c` that the node's body or filter reads and that
-   an enclosing node or the row binds (the node's *outer names* `D`, below)
-   has a range at its binder: an output or contracted name of an enclosing
-   `faq`, or a row name of the equation's left-hand side;
-4. the scan definition is closed in the component that will declare it.
-   When differentiating a generic operator body in its formal parameter
-   space (§3.6), keep the inline product if the proposed definition would
-   read any of its formals. A formal is not a component variable, even
-   when the names match.
-5. the producer can bound the size of the two dense buffers by the work
-   that the scans replace. Count every materialized cell, including cells
-   outside the reduction window and cells the coefficients never read.
-   The two buffers together contain `2 · |D-domain| · n` cells, where
-   `D-domain` is the Cartesian product of the materialized outer ranges. Compare
-   this with a static lower bound on the number of factor evaluations
-   removed in the generated coefficient or product document, after
-   clipping, pinning and sharing. Require the buffer count to be at most
-   that lower bound. Use range and window bounds for this check, without
-   enumerating the dense scan domain. For example, three distinct
-   exclusions evaluated at every outer tuple over an unfiltered range of
-   extent `n ≥ 3` account for `3(n − 1)` factor evaluations per outer tuple,
-   enough for `2n` buffer cells. If the bound cannot be established,
-   keep the inline exclusion product with the original bounded window.
-   For example, `i ≤ c ≤ i + 1` on two axes of extent `N` admits at most
-   two factors per row. A pair of full-range `N × N` buffers is ineligible.
-6. the generated document can preserve the lazy evaluation of each gate
-   and establish that eager materialization introduces no potentially
-   faulting evaluation on a tuple the inline products would skip. This
-   includes tuples introduced by expanding a clipped row or contraction
-   box. Keep the inline product if a gate cannot be represented in the
-   scan's scope, the target evaluator cannot execute it lazily, or the
-   scan would introduce such an evaluation. For example, under
-   `ifelse(i > halo, Π_c (x[c] * K[i-1]), 0)` with
-   `halo = 1`, the scan body must skip `K[0]` at row 1.
+1. `c_p`'s range is an integer interval `[lo, hi]` or `{"from": S}` of an
+   index set `S` with an integer `size` and no `of` (`lo = 1`, `hi` the
+   size), `n = hi − lo + 1 ≥ 1`;
+2. `X` is an integer literal in `[lo, hi]`, or a name whose innermost binder
+   is usable and gives it an interval range within `[lo, hi]`;
+3. every name the body reads (every string in its `args`, `expr`, `filter`
+   and `values`, recursively) other than `c_p` that a binder binds has a
+   usable innermost binder that gives it an integer interval range as in 1;
+   these are the node's *outer names* `D`, ordered by binder (outermost
+   first) and within one in its name order, each at its innermost binder;
+4. no gate's predicate reads a bound name outside `D`.
 
-**The intermediates.** Let `D = (d_1, …, d_m)` be the outer names in the
-order their binders enclose the node, outermost first, and within one
-binder in its `output_idx` order and then its `ranges` key order; `c_p` the
-renamed contracted name (the `_p` rule above) and `c_s` the name `c` with
-`_s` appended, again until clear of every name in the node and in `D`. The
-two intermediates are observed definitions:
+The definitions are then the two observed
 
 ```
 L ~ faq{ output_idx: [d_1, …, d_m, c_s],
-         ranges: {d_1: <its range>, …, d_m: <its range>, c_s: <c's range>, c_p: <c's range>},
-         filter: c_p < c_s,
-         reduce: "*",
+         ranges: {d_i: <d_i's range at its binder>, c_s: <c_p's range>, c_p: <c_p's range>},
+         filter: {"op": "<", "args": [c_p, c_s]},
+         reduce: "*", args: [],
          expr: g }
-R ~ the same with filter c_p > c_s
+R ~ the same with "op": ">"
 ```
 
-where `g` starts with the node's body with `c` renamed `c_p`. Wrap it in
-`ifelse(predicate, g, 1)` for the node's own filter (renaming `c` to
-`c_p` there too), then for each enclosing filter or selected `ifelse`
-arm, from innermost to outermost. For a false arm use
-`ifelse(predicate, 1, g)`. Preserve each predicate as a whole and keep its
-original bindings. When a clipped box limits where the scan may evaluate a
-predicate or its body, put that box's bounds outside the expressions they
-protect. Omit a gate only if it is proved redundant over the materialized
-domain. These nested gates evaluate the original outer predicates before
-the inner ones and contribute `1` on inactive paths. The filter
-of each intermediate is exactly one comparison of `c_p` with its own output
-index `c_s`, so §4.3.1 classes it as a scan, and its direction rule fixes
-the association: `L` folds ascending from the lowest `c'`, `R` descending
-from the highest.
+where `c_s` is `c_p` with `_s` appended (again until clear of every name of
+the node and of `D`) and `g` is the node's body wrapped in each gate,
+innermost first: `ifelse(p, g, 1)` for a taken arm, `ifelse(p, 1, g)` for
+the other. The scan then evaluates a factor exactly where the exclusion
+product does (the binders are usable, so their ranges are the tuples the
+node is evaluated on, and the gates hold there as they do at the node),
+which is how it faults only where the exclusion product would (esm-spec
+§4.3.3); a gated-off factor contributes `1`. The filter of each scan is one
+comparison of `c_p` with its own output index `c_s`, so §4.3.1 classes it as
+a scan and fixes the association: `L` folds ascending from the lowest `c'`,
+`R` descending from the highest.
 
-The weighted term is then `d · index(L, d_1, …, d_m, c) · index(R, d_1, …,
-d_m, c)`, one `*` with these three arguments in this order, and the term
-differentiates as a `+` contraction like any other. Where a column reads `c`
-and §2's region clipping pins `c` to a literal, the reads take that literal,
-and every pinned piece reads the same intermediates.
+**When it pays.** Definitions are shared within a component (the prefix of
+the equation's subject through its last `.`; none for an unscoped subject):
+two exclusion products with the same component and the same `L` share one
+pair. A pair costs `2n` buffer cells per outer tuple and its sweeps evaluate
+each factor twice; the exclusion products it replaces evaluate `n − 1`
+factors each. So a pair is written only when its reads have at least `u`
+distinct positions with `2n ≤ u · (n − 1)`, where `u` is `n` when any read's
+`X` is a name and otherwise the number of distinct literals `X` (three or
+more for `n ≥ 3`; never for `n ≤ 2`). Otherwise every exclusion product of
+the definition stays as written. A sliding window (`k ≤ c ≤ k + 1`) is never
+rewritten: its exclusion products carry the window in their filter.
 
-**Names.** Within a component, identical definitions share one intermediate.
-Use `_scanl_<h>` for `L` and `_scanr_<h>` for `R`, with `<h>` the first 16
-lowercase hexadecimal digits of the SHA-256 of the definition's right-hand
-side written as §5's stable JSON (item 2). `_` is appended until the name is
-clear of every variable and index-set name of the source. For a scoped
-owner `P.v` the intermediate is `P._scanl_<h>`, in `P`'s component. They are
-written like §4.6's named intermediates: in the block's `intermediates`
-field (§4). For each record, set `of` to the code-point least fully
-qualified observed or state among the owners whose definitions supply that
-scan to the block. Select it before sorting records by `of`, then by
-`name` (§4). Declare the scans as observed with no `shape` in the evaluation
-document (§8.1) and in each product document that reads them (§9.1).
-Structure-only mode (§2.1) emits no coefficients or scans.
+**The rewrite.** Each exclusion product of a written pair becomes the two
+reads `index(L, p_1, …, p_m, p_X)` and `index(R, p_1, …, p_m, p_X)`, in that
+order, spliced into its parent `*` in place of the node, or as the `*` of the
+two where the parent is not a `*`. A scan's output positions count from 1
+along each of its ranges, so a read names the position of each value: for
+`d_i` over `[lo_i, hi_i]`, `p_i` is `d_i` itself when `lo_i = 1` and
+`{"op": "-", "args": [d_i, lo_i − 1]}` otherwise; `p_X` is `X` the same way
+against `c_p`'s `lo`, and an integer literal `X` is read at the literal
+`X − lo + 1`. The weighted term `d · E` of §3.5 thus
+becomes one `*` of `d`, `L` and `R`.
 
-**Bits.** `L · R` multiplies the same factors as `E` in another association,
-so the low bits of a coefficient can differ from `E`'s, and in a window
-whose partial products overflow or underflow the result can differ as
+**Names and declarations.** `L` is named `<P>_scanl_<h>` and `R`
+`<P>_scanr_<h>`, `<P>` the component prefix and `<h>` the first 16
+lowercase hexadecimal digits of the SHA-256 of the definition written as
+§5's stable JSON. Pairs are named in code-point order of their component
+followed by a NUL character and the stable JSON of `L`, `L` before `R`; `_`
+is appended to a name until it is clear of every variable of the model,
+every index set of the document and every name given before it. Each is
+declared `{"type": "unknown"}` (an observed with no `shape`: its definition
+gives its extents) and defined by a bare-left-hand-side equation, all after
+the model's own equations in code-point order of their names; the component
+tree then moves a scoped one into its component like any other.
+
+**Bits.** `L · R` multiplies the same factors as `E` in another
+association, so the low bits of a coefficient can differ from `E`'s, and in a
+window whose partial products overflow or underflow the result can differ as
 floating-point products in different orders do. An included zero factor
 gives zero when the partial products stay finite. Neither scan uses the
-factor at `c` for its output at `c`. The rule above fixes the association.
+factor at `X` for its value at `X`.
 
-**Identical documents.** Julia, Rust and Python producers MUST write the
-same intermediates: the same definitions, names, `of` and order in
-`intermediates`, and the same coefficients reading them. The scan
-implementation must ship with a `product_reduction_scan.esm` fixture and
-producer-generated conformance goldens (§5). Use a product of `m^s` over
-an index set at a row cell. Use two states in one component sharing a
-scan, and check that both owner orders produce one record per direction
-with the same `of`. Evaluate the generated documents for both pinned and
-gathered columns with a zero factor and an enclosing guard. Include a
-fixed-width sliding window at increasing grid sizes and
-check that it uses the inline product, with no dense scan buffer. Check the
-inactive out-of-bounds branch and two uses of a generic product operator
-with distinct actual arrays as fallback cases. Verify that the supported
-evaluators actually sweep the named multiplicative scans in linear work
-per outer tuple.
+**Identical documents.** Julia, Rust and Python write the same scans: the
+same definitions, names and order, and the same reads. Fixture:
+`product_reduction_scan.esm` (a gated product, a product with a zero factor
+read by two states of one component, a shifted product whose guard the band
+box resolves, so that its scans range over `k ∈ [2, 3]` and are read at
+`k − 1`, and a sliding window that stays inline).
 
 Reserved (producers MUST fail rather than guess): value-invention
 `faq` nodes, a join under a reduction other than `+`, the `bool_and_or` semiring, `argmin`/`argmax`, a `max` or `min`
@@ -2407,7 +2391,10 @@ The derived model is named `JacobianEval` and holds:
   coefficient over its region and `0.0` elsewhere. For a joined entry
   (§3.5) the region's value is a `faq` over the entry's names that carries
   the entry's `join`, each joined name ranging over its `join_ranges`
-  range: the coefficient on the joined tuples, `0.0` on every other.
+  range: the coefficient on the joined tuples, `0.0` on every other;
+- the prefix and suffix scans its exclusion products are read from
+  (§3.5.1), after everything above, in code-point order of their names.
+  Every product document (§9.1) ends with its own the same way.
 
 **Data-fed parameters.** A parameter whose `update` has a `data` rule is an
 input that a provider fills from a data source (esm-spec §8.5), not a

@@ -13,4 +13,5 @@ const STRUCTURE_FIXTURES = (
     "array_ifelse_cells",
     "elementwise_quotient",
     "faq_elementwise",
+    "product_reduction_scan",
 )

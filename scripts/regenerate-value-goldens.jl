@@ -32,11 +32,12 @@ const STATE_NAMES = (
     "gated_column",
     "guarded_quotient",
     "product_support_hoisted",
+    "product_reduction_scan",
 )
 # The native compiler declines a derived model whose coefficients carry a sum,
 # a filter or a non-`+` reduction (`compiler_refused_rule`); the interpreter
 # evaluates them.
-const INTERPRETED = ("contracted_ops", "contracting_observed", "filtered_scan", "semiring_reduce")
+const INTERPRETED = ("contracted_ops", "contracting_observed", "filtered_scan", "semiring_reduce", "product_reduction_scan")
 for (name, wrt, t, tag) in Iterators.flatten(
         (
             ((n, :states, 0.7, "") for n in STATE_NAMES),

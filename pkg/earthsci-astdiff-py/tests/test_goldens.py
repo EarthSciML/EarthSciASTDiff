@@ -28,6 +28,7 @@ GOLDEN_NAMES = (
     "array_ifelse_cells",
     "elementwise_quotient",
     "faq_elementwise",
+    "product_reduction_scan",
 )
 
 

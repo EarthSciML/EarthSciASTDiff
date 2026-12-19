@@ -2319,10 +2319,11 @@ pub fn evaluation_document_with_forcing(
 /// documents of one source agree on its layout and its time origin.
 pub(crate) fn finish_derived(
     doc: &mut Map<String, Value>,
-    model: Map<String, Value>,
+    mut model: Map<String, Value>,
     sv: &SysView,
     derived: &str,
 ) -> Result<(), crate::bands::BandError> {
+    crate::scans::product_scans(&mut model, doc.get("index_sets"));
     let mut models = Map::new();
     models.insert(derived.into(), Value::Object(model));
     component_tree(&mut models, sv, derived)?;
