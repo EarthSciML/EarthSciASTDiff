@@ -50,7 +50,9 @@ class Steps:
     too (those a column index does not need inlined); ``inline`` the pass's
     inlining map (the observed a column index reads); ``ctx`` the band
     context with every column's extents; ``composed`` the bands of each
-    observed onto the targets, memoized by offset mode."""
+    observed onto the targets, memoized by offset mode; ``partials`` the
+    reads of the named direct partials (§4.6), by observed, column, direct
+    band and position, and ``npartials`` how many each observed has."""
 
     def __init__(
         self,
@@ -79,6 +81,8 @@ class Steps:
         self.canonical_offsets = canonical_offsets
         self.composed: dict = {}
         self.direct: dict = {}
+        self.partials: dict = {}
+        self.npartials: dict = {}
         self.busy: set = set()
 
 
@@ -122,14 +126,23 @@ def steps_setup(
 
 
 def steps_row(
-    st: Steps, u: str, rhs, inl: dict, shape_u: list, *, canonical_offsets: bool | None = None
+    st: Steps,
+    u: str,
+    rhs,
+    inl: dict,
+    shape_u: list,
+    *,
+    canonical_offsets: bool | None = None,
+    name_partials: bool = False,
 ) -> list:
     """The bands of one row (``rhs``, rows ``u`` of shape ``shape_u``) onto
     the targets: its direct bands onto each target, and each direct band onto
     an observed column composed with that observed's composed bands. Columns
     in code-point order; within a column the direct bands, then the
     composites in the order of the observed they pass through; merged and
-    normalized."""
+    normalized. With ``name_partials`` (an observed's own row, full mode)
+    each direct band's coefficient onto a column observed is written over
+    named direct partials (:func:`_steps_partials`) before it is composed."""
     from .jacobian import JacEntry, inline_row
 
     ctx = st.ctx
@@ -152,6 +165,8 @@ def steps_row(
         # Keep the original spelling if this read can substitute other values.
         exact = canonical_offsets and all(_exact_column_indices(b) for b in bs)
         inner = steps_composed(st, v, canonical_offsets=exact)
+        if name_partials and inner:
+            bs = _steps_partials(st, u, v, bs, shape_u)
         for w in sorted({e.v for e in inner}):
             ib = [e.band for e in inner if e.v == w]
             bycol.setdefault(w, []).extend(
@@ -299,7 +314,9 @@ def steps_composed(st: Steps, o: str, *, canonical_offsets: bool = False) -> lis
     st.busy.add(o)
     rhs, inl, shape = _steps_obs_row(st, o)
     try:
-        out = steps_row(st, o, rhs, inl, shape, canonical_offsets=canonical_offsets)
+        out = steps_row(
+            st, o, rhs, inl, shape, canonical_offsets=canonical_offsets, name_partials=st.co
+        )
     finally:
         st.busy.discard(o)
     if st.co:
@@ -394,7 +411,7 @@ def _inter_read(name: str, dims: list):
     return op("index", name, *[n for n, _, _ in dims]) if dims else name
 
 
-def _inter_definition(b: Band, dims: list):
+def _inter_definition(b: Band, dims: list, sets=None):
     """The definition of a band's intermediate over its dimensions: one
     ``faq`` when the box is the whole extent, else the ``makearray`` of zero
     over the whole extent and the box over it, read at each cell (steps.jl
@@ -412,7 +429,10 @@ def _inter_definition(b: Band, dims: list):
             args=[],
             output_idx=list(names),
             expr=body,
-            ranges={n: [lo, hi] for n, (lo, hi) in zip(names, bx, strict=True)},
+            ranges={
+                n: [lo, hi] if sets is None or sets[i] is None else {"from": sets[i]}
+                for i, (n, (lo, hi)) in enumerate(zip(names, bx, strict=True))
+            },
         )
 
     if all(lo == 1 and hi == n for (lo, hi), n in zip(box, full, strict=True)):
@@ -420,9 +440,122 @@ def _inter_definition(b: Band, dims: list):
     return region_array([[[1, n] for n in full], [[lo, hi] for lo, hi in box]], [0, faq(box)], full)
 
 
+# ── direct partials named once (full mode) ───────────────────────────────────
+
+
+def _steps_partials(st: Steps, o: str, v: str, bs: list, shape: list) -> list:
+    """The direct bands ``bs`` of observed ``o``'s row (shape ``shape``) onto
+    column observed ``v``, each coefficient written over named direct
+    partials: eligible sub-terms are replaced by reads of an intermediate
+    ``_dd<letter>_<o>_<k>`` over the band's names that the sub-term reads
+    (§4.6). The coefficient keeps its guards, so each composite keeps the
+    guarded form of §4.6's composition, and the partial is computed once,
+    over its own names, however many composites read it and whatever
+    dimensions the inner bands add. A band carrying a join or a ``where``
+    keeps its coefficient (steps.jl ``_steps_partials!``)."""
+    out = []
+    for j, b in enumerate(bs, start=1):
+        if b.coef is None or b.join is not None or b.guard is not None:
+            out.append(b)
+            continue
+        pos = [0]
+
+        def namer(x, j=j, b=b, pos=pos):
+            pos[0] += 1
+            return _partial_read(st, o, (o, v, j, pos[0]), x, b, shape)
+
+        out.append(replace(b, coef=_name_guard_free(b.coef, namer)))
+    return out
+
+
+def _name_guard_free(e, namer):
+    """Name the maximal unconditionally evaluated sub-terms that hold no
+    guard. Composition moves sibling factors of a guard into its branches
+    (steps.jl ``_name_guard_free``)."""
+    if not _holds_guard(e):
+        return namer(e)
+    if e.op == "ifelse" or (e.op == "*" and any(_is_guard(a) for a in e.args)):
+        return e
+    if e.op == "/":
+        return op("/", _name_guard_free(e.args[0], namer), namer(e.args[1]))
+    return op(e.op, *[_name_guard_free(a, namer) for a in e.args])
+
+
+def _plain_term(x) -> bool:
+    """Whether ``x`` is a literal, a name or a read of a variable at names
+    and literals: a sub-term that is read as it is, never named."""
+    if isinstance(x, (int, float, str)):
+        return True
+    return (
+        isinstance(x, ExprNode)
+        and x.op == "index"
+        and bool(x.args)
+        and isinstance(x.args[0], str)
+        and all(
+            isinstance(a, str) or (isinstance(a, int) and not isinstance(a, bool))
+            for a in x.args[1:]
+        )
+    )
+
+
+def _partial_read(st: Steps, o: str, key, x, b: Band, shape: list):
+    """The read of the direct partial ``x`` of band ``b`` of observed ``o``,
+    named once at ``key`` (observed, column, band, position): a plain term
+    is its own read (steps.jl ``_partial_read!``)."""
+    if _plain_term(x):
+        return x
+    hit = st.partials.get(key)
+    if hit is not None:
+        return hit
+    pb = replace(b, coef=x, guard=None, join=None)
+    dims = _inter_dims(pb, shape)
+    if any(box != (1, extent) for _, box, extent in dims) and any(
+        any(d[0] == n for d in dims) for n, _, _ in b.contracted
+    ):
+        return x
+    k = st.npartials.get(o, 0) + 1
+    st.npartials[o] = k
+    i = o.rfind(".")
+    base = f"_dd{st.letter}_{o}_{k}" if i < 0 else f"{o[:i]}._dd{st.letter}_{o[i + 1 :]}_{k}"
+    name = fresh(st.taken, base, "_")
+    sets = _partial_sets(st.ctx, o, key[1], pb, dims)
+    st.inters[name] = (o, _inter_definition(pb, dims, sets), 1)
+    read = _inter_read(name, dims)
+    st.partials[key] = read
+    return read
+
+
+def _partial_sets(ctx: Ctx, o: str, v: str, b: Band, dims: list):
+    """The index set each dimension of a direct partial of observed ``o``
+    onto column ``v`` runs over, when the partial runs over the whole of
+    every dimension: a row dimension runs over the set ``o``'s axis names
+    there (``ctx.axes``), a contracted one over the set ``v``'s axis names
+    where the band's column index is that name, each when the set's size is
+    the dimension's extent; any other over its interval (``None``). A
+    partial's definition may read its names only through operator
+    references, so its ranges name the sets a reader would otherwise find
+    from a subscripted read (esm-spec §4.3.4). ``None`` when a box is
+    narrower than its dimension (steps.jl ``_partial_sets``)."""
+    if not all(tuple(bx) == (1, n) for _, bx, n in dims):
+        return None
+    ao = ctx.axes.get(o, [])
+    av = ctx.axes.get(v, [])
+    out = []
+    for n, _, ext in dims:
+        d = next((k for k, r in enumerate(b.ridx) if r == n), None)
+        if d is not None:
+            s = ao[d] if d < len(ao) else None
+        else:
+            c = next((k for k, x in enumerate(b.cidx) if isinstance(x, str) and x == n), None)
+            s = av[c] if c is not None and c < len(av) else None
+        out.append(s if s is not None and ctx.index_sets.get(s, -1) == ext else None)
+    return None if all(x is None for x in out) else out
+
+
 # ── the intermediates a band list reads ──────────────────────────────────────
 
-_INTER_RE = re.compile(r"^_d([upf])_(.*)_([0-9]+)_*$")
+# a named step ``_d<letter>_…`` or a named direct partial ``_dd<letter>_…``
+_INTER_RE = re.compile(r"^_dd?([upf])_(.*)_([0-9]+)_*$")
 _AXIS = {"u": "states", "p": "parameters", "f": "forcing"}
 
 

@@ -18,7 +18,9 @@ the bands of each observed onto the targets, memoized by offset mode (`JacEntry(
 band)`, `v` a target), each coefficient (full mode) a read of the band's
 named intermediate; `letter` the axis letter of the intermediates' names
 (`u`, `p`, `f`); `inters` every intermediate named so far, name → (observed,
-definition, 1: declared without a shape); `taken` the names an
+definition, 1: declared without a shape); `partials` the reads of the named
+direct partials (§4.6), by observed, column, direct band and position, and
+`npartials` how many each observed has; `taken` the names an
 intermediate's name must be clear of. A layout is shared through
 `_STEP_CACHE`, so `lock` guards everything that fills `composed`, `inters`,
 `taken` and `busy` (`_steps_row`, `_steps_composed!`): two tasks on one
@@ -38,6 +40,8 @@ struct _Steps
     canonical_offsets::Bool
     composed::Dict{Tuple{String, Bool}, Vector{JacEntry}}
     direct::Dict{String, Vector{JacEntry}}
+    partials::Dict{Tuple{String, String, Int, Int}, ASTExpr}
+    npartials::Dict{String, Int}
     busy::Set{String}
     lock::ReentrantLock
 end
@@ -65,7 +69,8 @@ function _steps_setup(
     return _Steps(
         letter, taken, Dict{String, Tuple{String, ASTExpr, Int}}(), tset, cols, Dict{String, ASTExpr}(n => obs[n] for n in sub), obs, ctx2,
         Set{String}(scalars), co, canonical_offsets, Dict{Tuple{String, Bool}, Vector{JacEntry}}(),
-        Dict{String, Vector{JacEntry}}(), Set{String}(), ReentrantLock()
+        Dict{String, Vector{JacEntry}}(), Dict{Tuple{String, String, Int, Int}, ASTExpr}(),
+        Dict{String, Int}(), Set{String}(), ReentrantLock()
     )
 end
 
@@ -78,7 +83,13 @@ function _steps_row(st::_Steps, u::String, rhs::ASTExpr, inl, shape_u::Vector{In
     return lock(() -> _steps_row_locked(st, u, rhs, inl, shape_u, canonical_offsets), st.lock)
 end
 
-function _steps_row_locked(st::_Steps, u::String, rhs::ASTExpr, inl, shape_u::Vector{Int}, canonical_offsets::Bool)
+# `name_partials` (an observed's own row, full mode): each direct band's
+# coefficient onto a column observed is written over named direct partials
+# (`_steps_partials!`) before it is composed.
+function _steps_row_locked(
+        st::_Steps, u::String, rhs::ASTExpr, inl, shape_u::Vector{Int}, canonical_offsets::Bool;
+        name_partials::Bool = false
+    )
     ctx = st.ctx
     # inlined, and the operands of a whole-array term aligned with `u` by
     # index-set name (`_inline_row`), as on every axis
@@ -98,6 +109,7 @@ function _steps_row_locked(st::_Steps, u::String, rhs::ASTExpr, inl, shape_u::Ve
             all(c -> _exact_index_magnitude(c, box) !== nothing, b.cidx)
         end
         inner = _steps_composed!(st, v; canonical_offsets = exact)
+        name_partials && !isempty(inner) && (bs = _steps_partials!(st, u, v, bs, shape_u))
         for w in sort!(unique(String[e.v for e in inner]))
             ib = Band[e.band for e in inner if e.v == w]
             for x in _compose(bs, ib, w, ctx, st.co)
@@ -243,7 +255,7 @@ function _steps_composed_locked!(st::_Steps, o::String, canonical_offsets::Bool)
     push!(st.busy, o)
     rhs, inl, shape = _steps_obs_row(st, o)
     out = try
-        _steps_row_locked(st, o, rhs, inl, shape, canonical_offsets)
+        _steps_row_locked(st, o, rhs, inl, shape, canonical_offsets; name_partials = st.co)
     finally
         delete!(st.busy, o)
     end
@@ -348,16 +360,18 @@ _inter_read(name::String, dims) =
 # extent on every dimension is one `faq`; one whose box is narrower is the
 # `makearray` of zero over the whole extent and the box over it, read at each
 # cell of the extent (`_region_array`), so a reader never needs a gate.
-function _inter_definition(b::Band, dims)
+function _inter_definition(b::Band, dims; sets = nothing)
     body = b.guard === nothing ? b.coef : op("ifelse", b.guard, b.coef, lit(0))
     isempty(dims) && return body
     names = String[n for (n, _, _) in dims]
     box = Tuple{Int, Int}[bx for (_, bx, _) in dims]
     full = Int[n for (_, _, n) in dims]
+    rng(i, lo, hi) = sets === nothing || sets[i] === nothing ? Any[lo, hi] :
+        EarthSciAST.IndexSetRef(sets[i])
     faq(bx) = OpExpr(
         "faq", ASTExpr[];
         output_idx = Any[names...], expr_body = body,
-        ranges = Dict{String, Any}(n => Any[lo, hi] for (n, (lo, hi)) in zip(names, bx))
+        ranges = Dict{String, Any}(n => rng(i, lo, hi) for (i, (n, (lo, hi))) in enumerate(zip(names, bx)))
     )
     all(((bx, n),) -> bx[1] == 1 && bx[2] == n, zip(box, full)) && return faq(box)
     return _region_array(
@@ -366,6 +380,111 @@ function _inter_definition(b::Band, dims)
         ],
         ASTExpr[lit(0), faq(box)], full
     )
+end
+
+# ── direct partials named once (full mode) ───────────────────────────────────
+
+# The direct bands `bs` of observed `o`'s row (shape `shape`) onto column
+# observed `v`, each coefficient written over named direct partials:
+# eligible sub-terms are replaced by reads of an intermediate
+# `_dd<letter>_<o>_<k>` over the band's names that the sub-term reads
+# (§4.6). The coefficient keeps its guards, so each composite keeps the
+# guarded form of §4.6's composition, and the partial is computed once, over
+# its own names, however many composites read it and whatever dimensions
+# the inner bands add. A band carrying a join or a `where` keeps its coefficient.
+function _steps_partials!(st::_Steps, o::String, v::String, bs::Vector{Band}, shape::Vector{Int})
+    out = Band[]
+    for (j, b) in enumerate(bs)
+        if b.coef === nothing || b.join !== nothing || b.guard !== nothing
+            push!(out, b)
+            continue
+        end
+        pos = Ref(0)
+        namer(x) = _partial_read!(st, o, (o, v, j, (pos[] += 1)), x, b, shape)
+        push!(out, _rebuild(b; coef = _name_guard_free(b.coef, namer)))
+    end
+    return out
+end
+
+# Name the maximal sub-terms that hold no guard and are evaluated
+# unconditionally. A guarded `ifelse` evaluates only the selected branch.
+# A product with a guard factor moves its other factors into those branches
+# during composition, so keep the entire product inline too.
+function _name_guard_free(e::ASTExpr, namer)
+    _holds_guard(e) || return namer(e)
+    (e.op == "ifelse" || (e.op == "*" && any(_is_guard, e.args))) && return e
+    if e.op == "/"
+        return op("/", _name_guard_free(e.args[1], namer), namer(e.args[2]))
+    end
+    return op(e.op, ASTExpr[_name_guard_free(a, namer) for a in e.args]...)
+end
+
+# Whether `x` is a literal, a name or a read of a variable at names and
+# literals: a sub-term that is read as it is, never named.
+_plain_term(x) = x isa IntExpr || x isa NumExpr || x isa VarExpr ||
+    (
+    x isa OpExpr && x.op == "index" && !isempty(x.args) && x.args[1] isa VarExpr &&
+        all(a -> a isa VarExpr || a isa IntExpr, x.args[2:end])
+)
+
+# The read of the direct partial `x` of band `b` of observed `o`, named once
+# at `key` (observed, column, band, position): a plain term is its own read.
+function _partial_read!(st::_Steps, o::String, key, x::ASTExpr, b::Band, shape::Vector{Int})
+    _plain_term(x) && return x
+    hit = get(st.partials, key, nothing)
+    hit === nothing || return hit
+    pb = Band(b.rows, b.ridx, b.cidx, x, b.contracted, nothing, nothing)
+    dims = _inter_dims(pb, shape)
+    # A partial that varies over a contracted name would materialize the
+    # padded row or contraction box before composition can sum it out.
+    if any(((_, box, extent),) -> box != (1, extent), dims) &&
+            any(((n, _, _),) -> any(d -> d[1] == n, dims), b.contracted)
+        return x
+    end
+    name = _partial_name!(st, o)
+    sets = _partial_sets(st.ctx, o, key[2], pb, dims)
+    st.inters[name] = (o, _inter_definition(pb, dims; sets), 1)
+    read = _inter_read(name, dims)
+    st.partials[key] = read
+    return read
+end
+
+# The next name `_dd<letter>_<o>_<k>` of observed `o`'s named direct partials.
+function _partial_name!(st::_Steps, o::String)
+    k = get(st.npartials, o, 0) + 1
+    st.npartials[o] = k
+    i = findlast('.', o)
+    base = i === nothing ? "_dd$(st.letter)_$(o)_$k" :
+        "$(o[1:prevind(o, i)])._dd$(st.letter)_$(o[nextind(o, i):end])_$k"
+    return _fresh!(st.taken, base, "_")
+end
+
+# The index set each dimension of a direct partial of observed `o` onto
+# column `v` runs over, when the partial runs over the whole of every
+# dimension: a row dimension runs over the set `o`'s axis names there
+# (`ctx.axes`), a contracted one over the set `v`'s axis names where the
+# band's column index is that name, each when the set's size is the
+# dimension's extent; any other over its interval (`nothing`). A partial's
+# definition may read its names only through operator references, so its
+# ranges name the sets a reader would otherwise find from a subscripted
+# read (esm-spec §4.3.4). `nothing` when a box is narrower than its
+# dimension.
+function _partial_sets(ctx::Ctx, o::String, v::String, b::Band, dims)
+    all(((_, bx, n),) -> bx == (1, n), dims) || return nothing
+    ao = get(ctx.axes, o, String[])
+    av = get(ctx.axes, v, String[])
+    out = Union{Nothing, String}[]
+    for (n, _, ext) in dims
+        d = findfirst(==(n), b.ridx)
+        set = if d !== nothing
+            d <= length(ao) ? ao[d] : nothing
+        else
+            c = findfirst(x -> x isa VarExpr && x.name == n, b.cidx)
+            c !== nothing && c <= length(av) ? av[c] : nothing
+        end
+        push!(out, set !== nothing && get(ctx.index_sets, set, -1) == ext ? set : nothing)
+    end
+    return all(isnothing, out) ? nothing : out
 end
 
 # ── one pass per (view, axis, forcing set), shared ───────────────────────────
@@ -419,7 +538,7 @@ end
 
 # ── the intermediates a band list reads ──────────────────────────────────────
 
-const _INTER_RE = r"^_d([upf])_(.*)_([0-9]+)_*$"
+const _INTER_RE = r"^_dd?([upf])_(.*)_([0-9]+)_*$"
 
 # The axis and observed of intermediate name `n`, or `nothing`.
 # The observed a companion name `_dt_<o>` (`P._dt_<v>` for `P.v`) is of, or

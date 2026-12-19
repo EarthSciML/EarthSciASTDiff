@@ -19,7 +19,7 @@ use crate::helpers::stable_json;
 use crate::helpers::{op, skey};
 use crate::jacobian::JacEntry;
 use crate::jacobian::Wrt;
-use crate::operator_refs::{compose, ref_bands};
+use crate::operator_refs::{compose, holds_guard, is_guard, ref_bands};
 use crate::reductions::{conj_list, conjuncts, fresh};
 use crate::system::{moving_observed, subscript_observed, SysView};
 use earthsci_ast::extension::types::RangeSpec;
@@ -37,8 +37,10 @@ type R<T> = Result<T, BandError>;
 /// coefficient (full mode) is a read of the
 /// band's named intermediate; `letter` the axis letter of the intermediates'
 /// names; `inters` every intermediate named so far, name → (observed,
-/// definition, contracted dimensions added); `taken` the names an
-/// intermediate's name must be clear of.
+/// definition, contracted dimensions added); `partials` the reads of the
+/// named direct partials (§4.6), by observed, column, direct band and
+/// position, and `npartials` how many each observed has; `taken` the names
+/// an intermediate's name must be clear of.
 pub(crate) struct Steps {
     letter: String,
     taken: HashSet<String>,
@@ -54,6 +56,8 @@ pub(crate) struct Steps {
     composed: HashMap<String, Vec<JacEntry>>,
     composed_canonical: HashMap<String, Vec<JacEntry>>,
     direct: HashMap<String, Vec<JacEntry>>,
+    partials: HashMap<(String, String, usize, usize), Expr>,
+    npartials: HashMap<String, usize>,
     busy: HashSet<String>,
 }
 
@@ -103,6 +107,8 @@ pub(crate) fn steps_setup(
         composed: HashMap::new(),
         composed_canonical: HashMap::new(),
         direct: HashMap::new(),
+        partials: HashMap::new(),
+        npartials: HashMap::new(),
         busy: HashSet::new(),
     })
 }
@@ -119,9 +125,12 @@ pub(crate) fn steps_row(
     inl: &HashMap<String, Expr>,
     shape_u: &[i64],
 ) -> R<Vec<JacEntry>> {
-    steps_row_in(st, u, rhs, inl, shape_u, st.canonical_offsets)
+    steps_row_in(st, u, rhs, inl, shape_u, st.canonical_offsets, false)
 }
 
+/// `name_partials` (an observed's own row, full mode): each direct band's
+/// coefficient onto a column observed is written over named direct partials
+/// ([`steps_partials`]) before it is composed.
 pub(crate) fn steps_row_in(
     st: &mut Steps,
     u: &str,
@@ -129,6 +138,7 @@ pub(crate) fn steps_row_in(
     inl: &HashMap<String, Expr>,
     shape_u: &[i64],
     canonical_offsets: bool,
+    name_partials: bool,
 ) -> R<Vec<JacEntry>> {
     let mut obs_names = None;
     // inlined, and the operands of a whole-array term aligned with `u` by
@@ -166,6 +176,11 @@ pub(crate) fn steps_row_in(
                     .all(|c| exact_index_magnitude(c, &bounds).is_some())
             });
         let inner = steps_composed_in(st, v, exact)?;
+        let bs = if name_partials && !inner.is_empty() {
+            steps_partials(st, u, v, bs, shape_u)
+        } else {
+            bs
+        };
         let mut ws: Vec<String> = inner.iter().map(|e| e.v.clone()).collect();
         ws.sort();
         ws.dedup();
@@ -331,7 +346,8 @@ fn steps_composed_in(st: &mut Steps, o: &str, canonical_offsets: bool) -> R<Vec<
     }
     st.busy.insert(o.to_string());
     let (rhs, inl, shape) = steps_obs_row(st, o);
-    let out = steps_row_in(st, o, &rhs, &inl, &shape, canonical_offsets);
+    let co = st.co;
+    let out = steps_row_in(st, o, &rhs, &inl, &shape, canonical_offsets, co);
     st.busy.remove(o);
     let mut out = out?;
     if st.co {
@@ -374,7 +390,7 @@ fn steps_name(st: &mut Steps, o: &str, shape: &[i64], bands: Vec<JacEntry>) -> V
         }
         let name = inter_name(st, o, k + 1);
         let dims = inter_dims(&en.band, shape);
-        let def = inter_definition(&en.band, &dims);
+        let def = inter_definition(&en.band, &dims, None);
         st.inters.insert(name.clone(), (o.to_string(), def, 1));
         let mut b = en.band.clone();
         b.coef = inter_read(&name, &dims);
@@ -443,7 +459,7 @@ fn inter_read(name: &str, dims: &[Dim]) -> Expr {
 /// when the box is the whole extent, else the `makearray` of zero over the
 /// whole extent and the box over it, read at each cell (steps.jl
 /// `_inter_definition`).
-fn inter_definition(b: &Band, dims: &[Dim]) -> Expr {
+fn inter_definition(b: &Band, dims: &[Dim], sets: Option<&[Option<String>]>) -> Expr {
     let body = match &b.guard {
         None => b.coef.clone(),
         Some(g) => op("ifelse", vec![g.clone(), b.coef.clone(), Expr::Integer(0)]),
@@ -458,7 +474,14 @@ fn inter_definition(b: &Band, dims: &[Dim]) -> Expr {
         let ranges: HashMap<String, RangeSpec> = names
             .iter()
             .zip(bx)
-            .map(|(n, (lo, hi))| (n.clone(), RangeSpec::Interval([*lo, *hi])))
+            .enumerate()
+            .map(|(i, (n, (lo, hi)))| {
+                let r = match sets.and_then(|s| s[i].clone()) {
+                    Some(from) => RangeSpec::IndexSetRef { from, of: None },
+                    None => RangeSpec::Interval([*lo, *hi]),
+                };
+                (n.clone(), r)
+            })
             .collect();
         Expr::operator(ExpressionNode {
             op: "faq".into(),
@@ -485,6 +508,175 @@ fn inter_definition(b: &Band, dims: &[Dim]) -> Expr {
     )
 }
 
+// ── direct partials named once (full mode) ──────────────────────────────────
+
+/// The direct bands `bs` of observed `o`'s row (shape `shape`) onto column
+/// observed `v`, each coefficient written over named direct partials:
+/// eligible sub-terms are replaced by reads of an intermediate
+/// `_dd<letter>_<o>_<k>` over the band's names that the sub-term reads
+/// (§4.6). The coefficient keeps its guards, so each composite keeps the
+/// guarded form of §4.6's composition, and the partial is computed once,
+/// over its own names, however many composites read it and whatever
+/// dimensions the inner bands add. A band carrying a join or a `where` keeps its
+/// coefficient (steps.jl `_steps_partials!`).
+fn steps_partials(st: &mut Steps, o: &str, v: &str, bs: Vec<Band>, shape: &[i64]) -> Vec<Band> {
+    let mut out = Vec::with_capacity(bs.len());
+    for (j, b) in bs.into_iter().enumerate() {
+        if b.join.is_some() || b.guard.is_some() {
+            out.push(b);
+            continue;
+        }
+        let mut pos = 0usize;
+        let coef = name_guard_free(&b.coef, &mut |x: &Expr| {
+            pos += 1;
+            partial_read(
+                st,
+                o,
+                (o.to_string(), v.to_string(), j + 1, pos),
+                x,
+                &b,
+                shape,
+            )
+        });
+        let mut nb = b;
+        nb.coef = coef;
+        out.push(nb);
+    }
+    out
+}
+
+/// Name the maximal unconditionally evaluated sub-terms that hold no guard.
+/// Composition moves sibling factors of a guard into its branches
+/// (steps.jl `_name_guard_free`).
+fn name_guard_free(e: &Expr, namer: &mut dyn FnMut(&Expr) -> Expr) -> Expr {
+    let Expr::Operator(n) = e else {
+        return namer(e);
+    };
+    if !holds_guard(e) {
+        return namer(e);
+    }
+    match n.op.as_str() {
+        "ifelse" => e.clone(),
+        "*" if n.args.iter().any(is_guard) => e.clone(),
+        "/" => {
+            let num = name_guard_free(&n.args[0], namer);
+            op("/", vec![num, namer(&n.args[1])])
+        }
+        _ => op(
+            &n.op,
+            n.args.iter().map(|a| name_guard_free(a, namer)).collect(),
+        ),
+    }
+}
+
+/// Whether `x` is a literal, a name or a read of a variable at names and
+/// literals: a sub-term that is read as it is, never named.
+fn plain_term(x: &Expr) -> bool {
+    match x {
+        Expr::Integer(_) | Expr::Number(_) | Expr::Variable(_) => true,
+        Expr::Operator(n) => {
+            n.op == "index"
+                && matches!(n.args.first(), Some(Expr::Variable(_)))
+                && n.args[1..]
+                    .iter()
+                    .all(|a| matches!(a, Expr::Variable(_) | Expr::Integer(_)))
+        }
+    }
+}
+
+/// The read of the direct partial `x` of band `b` of observed `o`, named
+/// once at `key` (observed, column, band, position): a plain term is its own
+/// read (steps.jl `_partial_read!`).
+fn partial_read(
+    st: &mut Steps,
+    o: &str,
+    key: (String, String, usize, usize),
+    x: &Expr,
+    b: &Band,
+    shape: &[i64],
+) -> Expr {
+    if plain_term(x) {
+        return x.clone();
+    }
+    if let Some(hit) = st.partials.get(&key) {
+        return hit.clone();
+    }
+    let pb = Band {
+        rows: b.rows.clone(),
+        ridx: b.ridx.clone(),
+        cidx: b.cidx.clone(),
+        coef: x.clone(),
+        contracted: b.contracted.clone(),
+        guard: None,
+        join: None,
+    };
+    let dims = inter_dims(&pb, shape);
+    if dims.iter().any(|(_, bx, n)| *bx != (1, *n))
+        && b.contracted
+            .iter()
+            .any(|(n, _, _)| dims.iter().any(|(d, _, _)| d == n))
+    {
+        return x.clone();
+    }
+    let k = st.npartials.get(o).copied().unwrap_or(0) + 1;
+    st.npartials.insert(o.to_string(), k);
+    let base = match o.rfind('.') {
+        None => format!("_dd{}_{o}_{k}", st.letter),
+        Some(i) => format!("{}._dd{}_{}_{k}", &o[..i], st.letter, &o[i + 1..]),
+    };
+    let name = fresh(&mut st.taken, &base, "_");
+    let sets = partial_sets(&st.ctx, o, &key.1, &pb, &dims);
+    let def = inter_definition(&pb, &dims, sets.as_deref());
+    st.inters.insert(name.clone(), (o.to_string(), def, 1));
+    let read = inter_read(&name, &dims);
+    st.partials.insert(key, read.clone());
+    read
+}
+
+/// The index set each dimension of a direct partial of observed `o` onto
+/// column `v` runs over, when the partial runs over the whole of every
+/// dimension: a row dimension runs over the set `o`'s axis names there
+/// (`ctx.axes`), a contracted one over the set `v`'s axis names where the
+/// band's column index is that name, each when the set's size is the
+/// dimension's extent; any other over its interval (`None`). A partial's
+/// definition may read its names only through operator references, so its
+/// ranges name the sets a reader would otherwise find from a subscripted
+/// read (esm-spec §4.3.4). `None` when a box is narrower than its dimension
+/// (steps.jl `_partial_sets`).
+fn partial_sets(
+    ctx: &Ctx,
+    o: &str,
+    v: &str,
+    b: &Band,
+    dims: &[Dim],
+) -> Option<Vec<Option<String>>> {
+    if !dims.iter().all(|(_, bx, n)| *bx == (1, *n)) {
+        return None;
+    }
+    let none = Vec::new();
+    let ao = ctx.axes.get(o).unwrap_or(&none);
+    let av = ctx.axes.get(v).unwrap_or(&none);
+    let out: Vec<Option<String>> = dims
+        .iter()
+        .map(|(n, _, ext)| {
+            let set = match b
+                .ridx
+                .iter()
+                .position(|r| matches!(r, RIdx::Name(x) if x == n))
+            {
+                Some(d) => ao.get(d),
+                None => b
+                    .cidx
+                    .iter()
+                    .position(|c| matches!(c, Expr::Variable(x) if x == n))
+                    .and_then(|c| av.get(c)),
+            }?;
+            (ctx.index_sets.get(set).copied() == Some(*ext)).then(|| set.clone())
+        })
+        .collect();
+    out.iter().any(Option::is_some).then_some(out)
+}
+
 // ── the intermediates a band list reads ─────────────────────────────────────
 
 /// The axis and observed of intermediate name `n`, or `None` (steps.jl
@@ -504,13 +696,17 @@ pub(crate) fn inter_parse(n: &str) -> Option<(Wrt, String)> {
         None => ("", n),
         Some(i) => (&n[..=i], &n[i + 1..]),
     };
-    let wrt = match base.get(..4)? {
-        "_du_" => Wrt::States,
-        "_dp_" => Wrt::Parameters,
-        "_df_" => Wrt::Forcing,
+    // a named step `_d<letter>_…` or a named direct partial `_dd<letter>_…`
+    let body = base
+        .strip_prefix("_dd")
+        .or_else(|| base.strip_prefix("_d"))?;
+    let wrt = match body.get(..2)? {
+        "u_" => Wrt::States,
+        "p_" => Wrt::Parameters,
+        "f_" => Wrt::Forcing,
         _ => return None,
     };
-    let rest = base[4..].trim_end_matches('_');
+    let rest = body[2..].trim_end_matches('_');
     let (mid, k) = rest.rsplit_once('_')?;
     if k.is_empty() || !k.bytes().all(|c| c.is_ascii_digit()) || mid.is_empty() {
         return None;

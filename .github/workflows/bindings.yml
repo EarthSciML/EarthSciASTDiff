@@ -97,7 +97,8 @@ jobs:
           julia --project=EarthSciASTDiff/pkg/EarthSciASTDiff.jl -e '
             using Pkg
             if isempty(get(ENV, "EARTHSCI_AST_REF", ""))
-              # A restored depot can still be within the automatic registry update cooldown.
+              # A restored registry can predate the release selected by the
+              # matrix and still be within the automatic update cooldown.
               Pkg.Registry.update()
               Pkg.add(name="EarthSciAST", version=ENV["EARTHSCI_AST_VERSION"])
             else
