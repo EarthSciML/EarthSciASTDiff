@@ -20,7 +20,9 @@ Usage:
   scripts/earthsci-ast-versions.py                  # print a table
   scripts/earthsci-ast-versions.py --github-output  # also write the matrices
                                                     # to $GITHUB_OUTPUT
-  scripts/earthsci-ast-versions.py --self-test      # check the range parsers
+  scripts/earthsci-ast-versions.py --minimum-latest 0.22
+      # require the latest leg in each binding to test at least 0.22.0
+  scripts/earthsci-ast-versions.py --self-test      # check parsers and resolution
   scripts/earthsci-ast-versions.py --admit-checkout DIR
       # CI only (upstream-main.yml, docs.yml): rewrite the Julia and Cargo
       # manifests IN PLACE so they admit the EarthSciAST checkout at DIR when
@@ -281,9 +283,25 @@ def self_test() -> None:
     if contains(rng, (0, 21, 0)):
         print(f"self-test: Julia compat {req!r} must exclude EarthSciAST 0.21.0", file=sys.stderr)
         bad += 1
+    req = ">=0.21,<0.23"
+    rng = pep440_range(req)
+    published = [(0, 21, 1)]
+    try:
+        release_ends(req, rng, published, (0, 22, 0))
+    except ValueError:
+        pass
+    else:
+        print("self-test: a registry with only 0.21 must fail the 0.22 gate", file=sys.stderr)
+        bad += 1
+    if release_ends(req, rng, [*published, (0, 22, 1)], (0, 22, 0)) != (
+        (0, 21, 1),
+        (0, 22, 1),
+    ):
+        print("self-test: the 0.22 gate must retain the 0.21 leg", file=sys.stderr)
+        bad += 1
     if bad:
         sys.exit(1)
-    print(f"self-test: all {len(SELF_TEST) + len(PEP508_TEST) + 1} cases pass")
+    print(f"self-test: all {len(SELF_TEST) + len(PEP508_TEST) + 3} cases pass")
 
 
 # ── the manifests ────────────────────────────────────────────────────────────
@@ -488,6 +506,24 @@ def admit_checkout(checkout: Path) -> None:
 # ── main ─────────────────────────────────────────────────────────────────────
 
 
+def release_ends(
+    req: str, rng: list[Interval], published: list[Version], minimum_latest: Version | None
+) -> tuple[Version, Version]:
+    ok = [v for v in published if contains(rng, v)]
+    if not ok:
+        raise ValueError(
+            f"no published EarthSciAST release satisfies {req!r} "
+            f"(published: {', '.join(map(show, published))})"
+        )
+    lo, hi = ok[0], ok[-1]
+    if minimum_latest is not None and hi < minimum_latest:
+        raise ValueError(
+            f"latest published EarthSciAST within {req!r} is {show(hi)}. "
+            f"Registration requires a test leg at {show(minimum_latest)} or newer."
+        )
+    return lo, hi
+
+
 def ends(lo: Version, hi: Version) -> list[tuple[str, Version]]:
     if lo == hi:
         return [(f"{show(lo)}, lowest = latest", lo)]
@@ -497,6 +533,7 @@ def ends(lo: Version, hi: Version) -> list[tuple[str, Version]]:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--github-output", action="store_true")
+    ap.add_argument("--minimum-latest", type=parse_version, metavar="VERSION")
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--admit-checkout", type=Path, metavar="DIR")
     args = ap.parse_args()
@@ -514,16 +551,12 @@ def main() -> None:
     failed = False
     rows = []
     for binding, (req, rng) in decl.items():
-        ok = [v for v in rel[binding] if contains(rng, v)]
-        if not ok:
-            print(
-                f"error: {binding}: no published EarthSciAST release satisfies {req!r} "
-                f"(published: {', '.join(map(show, rel[binding]))})",
-                file=sys.stderr,
-            )
+        try:
+            lo, hi = release_ends(req, rng, rel[binding], args.minimum_latest)
+        except ValueError as err:
+            print(f"error: {binding}: {err}", file=sys.stderr)
             failed = True
             continue
-        lo, hi = ok[0], ok[-1]
         if binding == "python":
             legs = [
                 {

@@ -1,0 +1,17 @@
+[package]
+name = "astdiff-downstream"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+earthsci-astdiff = { path = "../../pkg/earthsci-astdiff-rs" }
+serde_json = "1"
+
+[features]
+# EarthSciAST 0.21 has no power_lowering pass to disable.
+power-lowering = []
+
+[[test]]
+name = "jacobian"
+path = "jacobian.rs"

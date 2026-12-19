@@ -130,6 +130,8 @@ CI tests what those ranges promise:
   reads the manifests and the registries (General, crates.io, PyPI) to pick
   them, and a binding whose two ends coincide runs once. The Python binding
   runs each end on both its `requires-python` floor and the newest Python. A
+  registration run also requires the latest leg for each binding to meet
+  the minimum version set in the release workflow (0.22 for 0.9.5). A
   failed weekly run opens an issue: it is the run that sees a new
   EarthSciAST release inside a range, which fresh installs already get.
 - **[Upstream (EarthSciAST main)](.github/workflows/upstream-main.yml)** — an

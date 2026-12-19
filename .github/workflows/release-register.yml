@@ -40,6 +40,8 @@ jobs:
     # ends of each range), never EarthSciAST `main`: what is registered must
     # work with what a user can install.
     uses: ./.github/workflows/conformance.yml
+    with:
+      minimum-latest: '0.22'
     secrets: inherit
 
   register-julia:

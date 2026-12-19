@@ -6,5 +6,7 @@ build/
 docs/content/generated/
 docs/api/examples/rust/target/
 docs/api/examples/rust/Cargo.lock
+tests/rust-downstream/target/
+tests/rust-downstream/Cargo.lock
 docs/api/examples/julia/Manifest.toml
 .deps/
