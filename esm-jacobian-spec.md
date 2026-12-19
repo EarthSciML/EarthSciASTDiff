@@ -504,13 +504,15 @@ window of each term's derivative `d(o, c) = d[b(o, c), s]`, weighted by what
 | `+` | `d` |
 | `max` | `ifelse(and(b >= M, b > M<), d, 0)` |
 | `min` | `ifelse(and(b <= M, b < M<), d, 0)` |
-| `*` | `d · E` |
+| `*` | `d · E`, written `d · L · R` when §3.5.1 applies |
 
 where `M = ⊕_{c' ∈ W(o)} b(o, c')` is the node's own reduction,
 `M< = ⊕_{c' ∈ W(o), c' < c} b(o, c')` the reduction over the earlier terms
 (the semiring identity, `∓∞`, on an empty window), and
 `E = Π_{c' ∈ W(o), c' ≠ c} b(o, c')` the exclusion product — never a division,
-so a zero factor is exact. `M`, `M<` and `E` are scalar faq nodes with the
+so a zero factor is exact. Over one contracted name, `E` is written as the
+product of a prefix and a suffix product, each read from a named intermediate
+(§3.5.1), so that one sweep serves every term and every column. `M`, `M<` and `E` are scalar faq nodes with the
 node's `ranges` and `filter` over the contracted names renamed apart: each
 name `c` becomes `c_p` (`_p` appended again until clear of every name in the
 node), and `M<` conjoins `c_p < c`, `E` conjoins `c_p != c` (`or` of one
@@ -591,6 +593,107 @@ holding the node shifts that row to the region's like any other full-rank
 value. An array definition whose body is such a node has extent 1 and
 origin 1 on each singleton dimension. Any other literal entry is not a
 dimension, and producers MUST fail on it. Fixture: `singleton_output_idx.esm`.
+
+#### 3.5.1 Prefix and suffix products (`*` over one contracted name)
+
+Written as a scalar `faq` over `c_p ≠ c`, the exclusion product costs one
+factor per term of the window for each of the window's terms, so a
+derivative of `Π_c b(o, c)` costs `n(n − 1)` factors for `n` terms, and every
+column that reads `c` (a gathered column, a pinned literal of `c`) computes
+its own. Split at `c`, `E(o, c) = L(o, c) · R(o, c)` with
+
+- `L(o, c) = Π_{c' ∈ W(o), c' < c} b(o, c')`, the exclusive forward
+  scan, and
+- `R(o, c) = Π_{c' ∈ W(o), c' > c} b(o, c')`, the exclusive reverse scan,
+
+each `1` (the identity of `*`) on an empty window. Each is an esm-spec
+§4.3.1 scan over its own output index: an evaluator runs it as one sweep
+with a running accumulator, `O(n)` for the whole of `c`, and every column
+reads the same values. Neither is a division, so a zero factor is exact,
+as for `E`.
+
+**When.** A `*` reduction whose weighted terms the producer writes (§3.5
+above) uses `L · R` in place of `E` when all of the following hold;
+otherwise it writes `E` as above:
+
+1. the node contracts exactly one name `c`;
+2. `c`'s range is an integer interval or a `{"from": <set>}` range of a set
+   that is not ragged (no `of`);
+3. every name other than `c` that the node's body or filter reads and that
+   an enclosing node or the row binds (the node's *outer names* `D`, below)
+   has a range at its binder: an output or contracted name of an enclosing
+   `faq`, or a row name of the equation's left-hand side;
+4. every filter conjunct of an enclosing node that reads a name of `D`
+   reads only names of `D`, literals and folded metaparameters, or none of
+   `D`.
+
+**The intermediates.** Let `D = (d_1, …, d_m)` be the outer names in the
+order their binders enclose the node, outermost first, and within one
+binder in its `output_idx` order and then its `ranges` key order; `c_p` the
+renamed contracted name (the `_p` rule above) and `c_s` the name `c` with
+`_s` appended, again until clear of every name in the node and in `D`. The
+two intermediates are observed definitions:
+
+```
+L ~ faq{ output_idx: [d_1, …, d_m, c_s],
+         ranges: {d_1: <its range>, …, d_m: <its range>, c_s: <c's range>, c_p: <c's range>},
+         filter: c_p < c_s,
+         reduce: "*",
+         expr: g }
+R ~ the same with filter c_p > c_s
+```
+
+where `g` is the node's body with `c` renamed `c_p` when nothing guards
+it, and otherwise `ifelse(G, <that body>, 1)` with `G` the `and` (a single
+conjunct bare) of, in this order: the node's own filter with `c` renamed
+`c_p`; the filter conjuncts of the enclosing nodes that read only names of
+`D` (item 4), outermost node first and each in its written order; and, for
+a row name whose band box is narrower than its range, `lo <= d <= hi`. The
+guard keeps every read the original node would not make unmade, so a
+sweep over the whole of each range faults only where the node itself would
+(esm-spec §4.3.3, "only a read that happens can fault"). A term `G` excludes
+multiplies by `1`, which leaves the product's bits as they are. The filter
+of each intermediate is exactly one comparison of `c_p` with its own output
+index `c_s`, so §4.3.1 classes it as a scan, and its direction rule fixes
+the association: `L` folds ascending from the lowest `c'`, `R` descending
+from the highest.
+
+The weighted term is then `d · index(L, d_1, …, d_m, c) · index(R, d_1, …,
+d_m, c)`, one `*` with these three arguments in this order, and the term
+differentiates as a `+` contraction like any other. Where a column reads `c`
+and §2's region clipping pins `c` to a literal, the reads take that literal,
+and every pinned piece reads the same intermediates.
+
+**Names.** An intermediate's name is a function of its definition only, so
+that two bindings, or two pieces of one derivative, that build the same
+definition name it alike and write it once, whatever order they reach it
+in: `_scanl_<h>` for `L` and `_scanr_<h>` for `R`, `<h>` the first 16
+lowercase hexadecimal digits of the SHA-256 of the definition's right-hand
+side written as §5's stable JSON (item 2). `_` is appended until the name is
+clear of every variable and index-set name of the source. For a scoped
+owner `P.v` the intermediate is `P._scanl_<h>`, in `P`'s component. They are
+written like §4.6's named intermediates: in the block's `intermediates`
+field (§4), `of` the observed or state whose definition holds the node,
+declared as observed with no `shape` in the evaluation document (§8.1) and
+in every product document (§9.1). They are written in both modes; the
+structure-only mode (§2.1) writes no coefficient, so it writes none.
+
+**Bits.** `L · R` multiplies the same factors as `E` in another association,
+so the low bits of a coefficient can differ from `E`'s, and in a window
+whose partial products overflow or underflow the result can differ as
+floating-point products in different orders do. A zero factor at some
+`c' ≠ c` makes `L · R`, like `E`, exactly zero when the other factors are
+finite, and the factor at `c` itself is read by neither. The association is fixed by the rule above, so every
+binding writes the same document and every evaluator reaches the same
+bits.
+
+**Identical documents.** Julia, Rust and Python producers MUST write the
+same intermediates: the same definitions, names, `of` and order in
+`intermediates`, and the same coefficients reading them. A conformance
+golden pins it (§5). Fixture: `product_reduction_scan.esm`, a product over
+an index set of `m^s` read at a row cell, with columns that read the
+contracted name (pinned and gathered), a zero factor in the data, and an
+enclosing filter of item 4.
 
 Reserved (producers MUST fail rather than guess): value-invention
 `faq` nodes, a join under a reduction other than `+`, the `bool_and_or` semiring, `argmin`/`argmax`, a `max` or `min`
