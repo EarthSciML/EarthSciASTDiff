@@ -276,9 +276,14 @@ def self_test() -> None:
         if got != want:
             print(f"self-test: PEP 508 {dep!r} gave {got!r}, want {want!r}", file=sys.stderr)
             bad += 1
+    # EarthSciAST 0.21.0 can hang compiling the reseact adjoint (EarthSciAST#1078).
+    req, rng = declared()["julia"]
+    if contains(rng, (0, 21, 0)):
+        print(f"self-test: Julia compat {req!r} must exclude EarthSciAST 0.21.0", file=sys.stderr)
+        bad += 1
     if bad:
         sys.exit(1)
-    print(f"self-test: all {len(SELF_TEST) + len(PEP508_TEST)} cases pass")
+    print(f"self-test: all {len(SELF_TEST) + len(PEP508_TEST) + 1} cases pass")
 
 
 # ── the manifests ────────────────────────────────────────────────────────────

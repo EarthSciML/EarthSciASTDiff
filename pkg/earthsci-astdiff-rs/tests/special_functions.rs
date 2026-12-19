@@ -3,10 +3,8 @@
 //! `loggamma` have none an esm document can write — their derivatives need
 //! the digamma function — so the full mode refuses them, naming digamma, and
 //! the structure-only mode (§2.1) reports their pattern. The shared fixtures
-//! (`tests/valid/special_functions.esm`, `gamma_ops.esm`) declare esm 2.6.0,
-//! which earthsci-ast loads from 0.17 on (its `SCHEMA_VERSION` 2.6.0): on an
-//! older release their tests return early. The Julia and Python bindings
-//! check the same goldens.
+//! (`tests/valid/special_functions.esm`, `gamma_ops.esm`) declare esm 2.6.0.
+//! The Julia and Python bindings check the same goldens.
 
 use std::collections::HashMap;
 use std::fs;
@@ -22,22 +20,6 @@ use serde_json::{json, Value};
 mod common;
 use common::docvals::{doc_jacobian, doc_vjp};
 use common::{cells_env, load, root};
-
-/// Whether the installed earthsci-ast loads esm 2.6.0 documents.
-fn loads_esm26() -> bool {
-    let v: Vec<u32> = earthsci_ast::SCHEMA_VERSION
-        .split('.')
-        .map(|p| p.parse().unwrap_or(0))
-        .collect();
-    let ok = (v[0], v[1]) >= (2, 6);
-    if !ok {
-        eprintln!(
-            "skipped: esm 2.6.0 needs earthsci-ast 0.17 (this one reads esm {})",
-            earthsci_ast::SCHEMA_VERSION
-        );
-    }
-    ok
-}
 
 fn golden(name: &str) -> String {
     fs::read_to_string(root().join("tests/goldens").join(name)).unwrap()
@@ -123,9 +105,6 @@ fn never_constant_folded() {
 /// refused.
 #[test]
 fn structure_only_reports_gamma() {
-    if !loads_esm26() {
-        return;
-    }
     let one = |rhs: Value| {
         let doc = json!({
             "esm": "2.6.0",
@@ -159,9 +138,6 @@ fn structure_only_reports_gamma() {
 
 #[test]
 fn special_functions_goldens() {
-    if !loads_esm26() {
-        return;
-    }
     let name = "special_functions";
     let file = load(name);
     let sv = sysview(&file, None).unwrap();
@@ -200,9 +176,6 @@ fn special_functions_goldens() {
 
 #[test]
 fn special_functions_points() {
-    if !loads_esm26() {
-        return;
-    }
     let file = load("special_functions");
     let g: Value = serde_json::from_str(&golden("special_functions.points.json")).unwrap();
     let params: HashMap<String, Value> = g["params"]
@@ -252,9 +225,6 @@ fn special_functions_points() {
 /// structure-only mode gives their pattern.
 #[test]
 fn gamma_ops() {
-    if !loads_esm26() {
-        return;
-    }
     let file = load("gamma_ops");
     let sv = sysview(&file, None).unwrap();
     let err = jacobian_bands_view(&sv, Wrt::States, None)

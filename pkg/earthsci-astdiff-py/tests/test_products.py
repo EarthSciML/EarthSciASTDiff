@@ -31,7 +31,6 @@ from earthsci_astdiff.emit import _evaluation_document
 from earthsci_astdiff.system import lhs_state
 from test_goldens import AXIS_GOLDENS, GOLDEN_NAMES
 from test_second_order import SECOND_ORDER
-from test_special_functions import needs_esm26
 
 # Every axis with a value golden (spec §9.6).
 PRODUCT_AXES = (
@@ -590,7 +589,6 @@ def test_vjp_keeps_shared_coefficient_conditions_inside_band_filters(valid_dir):
     assert [val(_doc_cell(io["vjp"], f"v[{i}]")) for i in (1, 2, 3)] == [0.0, 2.0, 0.0]
 
 
-@needs_esm26
 def test_mixed_product_does_not_differentiate_unrelated_state_rows(valid_dir):
     file = ea.load_path(valid_dir / "product_mixed_gamma.esm")
     doc, io = hvp_document(file, 1, wrt=("states", "parameters"))
