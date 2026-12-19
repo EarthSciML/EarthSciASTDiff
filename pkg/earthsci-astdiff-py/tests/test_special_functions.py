@@ -3,14 +3,11 @@ rules: ``±(2/√π)·exp(−a²)·d[a]``, the constant a literal. ``gamma`` and
 ``loggamma`` have none an esm document can write — their derivatives need
 the digamma function — so the full mode refuses them, naming digamma, and
 the structure-only mode (§2.1) reports their pattern. The shared fixtures
-(tests/valid/special_functions.esm, gamma_ops.esm) declare esm 2.6.0, which
-earthsci_ast loads from 0.17 on (its ``SCHEMA_VERSION`` 2.6.0): on an older
-release their tests skip. The Julia and Rust bindings check the same
-goldens."""
+(tests/valid/special_functions.esm, gamma_ops.esm) declare esm 2.6.0. The
+Julia and Rust bindings check the same goldens."""
 
 import json
 import math
-import re
 
 import earthsci_ast as ea
 import pytest
@@ -35,16 +32,6 @@ from earthsci_astdiff.scalar_rules import (
     DerivativeRuleError,
     drule_check,
     dscalar,
-)
-
-
-def _schema() -> tuple[int, ...]:
-    return tuple(int(p) for p in re.findall(r"\d+", getattr(ea, "SCHEMA_VERSION", "0"))[:2])
-
-
-needs_esm26 = pytest.mark.skipif(
-    _schema() < (2, 6),
-    reason="esm 2.6.0 (gamma, loggamma, erf, erfc) needs earthsci_ast 0.17",
 )
 
 
@@ -107,7 +94,6 @@ def test_never_constant_folded():
     assert simp(op("exp", 0)) == 1
 
 
-@needs_esm26
 def test_special_functions_goldens(valid_dir, golden_dir):
     name = "special_functions"
     file = ea.load_path(str(valid_dir / f"{name}.esm"))
@@ -128,7 +114,6 @@ def test_special_functions_goldens(valid_dir, golden_dir):
     assert _bands(so) == (golden_dir / f"{name}.structure.bands.json").read_text()
 
 
-@needs_esm26
 def test_special_functions_points(valid_dir, golden_dir):
     g = json.loads((golden_dir / "special_functions.points.json").read_text())
     file = ea.load_path(str(valid_dir / "special_functions.esm"))
@@ -148,7 +133,6 @@ def test_special_functions_points(valid_dir, golden_dir):
             _close(vjp[c], v, c)
 
 
-@needs_esm26
 def test_gamma_ops(valid_dir, golden_dir):
     """The full mode refuses gamma and loggamma of a state, naming digamma;
     the structure-only mode gives their pattern."""

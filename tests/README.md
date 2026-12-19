@@ -248,9 +248,7 @@ Cross-language test surface for EarthSciASTDiff (mirrors EarthSciAST's
     `scripts/regenerate-value-goldens.jl`), holds `J` and `Jᵀλ` with the
     gate closed (`thck = 0`) and open (`thck = 3`, matching central
     differences); every binding checks them, and that every value is finite.
-  - `special_functions.esm` and `gamma_ops.esm` (esm 2.6.0, which
-    EarthSciAST loads from 0.17 on; every binding's tests of them skip on an
-    older release, and the writers skip them there) — the special functions
+  - `special_functions.esm` and `gamma_ops.esm` (esm 2.6.0) — the special functions
     of spec §3.1. `special_functions` differentiates `erf` and `erfc` of
     states in an array equation, a coupled scalar one and a cell read, with
     `gamma` and `loggamma` of a parameter only (no site under them, so their
