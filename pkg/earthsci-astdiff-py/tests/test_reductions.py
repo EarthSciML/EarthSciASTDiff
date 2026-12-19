@@ -13,6 +13,7 @@ from earthsci_astdiff import (
     detect_structure,
     jacobian_bands,
     jacobian_block,
+    jacobian_pattern,
     sysview,
 )
 from earthsci_astdiff.emit import check_state_column
@@ -146,6 +147,47 @@ def test_against_finite_differences(label):
 def test_prefix_product_with_a_zero_factor():
     rhs, npat = FILTERED["prefix product"]
     check_against_fd(doc(rhs), [0.3, -1.0, 0.2, 0.6, 0.45], npat=npat)
+
+
+@pytest.mark.parametrize("n", [16, 64])
+def test_fixed_width_product_stays_inline(n):
+    rhs = oi(
+        op("+", idx("p", "i"), idx("u", "j")),
+        n,
+        filter=op("and", le("i", "j"), le("j", op("+", "i", 1))),
+        reduce="*",
+    )
+    file = doc(rhs, n=n, variables={"p": {"type": "parameter", "shape": ["x"], "default": 0.7}})
+    pattern, _ = jacobian_pattern(file)
+    assert len(pattern) == 2 * n - 1
+    assert "intermediates" not in jacobian_block(file)
+
+
+def test_guarded_product_keeps_exclusion_in_branch():
+    product = faq(
+        [],
+        {"j": [1, 3]},
+        op("*", idx("u", "j"), idx("k", op("-", "i", 1))),
+        reduce="*",
+    )
+    rhs = faq(["i"], {"i": [1, 3]}, op("ifelse", gt("i", "halo"), product, 0))
+    file = doc(
+        rhs,
+        n=3,
+        variables={
+            "halo": {"type": "parameter", "default": 1},
+            "k": {"type": "parameter", "shape": ["x"], "default": 2.0},
+        },
+    )
+    block = jacobian_block(file, cse=False)
+    assert "intermediates" not in block
+    (entry,) = block["entries"]
+    coef = entry["coef"]
+    assert coef["op"] == "ifelse"
+    condition, active, inactive = coef["args"]
+    assert condition == gt("i", "halo")
+    assert inactive == 0
+    assert any(arg.get("reduce") == "*" for arg in active["args"])
 
 
 def test_mz_exclusive_level_scan():

@@ -510,8 +510,8 @@ where `M = ⊕_{c' ∈ W(o)} b(o, c')` is the node's own reduction,
 `M< = ⊕_{c' ∈ W(o), c' < c} b(o, c')` the reduction over the earlier terms
 (the semiring identity, `∓∞`, on an empty window), and
 `E = Π_{c' ∈ W(o), c' ≠ c} b(o, c')` the exclusion product — never a division,
-so a zero factor is exact. `M`, `M<` and `E` are scalar faq nodes with the
-node's `ranges` and `filter` over the contracted names renamed apart: each
+so no division by a zero factor can occur. `M`, `M<` and `E` are scalar faq
+nodes with the node's `ranges` and `filter` over the contracted names renamed apart: each
 name `c` becomes `c_p` (`_p` appended again until clear of every name in the
 node), and `M<` conjoins `c_p < c`, `E` conjoins `c_p != c` (`or` of one
 `!=` per name for several). `M` and `M<` select the FIRST extremal term in
@@ -591,6 +591,141 @@ holding the node shifts that row to the region's like any other full-rank
 value. An array definition whose body is such a node has extent 1 and
 origin 1 on each singleton dimension. Any other literal entry is not a
 dimension, and producers MUST fail on it. Fixture: `singleton_output_idx.esm`.
+
+#### 3.5.1 Prefix and suffix products (`*` over one contracted name)
+
+This section is a draft for the scan lowering. The current producers use
+the inline exclusion product of §3.5.
+
+For a window of `w` admitted terms, evaluating all `w` inline exclusion
+products costs `w(w − 1)` factor evaluations. Gathered and pinned columns
+can share those products by splitting each at `c` as
+`E(o, c) = L(o, c) · R(o, c)`, where
+
+- `L(o, c) = Π_{c' ∈ W(o), c' < c} b(o, c')`, the exclusive forward
+  scan, and
+- `R(o, c) = Π_{c' ∈ W(o), c' > c} b(o, c')`, the exclusive reverse scan,
+
+each `1` (the identity of `*`) on an empty window. Each is an esm-spec
+§4.3.1 scan over its own output index: an evaluator runs it as one sweep
+with a running accumulator, `O(n)` per outer tuple for the full range of
+`c` of extent `n`, and every column reads the same values.
+
+**When.** A `*` reduction whose weighted terms the producer writes (§3.5
+above) uses `L · R` in place of `E` when all of the following hold;
+otherwise it writes `E` as above:
+
+1. the node contracts exactly one name `c`;
+2. `c`'s range is an integer interval or a `{"from": <set>}` range of a set
+   that is not ragged (no `of`);
+3. every name other than `c` that the node's body or filter reads and that
+   an enclosing node or the row binds (the node's *outer names* `D`, below)
+   has a range at its binder: an output or contracted name of an enclosing
+   `faq`, or a row name of the equation's left-hand side;
+4. the scan definition is closed in the component that will declare it.
+   When differentiating a generic operator body in its formal parameter
+   space (§3.6), keep the inline product if the proposed definition would
+   read any of its formals. A formal is not a component variable, even
+   when the names match.
+5. the producer can bound the size of the two dense buffers by the work
+   that the scans replace. Count every materialized cell, including cells
+   outside the reduction window and cells the coefficients never read.
+   The two buffers together contain `2 · |D-domain| · n` cells, where
+   `D-domain` is the Cartesian product of the materialized outer ranges. Compare
+   this with a static lower bound on the number of factor evaluations
+   removed in the generated coefficient or product document, after
+   clipping, pinning and sharing. Require the buffer count to be at most
+   that lower bound. Use range and window bounds for this check, without
+   enumerating the dense scan domain. For example, three distinct
+   exclusions evaluated at every outer tuple over an unfiltered range of
+   extent `n ≥ 3` account for `3(n − 1)` factor evaluations per outer tuple,
+   enough for `2n` buffer cells. If the bound cannot be established,
+   keep the inline exclusion product with the original bounded window.
+   For example, `i ≤ c ≤ i + 1` on two axes of extent `N` admits at most
+   two factors per row. A pair of full-range `N × N` buffers is ineligible.
+6. the generated document can preserve the lazy evaluation of each gate
+   and establish that eager materialization introduces no potentially
+   faulting evaluation on a tuple the inline products would skip. This
+   includes tuples introduced by expanding a clipped row or contraction
+   box. Keep the inline product if a gate cannot be represented in the
+   scan's scope, the target evaluator cannot execute it lazily, or the
+   scan would introduce such an evaluation. For example, under
+   `ifelse(i > halo, Π_c (x[c] * K[i-1]), 0)` with
+   `halo = 1`, the scan body must skip `K[0]` at row 1.
+
+**The intermediates.** Let `D = (d_1, …, d_m)` be the outer names in the
+order their binders enclose the node, outermost first, and within one
+binder in its `output_idx` order and then its `ranges` key order; `c_p` the
+renamed contracted name (the `_p` rule above) and `c_s` the name `c` with
+`_s` appended, again until clear of every name in the node and in `D`. The
+two intermediates are observed definitions:
+
+```
+L ~ faq{ output_idx: [d_1, …, d_m, c_s],
+         ranges: {d_1: <its range>, …, d_m: <its range>, c_s: <c's range>, c_p: <c's range>},
+         filter: c_p < c_s,
+         reduce: "*",
+         expr: g }
+R ~ the same with filter c_p > c_s
+```
+
+where `g` starts with the node's body with `c` renamed `c_p`. Wrap it in
+`ifelse(predicate, g, 1)` for the node's own filter (renaming `c` to
+`c_p` there too), then for each enclosing filter or selected `ifelse`
+arm, from innermost to outermost. For a false arm use
+`ifelse(predicate, 1, g)`. Preserve each predicate as a whole and keep its
+original bindings. When a clipped box limits where the scan may evaluate a
+predicate or its body, put that box's bounds outside the expressions they
+protect. Omit a gate only if it is proved redundant over the materialized
+domain. These nested gates evaluate the original outer predicates before
+the inner ones and contribute `1` on inactive paths. The filter
+of each intermediate is exactly one comparison of `c_p` with its own output
+index `c_s`, so §4.3.1 classes it as a scan, and its direction rule fixes
+the association: `L` folds ascending from the lowest `c'`, `R` descending
+from the highest.
+
+The weighted term is then `d · index(L, d_1, …, d_m, c) · index(R, d_1, …,
+d_m, c)`, one `*` with these three arguments in this order, and the term
+differentiates as a `+` contraction like any other. Where a column reads `c`
+and §2's region clipping pins `c` to a literal, the reads take that literal,
+and every pinned piece reads the same intermediates.
+
+**Names.** Within a component, identical definitions share one intermediate.
+Use `_scanl_<h>` for `L` and `_scanr_<h>` for `R`, with `<h>` the first 16
+lowercase hexadecimal digits of the SHA-256 of the definition's right-hand
+side written as §5's stable JSON (item 2). `_` is appended until the name is
+clear of every variable and index-set name of the source. For a scoped
+owner `P.v` the intermediate is `P._scanl_<h>`, in `P`'s component. They are
+written like §4.6's named intermediates: in the block's `intermediates`
+field (§4). For each record, set `of` to the code-point least fully
+qualified observed or state among the owners whose definitions supply that
+scan to the block. Select it before sorting records by `of`, then by
+`name` (§4). Declare the scans as observed with no `shape` in the evaluation
+document (§8.1) and in each product document that reads them (§9.1).
+Structure-only mode (§2.1) emits no coefficients or scans.
+
+**Bits.** `L · R` multiplies the same factors as `E` in another association,
+so the low bits of a coefficient can differ from `E`'s, and in a window
+whose partial products overflow or underflow the result can differ as
+floating-point products in different orders do. An included zero factor
+gives zero when the partial products stay finite. Neither scan uses the
+factor at `c` for its output at `c`. The rule above fixes the association.
+
+**Identical documents.** Julia, Rust and Python producers MUST write the
+same intermediates: the same definitions, names, `of` and order in
+`intermediates`, and the same coefficients reading them. The scan
+implementation must ship with a `product_reduction_scan.esm` fixture and
+producer-generated conformance goldens (§5). Use a product of `m^s` over
+an index set at a row cell. Use two states in one component sharing a
+scan, and check that both owner orders produce one record per direction
+with the same `of`. Evaluate the generated documents for both pinned and
+gathered columns with a zero factor and an enclosing guard. Include a
+fixed-width sliding window at increasing grid sizes and
+check that it uses the inline product, with no dense scan buffer. Check the
+inactive out-of-bounds branch and two uses of a generic product operator
+with distinct actual arrays as fallback cases. Verify that the supported
+evaluators actually sweep the named multiplicative scans in linear work
+per outer tuple.
 
 Reserved (producers MUST fail rather than guess): value-invention
 `faq` nodes, a join under a reduction other than `+`, the `bool_and_or` semiring, `argmin`/`argmax`, a `max` or `min`
