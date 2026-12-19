@@ -97,6 +97,9 @@ jobs:
           julia --project=EarthSciASTDiff/pkg/EarthSciASTDiff.jl -e '
             using Pkg
             if isempty(get(ENV, "EARTHSCI_AST_REF", ""))
+              # The cached depot can carry a recent update timestamp for a
+              # registry that predates the release selected by the matrix.
+              Pkg.Registry.update()
               Pkg.add(name="EarthSciAST", version=ENV["EARTHSCI_AST_VERSION"])
             else
               Pkg.develop(path="EarthSciAST/pkg/EarthSciAST.jl")
