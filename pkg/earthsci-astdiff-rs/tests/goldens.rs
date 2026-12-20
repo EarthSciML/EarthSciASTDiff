@@ -178,11 +178,17 @@ fn evaldoc_goldens() {
         let entries = jacobian_bands(&file, None, Wrt::States).unwrap();
         let (doc, names) = evaluation_document(&sv, &entries, true, 12).unwrap();
         assert_eq!(names.len(), entries.len());
-        let ev = golden(&format!("{name}.evaldoc.json"));
+        // Rust keeps this fixture's exclusions inline for cell-program lowering.
+        let stem = if name == "product_reduction_scan" {
+            "product_reduction_scan.inline"
+        } else {
+            name
+        };
+        let ev = golden(&format!("{stem}.evaldoc.json"));
         assert_eq!(stable_json(&doc), ev, "evaldoc golden diverges: {name}");
         // without hoisting; no `-nocse` golden means nothing to hoist
         let (doc0, _) = evaluation_document(&sv, &entries, false, 12).unwrap();
-        let ev0 = golden_or(&format!("{name}.evaldoc-nocse.json"), ev);
+        let ev0 = golden_or(&format!("{stem}.evaldoc-nocse.json"), ev);
         assert_eq!(
             stable_json(&doc0),
             ev0,

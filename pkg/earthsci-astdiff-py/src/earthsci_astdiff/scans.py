@@ -15,7 +15,7 @@ from __future__ import annotations
 import copy
 import hashlib
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from .expr_helpers import stable_json
@@ -27,22 +27,10 @@ _FIELDS = ("args", "expr", "filter", "values")
 class _Binder:
     names: list
     ranges: dict
-    usable: bool = True
 
 
-@dataclass
-class _Scope:
-    binders: list = field(default_factory=list)
-    gates: list = field(default_factory=list)  # (predicate, arm), outermost first
-
-    def binder_of(self, name: str) -> _Binder | None:
-        for b in reversed(self.binders):
-            if name in b.ranges:
-                return b
-        return None
-
-    def poisoned(self) -> _Scope:
-        return _Scope([_Binder(b.names, b.ranges, False) for b in self.binders], list(self.gates))
+def _binder_of(binders: list[_Binder], name: str) -> _Binder | None:
+    return next((b for b in reversed(binders) if name in b.names), None)
 
 
 @dataclass
@@ -54,7 +42,7 @@ class _Candidate:
     d: list  # (outer name, offset lo - 1 of its range)
     x: Any
     xoff: int  # the offset of c_p's range: a scan's positions count from 1
-    n: int
+    has_three_splits: bool
 
 
 def _is_int(x) -> bool:
@@ -73,18 +61,18 @@ def product_scans(model: dict, index_sets: dict | None) -> None:
     defs: dict = {}
 
     def found(c: _Candidate):
-        u = uses.setdefault(c.key, {"n": c.n, "lits": set(), "named": False})
-        u["n"] = c.n
+        u = uses.setdefault(c.key, {"lits": set(), "named": False})
         if _is_int(c.x):
             u["lits"].add(c.x)
-        else:
+        elif c.has_three_splits:
             u["named"] = True
         defs.setdefault(c.key, (c.scope, c.lscan, c.rscan))
         return None
 
     for eq in eqs:
         owner = _owner_scope(eq.get("lhs"))
-        _walk(copy.deepcopy(eq.get("rhs")), _Scope(), owner, isets, found)
+        if owner is not None:
+            _walk(copy.deepcopy(eq.get("rhs")), [], owner, isets, found)
     variables = model.get("variables")
     taken = set(variables) if isinstance(variables, dict) else set()
     taken |= set(isets)
@@ -92,9 +80,9 @@ def product_scans(model: dict, index_sets: dict | None) -> None:
     out: dict = {}
     for key in sorted(uses):
         u = uses[key]
-        n = u["n"]
-        reads = n if u["named"] else len(u["lits"])
-        if 2 * n > reads * (n - 1):
+        # Every counted split runs on the full outer box. Per outer tuple,
+        # 2n <= reads*(n-1) requires at least three splits for n >= 3.
+        if not u["named"] and len(u["lits"]) < 3:
             continue
         scope, lscan, rscan = defs[key]
         ln = _scan_name(scope, "_scanl_", lscan, taken)
@@ -111,8 +99,8 @@ def product_scans(model: dict, index_sets: dict | None) -> None:
 
     for eq in eqs:
         owner = _owner_scope(eq.get("lhs"))
-        if "rhs" in eq:
-            r = _walk(eq["rhs"], _Scope(), owner, isets, rewrite)
+        if owner is not None and "rhs" in eq:
+            r = _walk(eq["rhs"], [], owner, isets, rewrite)
             if r is not None:
                 eq["rhs"] = {"op": "*", "args": r}
     if isinstance(variables, dict):
@@ -122,12 +110,17 @@ def product_scans(model: dict, index_sets: dict | None) -> None:
         eqs.append({"lhs": n, "rhs": out[n]})
 
 
-def _owner_scope(lhs) -> str:
-    """The component prefix (through its last ``.``) of an equation's subject."""
+def _owner_scope(lhs) -> str | None:
+    """The component prefix (through its last ``.``) of an equation's subject.
+
+    A lifted LHS can bind indices and restrict the tuples visited on the RHS.
+    """
     name = ""
     if isinstance(lhs, str):
         name = lhs
     elif isinstance(lhs, dict):
+        if lhs.get("op") == "faq":
+            return None
         a = lhs.get("args")
         if isinstance(a, list) and a and isinstance(a[0], str):
             name = a[0]
@@ -158,7 +151,7 @@ def _reads(ln: str, rn: str, d: list, x, xoff: int) -> list:
     return [{"op": "index", "args": [nm, *pos, _position(x, xoff)]} for nm in (ln, rn)]
 
 
-def _walk(x, sc: _Scope, owner: str, isets: dict, visit: Callable) -> list | None:
+def _walk(x, sc: list[_Binder], owner: str, isets: dict, visit: Callable) -> list | None:
     """Walk ``x`` in scope ``sc``. ``visit`` sees every exclusion product that
     qualifies and returns the reads that replace it, if any; ``_walk`` returns
     those reads when ``x`` itself is replaced, for its parent to splice into a
@@ -174,37 +167,40 @@ def _walk(x, sc: _Scope, owner: str, isets: dict, visit: Callable) -> list | Non
     if op in ("apply_operator", "apply_expression_template"):
         return None
     if op == "faq":
+        # A filter or join can reduce the visited box to an unknown subset.
+        if x.get("filter") is not None or x.get("join") is not None:
+            return None
         b = _binder(x)
-        inner = _Scope(list(sc.binders), list(sc.gates))
-        if b is not None:
-            b.usable = x.get("join") is None
-            inner.binders.append(b)
-        if "filter" in x:
-            _child(x, "filter", inner, owner, isets, visit)
-        f = x.get("filter")
-        if f is not None:
-            inner.gates.append((f, True))
+        # An inferred or empty range cannot establish even one visit.
+        for nm in b.names:
+            iv = _interval(b.ranges.get(nm), isets)
+            if iv is None or iv[0] > iv[1]:
+                return None
+        sc.append(b)
         if "expr" in x:
-            _child(x, "expr", inner, owner, isets, visit)
+            _child(x, "expr", sc, owner, isets, visit)
+        sc.pop()
     elif op == "ifelse":
         a = x.get("args")
         if isinstance(a, list) and len(a) == 3:
-            p = copy.deepcopy(a[0])
             _child(a, 0, sc, owner, isets, visit)
-            _child(a, 1, _Scope(list(sc.binders), [*sc.gates, (p, True)]), owner, isets, visit)
-            _child(a, 2, _Scope(list(sc.binders), [*sc.gates, (p, False)]), owner, isets, visit)
     elif op == "makearray":
-        vs = x.get("values")
-        if isinstance(vs, list):
-            lazy = sc.poisoned()
-            for k in range(len(vs)):
-                _child(vs, k, lazy, owner, isets, visit)
+        # Earlier regions may be overwritten. The last nonempty region has
+        # no such clipping, and its own faq supplies any row/split ranges.
+        vs, rs = x.get("values"), x.get("regions")
+        if (
+            not sc
+            and isinstance(vs, list)
+            and isinstance(rs, list)
+            and len(vs) == len(rs)
+            and vs
+            and _nonempty_region(rs[-1])
+        ):
+            _child(vs, len(vs) - 1, sc, owner, isets, visit)
     elif op in ("and", "or"):
         a = x.get("args")
-        if isinstance(a, list):
-            lazy = sc.poisoned()
-            for k in range(len(a)):
-                _child(a, k, sc if k == 0 else lazy, owner, isets, visit)
+        if isinstance(a, list) and a:
+            _child(a, 0, sc, owner, isets, visit)
     else:
         a = x.get("args")
         if isinstance(a, list):
@@ -229,16 +225,20 @@ def _child(parent, k, sc, owner, isets, visit) -> None:
         parent[k] = {"op": "*", "args": r}
 
 
-def _binder(m: dict) -> _Binder | None:
+def _binder(m: dict) -> _Binder:
     ranges = m.get("ranges")
     if not isinstance(ranges, dict):
-        return None
+        ranges = {}
     oidx = m.get("output_idx")
-    names = (
-        [s for s in oidx if isinstance(s, str) and s in ranges] if isinstance(oidx, list) else []
-    )
+    names = [s for s in oidx if isinstance(s, str)] if isinstance(oidx, list) else []
     names += sorted(k for k in ranges if k not in names)
-    return _Binder(names, dict(ranges))
+    return _Binder(names, ranges)
+
+
+def _nonempty_region(r) -> bool:
+    return isinstance(r, list) and all(
+        isinstance(a, list) and len(a) == 2 and all(map(_is_int, a)) and a[0] <= a[1] for a in r
+    )
 
 
 def _interval(r, isets: dict):
@@ -270,7 +270,7 @@ def _names_in(x, acc: set) -> set:
     return acc
 
 
-def _candidate(m: dict, sc: _Scope, owner: str, isets: dict) -> _Candidate | None:
+def _candidate(m: dict, sc: list[_Binder], owner: str, isets: dict) -> _Candidate | None:
     """The exclusion product at ``m``, if it is one the scans can replace in
     scope ``sc`` (spec §3.5.1, "When")."""
     if m.get("op") != "faq" or m.get("reduce") != "*":
@@ -291,23 +291,27 @@ def _candidate(m: dict, sc: _Scope, owner: str, isets: dict) -> _Candidate | Non
     if not isinstance(fa, list) or len(fa) != 2 or fa[0] != cp:
         return None
     x = fa[1]
+    if x == cp:
+        return None
     iv = _interval(crange, isets)
     if iv is None:
         return None
     lo, hi = iv
     n = hi - lo + 1
-    if n < 1:
+    if n < 3:
         return None
+    split_count = 1
     if _is_int(x):
         if x < lo or x > hi:
             return None
     elif isinstance(x, str):
-        b = sc.binder_of(x)
-        if b is None or not b.usable:
+        b = _binder_of(sc, x)
+        if b is None:
             return None
-        bx = _interval(b.ranges[x], isets)
+        bx = _interval(b.ranges.get(x), isets)
         if bx is None or bx[0] < lo or bx[1] > hi:
             return None
+        split_count = bx[1] - bx[0] + 1
     else:
         return None
     body = m.get("expr")
@@ -315,21 +319,12 @@ def _candidate(m: dict, sc: _Scope, owner: str, isets: dict) -> _Candidate | Non
         return None
     read = _names_in(body, set())
     read.discard(cp)
-    dset = {s for s in read if sc.binder_of(s) is not None}
-    if any(not sc.binder_of(s).usable for s in dset):
-        return None
+    dset = {s for s in read if _binder_of(sc, s) is not None}
     d: list = []
-    for k, b in enumerate(sc.binders):
+    for b in sc:
         for nm in b.names:
-            innermost = not any(nm in c.ranges for c in sc.binders[k + 1 :])
-            if innermost and nm in dset and nm not in d:
+            if nm in dset and _binder_of(sc, nm) is b and nm not in d:
                 d.append(nm)
-    for p, _ in sc.gates:
-        if any(sc.binder_of(s) is not None and s not in d for s in _names_in(p, set())):
-            return None
-    g = copy.deepcopy(body)
-    for p, arm in reversed(sc.gates):
-        g = {"op": "ifelse", "args": [p, g, 1] if arm else [p, 1, g]}
     allnames = _names_in(m, set()) | {cp}
     cs = cp + "_s"
     while cs in allnames or cs in d:
@@ -337,7 +332,7 @@ def _candidate(m: dict, sc: _Scope, owner: str, isets: dict) -> _Candidate | Non
     rng = {}
     doff = []
     for nm in d:
-        r = sc.binder_of(nm).ranges[nm]
+        r = _binder_of(sc, nm).ranges.get(nm)
         iv = _interval(r, isets)
         if iv is None:
             return None
@@ -354,8 +349,17 @@ def _candidate(m: dict, sc: _Scope, owner: str, isets: dict) -> _Candidate | Non
             "ranges": copy.deepcopy(rng),
             "filter": {"op": cmp, "args": [cp, cs]},
             "reduce": "*",
-            "expr": copy.deepcopy(g),
+            "expr": copy.deepcopy(body),
         }
 
     lscan, rscan = scan("<"), scan(">")
-    return _Candidate(owner + "\0" + stable_json(lscan), owner, lscan, rscan, doff, x, lo - 1, n)
+    return _Candidate(
+        owner + "\0" + stable_json(lscan),
+        owner,
+        lscan,
+        rscan,
+        doff,
+        x,
+        lo - 1,
+        split_count >= 3 and x not in d,
+    )

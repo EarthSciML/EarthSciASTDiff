@@ -22,7 +22,6 @@ pub mod products;
 pub mod recurrence;
 pub mod reductions;
 pub mod rules;
-pub(crate) mod scans;
 pub mod scatter;
 pub mod second_order;
 pub mod simplify_port;

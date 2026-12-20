@@ -597,7 +597,7 @@ dimension, and producers MUST fail on it. Fixture: `singleton_output_idx.esm`.
 
 For a window of `w` admitted terms, the `w` exclusion products of §3.5 cost
 `w(w − 1)` factor evaluations, and each pinned piece and each document entry
-that reads them evaluates its own. A derived document (§8.1, §9.1) reads them
+that reads them evaluates its own. A derived document (§8.1, §9.1) can read them
 instead from two scans of the same factors: split at `X`,
 `Π_{c' ≠ X} b(o, c') = L(o, X) · R(o, X)`, where
 
@@ -613,15 +613,17 @@ are written and before its component tree is laid out (§8.1).
 
 **What is rewritten.** The producer walks the right-hand side of each
 equation of the model, in equation order, depth first, operands in order.
+It skips equations with a lifted `faq` left-hand side, which can bind
+indices and restrict the tuples visited on the right-hand side.
 Walking it keeps the *binders* around the current node (every enclosing
-`faq`, binding the names of its `ranges`; its names ordered as its
-`output_idx`, then the rest of its `ranges` keys in code-point order) and the
-*gates* (the predicate of every enclosing `ifelse` with the arm the node is
-in, and the `filter` of every enclosing `faq` as a taken arm), outermost
-first. A binder becomes *unusable* where the node lies inside a `makearray`
-value, a second or later operand of `and` or `or`, or the body of a `faq`
-with a `join` that the binder encloses, since those are evaluated on fewer
-tuples than the binder's ranges. The walk does not enter `apply_operator` or
+`faq`, binding its `output_idx` names followed by the remaining `ranges`
+keys in code-point order). It enters only unfiltered, unjoined `faq`
+bodies whose bound names all have known, nonempty interval ranges.
+It walks the predicate of an `ifelse` and the first operand of `and` or
+`or`. Their conditional operands stay inline. It enters only the last
+value of a `makearray` outside any `faq` binder, when its region has
+explicit nonempty integer bounds. The last region cannot be overwritten
+by another region. The walk does not enter `apply_operator` or
 `apply_expression_template` nodes. A node is an *exclusion product* when it
 is a `faq` with `reduce: "*"`, no `semiring` and no `join`, an empty or
 absent `output_idx`, exactly one range `c_p` and a `filter` that is exactly
@@ -630,14 +632,13 @@ absent `output_idx`, exactly one range `c_p` and a `filter` that is exactly
 1. `c_p`'s range is an integer interval `[lo, hi]` or `{"from": S}` of an
    index set `S` with an integer `size` and no `of` (`lo = 1`, `hi` the
    size), `n = hi − lo + 1 ≥ 1`;
-2. `X` is an integer literal in `[lo, hi]`, or a name whose innermost binder
-   is usable and gives it an interval range within `[lo, hi]`;
+2. `X` is an integer literal in `[lo, hi]`, or a name other than `c_p`
+   whose innermost binder gives it an interval range within `[lo, hi]`;
 3. every name the body reads (every string in its `args`, `expr`, `filter`
    and `values`, recursively) other than `c_p` that a binder binds has a
-   usable innermost binder that gives it an integer interval range as in 1;
+   known range at its innermost binder as in 1;
    these are the node's *outer names* `D`, ordered by binder (outermost
-   first) and within one in its name order, each at its innermost binder;
-4. no gate's predicate reads a bound name outside `D`.
+   first) and within one in its name order, each at its innermost binder.
 
 The definitions are then the two observed
 
@@ -651,27 +652,24 @@ R ~ the same with "op": ">"
 ```
 
 where `c_s` is `c_p` with `_s` appended (again until clear of every name of
-the node and of `D`) and `g` is the node's body wrapped in each gate,
-innermost first: `ifelse(p, g, 1)` for a taken arm, `ifelse(p, 1, g)` for
-the other. The scan then evaluates a factor exactly where the exclusion
-product does (the binders are usable, so their ranges are the tuples the
-node is evaluated on, and the gates hold there as they do at the node),
-which is how it faults only where the exclusion product would (esm-spec
-§4.3.3); a gated-off factor contributes `1`. The filter of each scan is one
-comparison of `c_p` with its own output index `c_s`, so §4.3.1 classes it as
-a scan and fixes the association: `L` folds ascending from the lowest `c'`,
+the node and of `D`) and `g` is the exclusion product's body. Each scan
+filter compares `c_p` with its own output index `c_s`, so §4.3.1 classes it
+as a scan and fixes the association: `L` folds ascending from the lowest `c'`,
 `R` descending from the highest.
 
 **When it pays.** Definitions are shared within a component (the prefix of
 the equation's subject through its last `.`; none for an unscoped subject):
 two exclusion products with the same component and the same `L` share one
-pair. A pair costs `2n` buffer cells per outer tuple and its sweeps evaluate
-each factor twice; the exclusion products it replaces evaluate `n − 1`
-factors each. So a pair is written only when its reads have at least `u`
-distinct positions with `2n ≤ u · (n − 1)`, where `u` is `n` when any read's
-`X` is a name and otherwise the number of distinct literals `X` (three or
-more for `n ≥ 3`; never for `n ≤ 2`). Otherwise every exclusion product of
-the definition stays as written. A sliding window (`k ≤ c ≤ k + 1`) is never
+pair. A pair costs `2n` buffer cells for each tuple in the full outer box
+`D`. Each exclusion product costs `n − 1` factor evaluations. The walk
+above restricts discovery to positions where every tuple in that box is
+visited, so the common outer-box extent cancels from the comparison.
+For `n ≥ 3`, the pair pays for itself when at least three distinct split
+positions are guaranteed for every outer tuple. This holds with at least
+three distinct literal splits, or with a named split whose range contains
+at least three positions and whose name is outside `D`. A named split in
+`D` fixes one split per outer tuple. Otherwise the products stay inline,
+including every product with `n ≤ 2`. A sliding window (`k ≤ c ≤ k + 1`) is never
 rewritten: its exclusion products carry the window in their filter.
 
 **The rewrite.** Each exclusion product of a written pair becomes the two
@@ -704,12 +702,14 @@ floating-point products in different orders do. An included zero factor
 gives zero when the partial products stay finite. Neither scan uses the
 factor at `X` for its value at `X`.
 
-**Identical documents.** Julia, Rust and Python write the same scans: the
-same definitions, names and order, and the same reads. Fixture:
-`product_reduction_scan.esm` (a gated product, a product with a zero factor
+**Binding support.** Julia and Python write identical scans. Rust keeps
+exclusion products inline while its supported EarthSciAST releases refuse
+reverse windows when lowering cell programs. The cell axes are chosen after
+the document is emitted. Fixture `product_reduction_scan.esm` covers a gated
+product that stays inline, a product with a zero factor
 read by two states of one component, a shifted product whose guard the band
 box resolves, so that its scans range over `k ∈ [2, 3]` and are read at
-`k − 1`, and a sliding window that stays inline).
+`k − 1`, and a sliding window that stays inline.
 
 Reserved (producers MUST fail rather than guess): value-invention
 `faq` nodes, a join under a reduction other than `+`, the `bool_and_or` semiring, `argmin`/`argmax`, a `max` or `min`

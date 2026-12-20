@@ -11,33 +11,18 @@
 
 const _SCAN_FIELDS = ("args", "expr", "filter", "values")
 
-# A faq node's names as the scans order them: its `output_idx` names, then the
-# rest of its `ranges` keys in code-point order. `usable` is false once a
-# lazily evaluated position (a `makearray` value, a later `and`/`or` operand, a
-# joined body) lies between the binder and the node.
+# A faq's output names can be bound even when their ranges are inferred.
 struct _ScanBinder
     names::Vector{String}
     ranges::AbstractDict
-    usable::Bool
 end
 
-# binders outermost first; gates `(predicate, arm)` outermost first, `true`
-# the taken arm of an `ifelse` or a faq filter
-struct _ScanScope
-    binders::Vector{_ScanBinder}
-    gates::Vector{Tuple{Any, Bool}}
-end
-_ScanScope() = _ScanScope(_ScanBinder[], Tuple{Any, Bool}[])
-
-function _scan_binder_of(sc::_ScanScope, name::AbstractString)
-    for b in Iterators.reverse(sc.binders)
-        haskey(b.ranges, name) && return b
+function _scan_binder_of(binders, name::AbstractString)
+    for b in Iterators.reverse(binders)
+        name in b.names && return b
     end
     return nothing
 end
-
-_scan_poisoned(sc::_ScanScope) =
-    _ScanScope([_ScanBinder(b.names, b.ranges, false) for b in sc.binders], copy(sc.gates))
 
 _scan_int(x) = x isa Integer && !(x isa Bool)
 
@@ -55,18 +40,19 @@ function _product_scans!(model, index_sets)
     uses = Dict{String, Any}()
     defs = Dict{String, Any}()
     found = c -> begin
-        u = get!(() -> Dict{String, Any}("n" => c.n, "lits" => Set{Int}(), "named" => false), uses, c.key)
-        u["n"] = c.n
+        u = get!(() -> Dict{String, Any}("lits" => Set{Int}(), "named" => false), uses, c.key)
         if _scan_int(c.x)
             push!(u["lits"], Int(c.x))
-        else
+        elseif c.has_three_splits
             u["named"] = true
         end
         haskey(defs, c.key) || (defs[c.key] = (c.scope, c.l, c.r))
         nothing
     end
     for eq in eqs
-        _scan_walk(deepcopy(get(eq, "rhs", nothing)), _ScanScope(), _scan_owner(get(eq, "lhs", nothing)), isets, found)
+        owner = _scan_owner(get(eq, "lhs", nothing))
+        owner === nothing && continue
+        _scan_walk(deepcopy(get(eq, "rhs", nothing)), _ScanBinder[], owner, isets, found)
     end
     vars = get(model, "variables", nothing)
     taken = Set{String}(vars isa AbstractDict ? String.(collect(keys(vars))) : String[])
@@ -75,9 +61,9 @@ function _product_scans!(model, index_sets)
     out = Dict{String, Any}()
     for key in sort!(collect(keys(uses)))
         u = uses[key]
-        n = u["n"]
-        reads = u["named"] ? n : length(u["lits"])
-        2 * n > reads * (n - 1) && continue
+        # Every counted split runs on the full outer box. Per outer tuple,
+        # 2n ≤ reads*(n−1) requires at least three splits for n ≥ 3.
+        (u["named"] || length(u["lits"]) >= 3) || continue
         scope, l, r = defs[key]
         ln = _scan_name(scope, "_scanl_", l, taken)
         rn = _scan_name(scope, "_scanr_", r, taken)
@@ -92,7 +78,9 @@ function _product_scans!(model, index_sets)
     end
     for eq in eqs
         haskey(eq, "rhs") || continue
-        r = _scan_walk(eq["rhs"], _ScanScope(), _scan_owner(get(eq, "lhs", nothing)), isets, rewrite)
+        owner = _scan_owner(get(eq, "lhs", nothing))
+        owner === nothing && continue
+        r = _scan_walk(eq["rhs"], _ScanBinder[], owner, isets, rewrite)
         r === nothing || (eq["rhs"] = OrderedDict{String, Any}("op" => "*", "args" => r))
     end
     on = sort!(collect(keys(out)))
@@ -108,11 +96,13 @@ function _product_scans!(model, index_sets)
 end
 
 # The component prefix (through its last `.`) of an equation's subject.
+# A lifted LHS can bind indices and restrict the tuples visited on the RHS.
 function _scan_owner(lhs)
     name = ""
     if lhs isa AbstractString
         name = String(lhs)
     elseif lhs isa AbstractDict
+        get(lhs, "op", nothing) == "faq" && return nothing
         a = get(lhs, "args", nothing)
         if a isa AbstractVector && !isempty(a) && first(a) isa AbstractString
             name = String(first(a))
@@ -149,7 +139,7 @@ end
 # and returns the reads that replace it, if any; the walk returns those reads
 # when `x` itself is replaced, for its parent to splice into a `*` (or wrap in
 # one).
-function _scan_walk(x, sc::_ScanScope, owner, isets, visit)
+function _scan_walk(x, sc::Vector{_ScanBinder}, owner, isets, visit)
     x isa AbstractDict || return nothing
     op = get(x, "op", nothing)
     op isa AbstractString || return nothing
@@ -161,38 +151,35 @@ function _scan_walk(x, sc::_ScanScope, owner, isets, visit)
     if op in ("apply_operator", "apply_expression_template")
         return nothing
     elseif op == "faq"
+        # A filter or join can reduce the visited box to an unknown subset.
+        get(x, "filter", nothing) === nothing && get(x, "join", nothing) === nothing || return nothing
         b = _scan_binder(x)
-        inner = _ScanScope(copy(sc.binders), copy(sc.gates))
-        if b !== nothing
-            push!(inner.binders, _ScanBinder(b.names, b.ranges, get(x, "join", nothing) === nothing))
+        # An inferred or empty range cannot establish even one visit.
+        for nm in b.names
+            iv = _scan_interval(get(b.ranges, nm, nothing), isets)
+            (iv !== nothing && iv[1] <= iv[2]) || return nothing
         end
-        haskey(x, "filter") && _scan_child!(x, "filter", inner, owner, isets, visit)
-        f = get(x, "filter", nothing)
-        f === nothing || push!(inner.gates, (f, true))
-        haskey(x, "expr") && _scan_child!(x, "expr", inner, owner, isets, visit)
+        push!(sc, b)
+        haskey(x, "expr") && _scan_child!(x, "expr", sc, owner, isets, visit)
+        pop!(sc)
     elseif op == "ifelse"
         a = get(x, "args", nothing)
         if a isa AbstractVector && length(a) == 3
-            p = deepcopy(a[1])
             _scan_child!(a, 1, sc, owner, isets, visit)
-            _scan_child!(a, 2, _ScanScope(copy(sc.binders), vcat(sc.gates, [(p, true)])), owner, isets, visit)
-            _scan_child!(a, 3, _ScanScope(copy(sc.binders), vcat(sc.gates, [(p, false)])), owner, isets, visit)
         end
     elseif op == "makearray"
+        # Earlier regions may be overwritten. The last nonempty region has
+        # no such clipping, and its own faq supplies any row/split ranges.
         vs = get(x, "values", nothing)
-        if vs isa AbstractVector
-            lazy = _scan_poisoned(sc)
-            for k in eachindex(vs)
-                _scan_child!(vs, k, lazy, owner, isets, visit)
-            end
+        rs = get(x, "regions", nothing)
+        if isempty(sc) && vs isa AbstractVector && rs isa AbstractVector &&
+                !isempty(vs) && length(vs) == length(rs) && _scan_nonempty_region(last(rs))
+            _scan_child!(vs, lastindex(vs), sc, owner, isets, visit)
         end
     elseif op in ("and", "or")
         a = get(x, "args", nothing)
-        if a isa AbstractVector
-            lazy = _scan_poisoned(sc)
-            for k in eachindex(a)
-                _scan_child!(a, k, k == firstindex(a) ? sc : lazy, owner, isets, visit)
-            end
+        if a isa AbstractVector && !isempty(a)
+            _scan_child!(a, firstindex(a), sc, owner, isets, visit)
         end
     else
         a = get(x, "args", nothing)
@@ -224,17 +211,22 @@ end
 
 function _scan_binder(m)
     ranges = get(m, "ranges", nothing)
-    ranges isa AbstractDict || return nothing
+    ranges isa AbstractDict || (ranges = Dict{String, Any}())
     oidx = get(m, "output_idx", nothing)
     names = String[]
     if oidx isa AbstractVector
         for s in oidx
-            s isa AbstractString && haskey(ranges, s) && push!(names, String(s))
+            s isa AbstractString && push!(names, String(s))
         end
     end
     append!(names, sort!([String(k) for k in keys(ranges) if !(String(k) in names)]))
-    return _ScanBinder(names, ranges, true)
+    return _ScanBinder(names, ranges)
 end
+
+_scan_nonempty_region(r) = r isa AbstractVector && all(
+    a -> a isa AbstractVector && length(a) == 2 &&
+        _scan_int(a[1]) && _scan_int(a[2]) && a[1] <= a[2], r,
+)
 
 # The integer interval a range spans: `[lo, hi]`, or `{"from": S}` of a set
 # `S` with an integer size and no `of` (not ragged).
@@ -265,7 +257,7 @@ end
 
 # The exclusion product at `m`, if it is one the scans can replace in scope
 # `sc` (spec §3.5.1, "When").
-function _scan_candidate(m, sc::_ScanScope, owner, isets)
+function _scan_candidate(m, sc::Vector{_ScanBinder}, owner, isets)
     get(m, "op", nothing) == "faq" && get(m, "reduce", nothing) == "*" || return nothing
     get(m, "semiring", nothing) === nothing && get(m, "join", nothing) === nothing || return nothing
     oidx = get(m, "output_idx", nothing)
@@ -278,18 +270,21 @@ function _scan_candidate(m, sc::_ScanScope, owner, isets)
     fa = get(f, "args", nothing)
     fa isa AbstractVector && length(fa) == 2 && fa[1] == cp || return nothing
     x = fa[2]
+    x == cp && return nothing
     iv = _scan_interval(crange, isets)
     iv === nothing && return nothing
     lo, hi = iv
     n = hi - lo + 1
-    n < 1 && return nothing
+    n < 3 && return nothing
+    split_count = 1
     if _scan_int(x)
         lo <= x <= hi || return nothing
     elseif x isa AbstractString
         b = _scan_binder_of(sc, x)
-        (b === nothing || !b.usable) && return nothing
-        bx = _scan_interval(b.ranges[x], isets)
+        b === nothing && return nothing
+        bx = _scan_interval(get(b.ranges, x, nothing), isets)
         (bx === nothing || bx[1] < lo || bx[2] > hi) && return nothing
+        split_count = bx[2] - bx[1] + 1
     else
         return nothing
     end
@@ -298,21 +293,11 @@ function _scan_candidate(m, sc::_ScanScope, owner, isets)
     read = _scan_names_in!(Set{String}(), body)
     delete!(read, cp)
     dset = Set{String}(s for s in read if _scan_binder_of(sc, s) !== nothing)
-    any(s -> !_scan_binder_of(sc, s).usable, dset) && return nothing
     d = String[]
-    for (k, b) in enumerate(sc.binders)
+    for b in sc
         for nm in b.names
-            innermost = !any(c -> haskey(c.ranges, nm), sc.binders[(k + 1):end])
-            innermost && nm in dset && !(nm in d) && push!(d, nm)
+            nm in dset && _scan_binder_of(sc, nm) === b && !(nm in d) && push!(d, nm)
         end
-    end
-    for (p, _) in sc.gates
-        any(s -> _scan_binder_of(sc, s) !== nothing && !(s in d), _scan_names_in!(Set{String}(), p)) &&
-            return nothing
-    end
-    g = deepcopy(body)
-    for (p, arm) in Iterators.reverse(sc.gates)
-        g = OrderedDict{String, Any}("op" => "ifelse", "args" => arm ? Any[p, g, 1] : Any[p, 1, g])
     end
     allnames = push!(_scan_names_in!(Set{String}(), m), cp)
     cs = cp * "_s"
@@ -322,7 +307,7 @@ function _scan_candidate(m, sc::_ScanScope, owner, isets)
     rng = OrderedDict{String, Any}()
     doff = Tuple{String, Int}[]
     for nm in d
-        r = _scan_binder_of(sc, nm).ranges[nm]
+        r = get(_scan_binder_of(sc, nm).ranges, nm, nothing)
         iv = _scan_interval(r, isets)
         iv === nothing && return nothing
         push!(doff, (nm, iv[1] - 1))
@@ -334,8 +319,11 @@ function _scan_candidate(m, sc::_ScanScope, owner, isets)
         "op" => "faq", "args" => Any[], "output_idx" => Any[d..., cs],
         "ranges" => deepcopy(rng),
         "filter" => OrderedDict{String, Any}("op" => cmp, "args" => Any[cp, cs]),
-        "reduce" => "*", "expr" => deepcopy(g),
+        "reduce" => "*", "expr" => deepcopy(body),
     )
     l, r = scan("<"), scan(">")
-    return (key = string(owner, '\0', stable_json(l)), scope = owner, l = l, r = r, d = doff, x = x, xoff = lo - 1, n = n)
+    return (
+        key = string(owner, '\0', stable_json(l)), scope = owner, l = l, r = r,
+        d = doff, x = x, xoff = lo - 1, has_three_splits = split_count >= 3 && !(x in d),
+    )
 end

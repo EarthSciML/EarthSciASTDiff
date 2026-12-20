@@ -2,7 +2,7 @@
   "esm": "1.1.0",
   "metadata": {
     "name": "ProductReductionScan",
-    "description": "Product reductions whose derivatives read prefix and suffix scans (spec §3.5.1): an observed act[k] = Π_i m[k,i]^1.5 under a guard on a parameter on[k] that is off in the second level (a gated scan), a product with a zero factor (i = 2) read by two states y and z of one component (one shared pair of scans), a shifted product under ifelse(k > 1, ·, 1) whose inactive branch would read m[0, i] (the guard travels into the scan), and a sliding window k <= i <= k + 1 (its own filter: the inline exclusion product)."
+    "description": "Product reductions whose derivatives can read prefix and suffix scans (spec §3.5.1): an observed act[k] = Π_i m[k,i]^1.5 under a guard on a parameter on[k] that is off in the second level (the guarded exclusion stays inline), a product with a zero factor (i = 2) read by two states y and z of one component (one shared pair of scans), a shifted product under ifelse(k > 1, ·, 1) whose inactive branch would read m[0, i] (the band clips the range before scan extraction), and a sliding window k <= i <= k + 1 (its own filter: the inline exclusion product)."
   },
   "index_sets": {
     "lev": {

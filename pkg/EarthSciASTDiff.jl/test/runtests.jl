@@ -44,6 +44,7 @@ end
             "clip_test.jl",
             "inline_test.jl",
             "eval_cse_test.jl",
+            "scans_test.jl",
             "evaldoc_test.jl",
             "flat_evaldoc_test.jl",
             "data_fed_test.jl",
