@@ -11,6 +11,7 @@ for name in (
         "array_ifelse_cells",
         "elementwise_quotient",
         "faq_elementwise",
+        "product_reduction_scan",
     )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     mname = first(keys(file.models))
@@ -341,6 +342,7 @@ for (name, wrt) in (
         ("pbl_rank1", :states), ("param_chain", :states), ("param_chain", :parameters),
         ("gated_column", :states), ("guarded_quotient", :states),
         ("product_support_hoisted", :states),
+        ("product_reduction_scan", :states),
     )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     tag = wrt == :states ? "" : ".$wrt"

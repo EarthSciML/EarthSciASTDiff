@@ -1,0 +1,366 @@
+{
+  "esm": "1.1.0",
+  "metadata": {
+    "name": "ProductReductionScan",
+    "description": "Product reductions whose derivatives can read prefix and suffix scans (spec §3.5.1): an observed act[k] = Π_i m[k,i]^1.5 under a guard on a parameter on[k] that is off in the second level (the guarded exclusion stays inline), a product with a zero factor (i = 2) read by two states y and z of one component (one shared pair of scans), a shifted product under ifelse(k > 1, ·, 1) whose inactive branch would read m[0, i] (the band clips the range before scan extraction), and a sliding window k <= i <= k + 1 (its own filter: the inline exclusion product)."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 3
+    },
+    "ion": {
+      "kind": "interval",
+      "size": 4
+    }
+  },
+  "models": {
+    "ProductReductionScan": {
+      "variables": {
+        "m": {
+          "type": "unknown",
+          "shape": [
+            "lev",
+            "ion"
+          ],
+          "default": 0.5
+        },
+        "y": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ],
+          "default": 0.0
+        },
+        "z": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ],
+          "default": 0.0
+        },
+        "act": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ]
+        },
+        "on": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "act",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "ifelse",
+              "args": [
+                {
+                  "op": ">",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "on",
+                        "k"
+                      ]
+                    },
+                    0.5
+                  ]
+                },
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [],
+                  "ranges": {
+                    "i": {
+                      "from": "ion"
+                    }
+                  },
+                  "expr": {
+                    "op": "^",
+                    "args": [
+                      {
+                        "op": "index",
+                        "args": [
+                          "m",
+                          "k",
+                          "i"
+                        ]
+                      },
+                      1.5
+                    ]
+                  },
+                  "reduce": "*"
+                },
+                1
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "m"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k",
+              "c"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              },
+              "c": {
+                "from": "ion"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                -0.1,
+                {
+                  "op": "index",
+                  "args": [
+                    "act",
+                    "k"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "m",
+                    "k",
+                    "c"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "y"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "faq",
+              "args": [],
+              "output_idx": [],
+              "ranges": {
+                "i": {
+                  "from": "ion"
+                }
+              },
+              "expr": {
+                "op": "*",
+                "args": [
+                  {
+                    "op": "index",
+                    "args": [
+                      "m",
+                      "k",
+                      "i"
+                    ]
+                  },
+                  {
+                    "op": "-",
+                    "args": [
+                      "i",
+                      2
+                    ]
+                  }
+                ]
+              },
+              "reduce": "*"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "z"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    2,
+                    {
+                      "op": "faq",
+                      "args": [],
+                      "output_idx": [],
+                      "ranges": {
+                        "i": {
+                          "from": "ion"
+                        }
+                      },
+                      "expr": {
+                        "op": "*",
+                        "args": [
+                          {
+                            "op": "index",
+                            "args": [
+                              "m",
+                              "k",
+                              "i"
+                            ]
+                          },
+                          {
+                            "op": "-",
+                            "args": [
+                              "i",
+                              2
+                            ]
+                          }
+                        ]
+                      },
+                      "reduce": "*"
+                    }
+                  ]
+                },
+                {
+                  "op": "ifelse",
+                  "args": [
+                    {
+                      "op": ">",
+                      "args": [
+                        "k",
+                        1
+                      ]
+                    },
+                    {
+                      "op": "faq",
+                      "args": [],
+                      "output_idx": [],
+                      "ranges": {
+                        "i": {
+                          "from": "ion"
+                        }
+                      },
+                      "expr": {
+                        "op": "index",
+                        "args": [
+                          "m",
+                          {
+                            "op": "-",
+                            "args": [
+                              "k",
+                              1
+                            ]
+                          },
+                          "i"
+                        ]
+                      },
+                      "reduce": "*"
+                    },
+                    1
+                  ]
+                },
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [],
+                  "ranges": {
+                    "i": {
+                      "from": "ion"
+                    }
+                  },
+                  "expr": {
+                    "op": "index",
+                    "args": [
+                      "m",
+                      "k",
+                      "i"
+                    ]
+                  },
+                  "reduce": "*",
+                  "filter": {
+                    "op": "and",
+                    "args": [
+                      {
+                        "op": "<=",
+                        "args": [
+                          "k",
+                          "i"
+                        ]
+                      },
+                      {
+                        "op": "<=",
+                        "args": [
+                          "i",
+                          {
+                            "op": "+",
+                            "args": [
+                              "k",
+                              1
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

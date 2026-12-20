@@ -820,8 +820,10 @@ end
 # lay a flattened source out as its component tree, carry the source's
 # `domain` and the `data_sources` its data-fed parameters name, and settle the
 # `esm` version. Every derived document ends here, so the documents of one
-# source agree on its layout, its time origin and its data inputs.
+# source agree on its layout, its time origin and its data inputs. The
+# exclusion products are read from scans first (§3.5.1, scans.jl).
 function _finish_derived!(doc, sv::SysView, derived::String)
+    _product_scans!(doc["models"][derived], get(doc, "index_sets", nothing))
     _component_tree!(doc, sv, derived)
     _operators_blocks!(doc, sv)
     _domain!(doc, sv.domain)

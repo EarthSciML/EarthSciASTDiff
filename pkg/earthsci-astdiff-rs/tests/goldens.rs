@@ -16,7 +16,7 @@ use common::docvals::doc_jacobian;
 use common::{load, root};
 
 /// Every fixture with a band golden (the reference writes them all).
-const NAMES: [&str; 18] = [
+const NAMES: [&str; 19] = [
     "bd_chem",
     "adv_interior",
     "contracted_ops",
@@ -35,6 +35,7 @@ const NAMES: [&str; 18] = [
     "array_ifelse_cells",
     "elementwise_quotient",
     "faq_elementwise",
+    "product_reduction_scan",
 ];
 /// Per-(fixture, axis) goldens beyond the states axis: `<name>.<axis>.*`
 /// (`wrt = time`, spec §4.2; `wrt = forcing` / `parameters`, spec §4.3).
@@ -177,11 +178,17 @@ fn evaldoc_goldens() {
         let entries = jacobian_bands(&file, None, Wrt::States).unwrap();
         let (doc, names) = evaluation_document(&sv, &entries, true, 12).unwrap();
         assert_eq!(names.len(), entries.len());
-        let ev = golden(&format!("{name}.evaldoc.json"));
+        // Rust keeps this fixture's exclusions inline for cell-program lowering.
+        let stem = if name == "product_reduction_scan" {
+            "product_reduction_scan.inline"
+        } else {
+            name
+        };
+        let ev = golden(&format!("{stem}.evaldoc.json"));
         assert_eq!(stable_json(&doc), ev, "evaldoc golden diverges: {name}");
         // without hoisting; no `-nocse` golden means nothing to hoist
         let (doc0, _) = evaluation_document(&sv, &entries, false, 12).unwrap();
-        let ev0 = golden_or(&format!("{name}.evaldoc-nocse.json"), ev);
+        let ev0 = golden_or(&format!("{stem}.evaldoc-nocse.json"), ev);
         assert_eq!(
             stable_json(&doc0),
             ev0,

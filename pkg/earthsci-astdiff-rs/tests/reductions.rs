@@ -596,3 +596,38 @@ impl ToExpr for Value {
         serde_json::from_value(self.clone()).unwrap()
     }
 }
+
+#[test]
+fn product_exclusions_compile_for_column_cells() {
+    // Each row depends on the whole z column at its own x cell. A scan pair
+    // would introduce a reverse window when the lane rewriter reads it.
+    let product = faq(
+        &[],
+        &[("j", 1, 4)],
+        idx("u", &[json!("k"), json!("j")]),
+        json!({"reduce": "*"}),
+    );
+    let file = doc(
+        faq(
+            &["k", "i"],
+            &[("k", 1, 5), ("i", 1, 4)],
+            neg(product),
+            json!({}),
+        ),
+        Doc {
+            nz: 4,
+            ushape: vec!["x", "z"],
+            ..Doc::default()
+        },
+    );
+    let sv = sysview(&file, None).unwrap();
+    let entries = jacobian_bands(&file, None, Wrt::States).unwrap();
+    let (derived, _) = earthsci_astdiff::evaluation_document(&sv, &entries, true, 12).unwrap();
+    let derived = earthsci_ast::load_document(&derived).unwrap();
+    let opts = ProblemOptions {
+        compiler: Some(earthsci_ast::Compiler::Native),
+        ..Default::default()
+    };
+    let program = rhs_program(&esm_problem(&derived, (0.0, 1.0), opts).unwrap()).unwrap();
+    program.cell_program(&["x".into()], 2).unwrap();
+}

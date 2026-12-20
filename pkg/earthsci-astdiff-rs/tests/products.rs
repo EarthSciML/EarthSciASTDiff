@@ -24,7 +24,7 @@ use common::{load, root};
 const SS: (Wrt, Wrt) = (Wrt::States, Wrt::States);
 
 /// Every axis with a value golden (spec §9.6).
-const PRODUCT_AXES: [(&str, Wrt); 26] = [
+const PRODUCT_AXES: [(&str, Wrt); 27] = [
     ("bd_chem", Wrt::States),
     ("adv_interior", Wrt::States),
     ("contracted_ops", Wrt::States),
@@ -51,6 +51,7 @@ const PRODUCT_AXES: [(&str, Wrt); 26] = [
     ("gated_column", Wrt::States),
     ("guarded_quotient", Wrt::States),
     ("product_support_hoisted", Wrt::States),
+    ("product_reduction_scan", Wrt::States),
 ];
 
 const SECOND_ORDER: [(&str, (Wrt, Wrt)); 23] = [
@@ -111,12 +112,17 @@ fn product_goldens() {
         let sv = sysview(&file, None).unwrap();
         let (doc, _) = jvp_document_view(&sv, wrt, &opts).unwrap();
         let tag = axistag(wrt);
-        let want = golden(&format!("{name}{tag}.jvp.evaldoc.json"));
+        let stem = if name == "product_reduction_scan" {
+            "product_reduction_scan.inline"
+        } else {
+            name
+        };
+        let want = golden(&format!("{stem}{tag}.jvp.evaldoc.json"));
         assert_eq!(stable_json(&doc), want, "jvp golden diverges: {name}{tag}");
         let (doc, _) = vjp_document_view(&sv, wrt, &opts).unwrap();
         assert_eq!(
             stable_json(&doc),
-            golden(&format!("{name}{tag}.vjp.evaldoc.json")),
+            golden(&format!("{stem}{tag}.vjp.evaldoc.json")),
             "vjp golden diverges: {name}{tag}"
         );
     }

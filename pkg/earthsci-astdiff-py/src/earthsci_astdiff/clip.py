@@ -108,8 +108,11 @@ def _subtract_box(out, box, cut):
         rest[k] = (lo, hi)
 
 
-def visible_regions(boxes):
-    """The portions of each makearray region that survive later assignments."""
+def visible_regions(boxes, *, whole_only=False):
+    """The portions of each makearray region that survive later assignments.
+
+    With whole_only, a region is kept only if it survives in full.
+    """
     live = [k for k, box in enumerate(boxes) if all(lo <= hi for lo, hi in box)]
     visible = [[] for _ in boxes]
     if not live:
@@ -132,6 +135,11 @@ def visible_regions(boxes):
             j = live[i]
             if j <= k:
                 continue
+            if whole_only:
+                if any(a[1] < b[0] or b[1] < a[0] for a, b in zip(boxes[k], boxes[j], strict=True)):
+                    continue
+                pieces = []
+                break
             remainder = []
             for box in pieces:
                 _subtract_box(remainder, box, boxes[j])

@@ -60,6 +60,7 @@ PRODUCT_AXES = (
     ("gated_column", "states"),
     ("guarded_quotient", "states"),
     ("product_support_hoisted", "states"),
+    ("product_reduction_scan", "states"),
 )
 
 

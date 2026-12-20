@@ -1016,7 +1016,11 @@ def _finish_derived(doc: dict, sv, derived: str) -> dict:
     source out as its component tree, carry the source's ``domain`` and the
     ``data_sources`` its data-fed parameters name, and settle the ``esm``
     version. Every derived document ends here, so the documents of one source
-    agree on its layout, its time origin and its data inputs."""
+    agree on its layout, its time origin and its data inputs. The exclusion
+    products are read from scans first (§3.5.1)."""
+    from .scans import product_scans
+
+    product_scans(doc["models"][derived], doc.get("index_sets"))
     _component_tree(doc, sv, derived)
     _domain(doc, sv.domain)
     _data_sources(doc, sv)
