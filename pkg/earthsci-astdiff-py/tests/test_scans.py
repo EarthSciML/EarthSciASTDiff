@@ -1,3 +1,5 @@
+import copy
+
 from earthsci_astdiff.scans import _walk, product_scans
 
 
@@ -36,6 +38,26 @@ def test_scan_keeps_inferred_output_index_bound():
     assert not rewrite(faq(["k"], {"j": [1, 16]}, body))["variables"]
     lhs = faq(["k"], {"k": [1, 16]}, {"op": "index", "args": ["obs", "k"]})
     assert not rewrite(faq([], {"j": [1, 16]}, body), lhs)["variables"]
+
+
+def test_scan_visits_makearray_interior_before_disjoint_boundary():
+    body = product("j")
+    body["expr"] = {"op": "index", "args": ["m", "i"]}
+    interior = faq(["j"], {"j": [1, 15]}, body)
+
+    def assemble(*bounds):
+        return {
+            "op": "makearray",
+            "args": [],
+            "regions": [[[1, 15]], *([b] for b in bounds)],
+            "values": [copy.deepcopy(interior), *([0] * len(bounds))],
+        }
+
+    assert len(rewrite(assemble([16, 16]))["variables"]) == 2
+    assert not rewrite(assemble([15, 15], [16, 16]))["variables"]
+    assert len(rewrite(assemble([16, 16], [8, 7]))["variables"]) == 2
+    assert not rewrite(assemble(["lo", "hi"]))["variables"]
+    assert not rewrite({"op": "index", "args": [assemble([16, 16]), 16]})["variables"]
 
 
 def test_scan_leaves_binders_inside_short_circuit_operands_inline():

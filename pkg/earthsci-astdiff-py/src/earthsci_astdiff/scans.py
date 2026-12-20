@@ -18,6 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from .clip import visible_regions
 from .expr_helpers import stable_json
 
 _FIELDS = ("args", "expr", "filter", "values")
@@ -72,7 +73,7 @@ def product_scans(model: dict, index_sets: dict | None) -> None:
     for eq in eqs:
         owner = _owner_scope(eq.get("lhs"))
         if owner is not None:
-            _walk(copy.deepcopy(eq.get("rhs")), [], owner, isets, found)
+            _walk(copy.deepcopy(eq.get("rhs")), [], owner, isets, found, whole_rhs=True)
     variables = model.get("variables")
     taken = set(variables) if isinstance(variables, dict) else set()
     taken |= set(isets)
@@ -100,7 +101,7 @@ def product_scans(model: dict, index_sets: dict | None) -> None:
     for eq in eqs:
         owner = _owner_scope(eq.get("lhs"))
         if owner is not None and "rhs" in eq:
-            r = _walk(eq["rhs"], [], owner, isets, rewrite)
+            r = _walk(eq["rhs"], [], owner, isets, rewrite, whole_rhs=True)
             if r is not None:
                 eq["rhs"] = {"op": "*", "args": r}
     if isinstance(variables, dict):
@@ -151,7 +152,9 @@ def _reads(ln: str, rn: str, d: list, x, xoff: int) -> list:
     return [{"op": "index", "args": [nm, *pos, _position(x, xoff)]} for nm in (ln, rn)]
 
 
-def _walk(x, sc: list[_Binder], owner: str, isets: dict, visit: Callable) -> list | None:
+def _walk(
+    x, sc: list[_Binder], owner: str, isets: dict, visit: Callable, *, whole_rhs=False
+) -> list | None:
     """Walk ``x`` in scope ``sc``. ``visit`` sees every exclusion product that
     qualifies and returns the reads that replace it, if any; ``_walk`` returns
     those reads when ``x`` itself is replaced, for its parent to splice into a
@@ -185,8 +188,7 @@ def _walk(x, sc: list[_Binder], owner: str, isets: dict, visit: Callable) -> lis
         if isinstance(a, list) and len(a) == 3:
             _child(a, 0, sc, owner, isets, visit)
     elif op == "makearray":
-        # Earlier regions may be overwritten. The last nonempty region has
-        # no such clipping, and its own faq supplies any row/split ranges.
+        # Visit only whole regions, so a region's faq runs over all its ranges.
         vs, rs = x.get("values"), x.get("regions")
         if (
             not sc
@@ -194,9 +196,22 @@ def _walk(x, sc: list[_Binder], owner: str, isets: dict, visit: Callable) -> lis
             and isinstance(rs, list)
             and len(vs) == len(rs)
             and vs
-            and _nonempty_region(rs[-1])
+            and isinstance(rs[-1], list)
         ):
-            _child(vs, len(vs) - 1, sc, owner, isets, visit)
+            rank = len(rs[-1])
+            # Unknown bounds may overwrite any earlier region. An embedded
+            # makearray may be read at selected cells, so keep its last-value rule.
+            start = len(rs)
+            while start and _region(rs[start - 1], rank):
+                start -= 1
+                if not whole_rhs:
+                    break
+            # A leading scalar fill can neither contain a scan nor clip later values.
+            while start < len(vs) and not isinstance(vs[start], dict):
+                start += 1
+            for k, pieces in enumerate(visible_regions(rs[start:], whole_only=True), start):
+                if pieces:
+                    _child(vs, k, sc, owner, isets, visit)
     elif op in ("and", "or"):
         a = x.get("args")
         if isinstance(a, list) and a:
@@ -235,9 +250,11 @@ def _binder(m: dict) -> _Binder:
     return _Binder(names, ranges)
 
 
-def _nonempty_region(r) -> bool:
-    return isinstance(r, list) and all(
-        isinstance(a, list) and len(a) == 2 and all(map(_is_int, a)) and a[0] <= a[1] for a in r
+def _region(r, rank: int) -> bool:
+    return (
+        isinstance(r, list)
+        and len(r) == rank
+        and all(isinstance(a, list) and len(a) == 2 and all(map(_is_int, a)) for a in r)
     )
 
 

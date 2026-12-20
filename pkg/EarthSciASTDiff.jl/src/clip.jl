@@ -44,9 +44,10 @@ function _subtract_box!(out, box, cut)
 end
 
 # The portions of each makearray region that survive later assignments.
+# With whole_only, a region is kept only if it survives in full.
 # Sweep by starts on the axis with the most distinct starts, so disjoint
 # slices do not compare with every other region.
-function _visible_regions(boxes)
+function _visible_regions(boxes; whole_only = false)
     live = [k for k in eachindex(boxes) if all(((lo, hi),) -> lo <= hi, boxes[k])]
     visible = [eltype(boxes)[] for _ in boxes]
     isempty(live) && return visible
@@ -66,6 +67,11 @@ function _visible_regions(boxes)
         for i in last_hit:-1:first_hit
             j = live[i]
             j > k || continue
+            if whole_only
+                all(((a, b),) -> a[1] <= b[2] && b[1] <= a[2], zip(boxes[k], boxes[j])) || continue
+                empty!(pieces)
+                break
+            end
             remainder = eltype(boxes)[]
             for box in pieces
                 _subtract_box!(remainder, box, boxes[j])

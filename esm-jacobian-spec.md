@@ -620,10 +620,12 @@ Walking it keeps the *binders* around the current node (every enclosing
 keys in code-point order). It enters only unfiltered, unjoined `faq`
 bodies whose bound names all have known, nonempty interval ranges.
 It walks the predicate of an `ifelse` and the first operand of `and` or
-`or`. Their conditional operands stay inline. It enters only the last
-value of a `makearray` outside any `faq` binder, when its region has
-explicit nonempty integer bounds. The last region cannot be overwritten
-by another region. The walk does not enter `apply_operator` or
+`or`. Their conditional operands stay inline. For a `makearray` that is
+the entire right-hand side, it enters values whose regions have explicit
+nonempty integer bounds and are disjoint from every later nonempty region.
+Unknown later bounds prevent this proof. For an embedded `makearray`
+outside any `faq` binder it visits only the last value, when that region
+has explicit nonempty integer bounds. The walk does not enter `apply_operator` or
 `apply_expression_template` nodes. A node is an *exclusion product* when it
 is a `faq` with `reduce: "*"`, no `semiring` and no `join`, an empty or
 absent `output_idx`, exactly one range `c_p` and a `filter` that is exactly

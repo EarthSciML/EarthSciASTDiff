@@ -52,7 +52,7 @@ function _product_scans!(model, index_sets)
     for eq in eqs
         owner = _scan_owner(get(eq, "lhs", nothing))
         owner === nothing && continue
-        _scan_walk(deepcopy(get(eq, "rhs", nothing)), _ScanBinder[], owner, isets, found)
+        _scan_walk(deepcopy(get(eq, "rhs", nothing)), _ScanBinder[], owner, isets, found; whole_rhs = true)
     end
     vars = get(model, "variables", nothing)
     taken = Set{String}(vars isa AbstractDict ? String.(collect(keys(vars))) : String[])
@@ -80,7 +80,7 @@ function _product_scans!(model, index_sets)
         haskey(eq, "rhs") || continue
         owner = _scan_owner(get(eq, "lhs", nothing))
         owner === nothing && continue
-        r = _scan_walk(eq["rhs"], _ScanBinder[], owner, isets, rewrite)
+        r = _scan_walk(eq["rhs"], _ScanBinder[], owner, isets, rewrite; whole_rhs = true)
         r === nothing || (eq["rhs"] = OrderedDict{String, Any}("op" => "*", "args" => r))
     end
     on = sort!(collect(keys(out)))
@@ -139,7 +139,7 @@ end
 # and returns the reads that replace it, if any; the walk returns those reads
 # when `x` itself is replaced, for its parent to splice into a `*` (or wrap in
 # one).
-function _scan_walk(x, sc::Vector{_ScanBinder}, owner, isets, visit)
+function _scan_walk(x, sc::Vector{_ScanBinder}, owner, isets, visit; whole_rhs = false)
     x isa AbstractDict || return nothing
     op = get(x, "op", nothing)
     op isa AbstractString || return nothing
@@ -168,13 +168,27 @@ function _scan_walk(x, sc::Vector{_ScanBinder}, owner, isets, visit)
             _scan_child!(a, 1, sc, owner, isets, visit)
         end
     elseif op == "makearray"
-        # Earlier regions may be overwritten. The last nonempty region has
-        # no such clipping, and its own faq supplies any row/split ranges.
+        # Visit only whole regions, so a region's faq runs over all its ranges.
         vs = get(x, "values", nothing)
         rs = get(x, "regions", nothing)
         if isempty(sc) && vs isa AbstractVector && rs isa AbstractVector &&
-                !isempty(vs) && length(vs) == length(rs) && _scan_nonempty_region(last(rs))
-            _scan_child!(vs, lastindex(vs), sc, owner, isets, visit)
+                !isempty(vs) && length(vs) == length(rs) && last(rs) isa AbstractVector
+            rank = length(last(rs))
+            # Unknown bounds may overwrite any earlier region. An embedded
+            # makearray may be read at selected cells, so keep its last-value rule.
+            start = lastindex(rs) + 1
+            while start > firstindex(rs) && _scan_region(rs[start - 1], rank)
+                start -= 1
+                whole_rhs || break
+            end
+            # A leading scalar fill can neither contain a scan nor clip later values.
+            while start <= lastindex(vs) && !(vs[start] isa AbstractDict)
+                start += 1
+            end
+            visible = _visible_regions(view(rs, start:lastindex(rs)); whole_only = true)
+            for (k, pieces) in enumerate(visible)
+                isempty(pieces) || _scan_child!(vs, start + k - 1, sc, owner, isets, visit)
+            end
         end
     elseif op in ("and", "or")
         a = get(x, "args", nothing)
@@ -223,9 +237,9 @@ function _scan_binder(m)
     return _ScanBinder(names, ranges)
 end
 
-_scan_nonempty_region(r) = r isa AbstractVector && all(
+_scan_region(r, rank) = r isa AbstractVector && length(r) == rank && all(
     a -> a isa AbstractVector && length(a) == 2 &&
-        _scan_int(a[1]) && _scan_int(a[2]) && a[1] <= a[2], r,
+        _scan_int(a[1]) && _scan_int(a[2]), r,
 )
 
 # The integer interval a range spans: `[lo, hi]`, or `{"from": S}` of a set

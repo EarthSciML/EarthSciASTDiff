@@ -33,6 +33,21 @@ using EarthSciASTDiff: _product_scans!
         lhs = faq(["k"], Dict("k" => [1, 16]), node("index", "obs", "k"))
         @test scans(faq(String[], Dict("j" => [1, 16]), body); lhs) == 0
     end
+    @testset "makearray interior followed by a boundary" begin
+        body = product("j")
+        body["expr"] = node("index", "m", "i")
+        interior = faq(["j"], Dict("j" => [1, 15]), body)
+        assemble(bounds...) = Dict{String, Any}(
+            "op" => "makearray", "args" => Any[],
+            "regions" => [[[1, 15]], ([collect(b)] for b in bounds)...],
+            "values" => Any[deepcopy(interior), zeros(length(bounds))...],
+        )
+        @test scans(assemble((16, 16))) == 2
+        @test scans(assemble((15, 15), (16, 16))) == 0
+        @test scans(assemble((16, 16), (8, 7))) == 2
+        @test scans(assemble(("lo", "hi"))) == 0
+        @test scans(node("index", assemble((16, 16)), 16)) == 0
+    end
     @testset "short-circuit operand binds its own split" begin
         later = node(">", faq(String[], Dict("j" => [1, 16]), product("j"); reduce = "+"), 0)
         @test scans(node("and", node(">", "k", 0), later)) == 0
