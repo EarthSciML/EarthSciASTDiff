@@ -31,6 +31,8 @@ pub mod system;
 pub use bands::{bands, merge_bands, normalize_band, Band, BandError, Ctx};
 pub use branches::{canon_lits, simp, simplify_branches};
 pub use clip::{clip_regions, clip_summands, RIdx};
+/// The EarthSciAST crate used by this crate's public APIs.
+pub use earthsci_ast;
 pub use emit::{
     block_diagonal_lu, block_diagonal_plan, cell_block_lu, cell_blocks, column_block_plan,
     column_lines, cse_templates, detect_structure, detect_structure_along, detect_structure_with,

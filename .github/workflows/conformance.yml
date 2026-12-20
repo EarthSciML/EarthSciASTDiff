@@ -30,6 +30,11 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      minimum-latest:
+        description: Minimum published EarthSciAST version the latest leg must test in each binding
+        type: string
+        default: ''
 
 concurrency:
   group: conformance-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
@@ -53,7 +58,14 @@ jobs:
           python-version: "3.12"
       - run: python scripts/earthsci-ast-versions.py --self-test
       - id: versions
-        run: python scripts/earthsci-ast-versions.py --github-output
+        env:
+          MINIMUM_LATEST: ${{ inputs.minimum-latest }}
+        run: |
+          args=(--github-output)
+          if [ -n "$MINIMUM_LATEST" ]; then
+            args+=(--minimum-latest "$MINIMUM_LATEST")
+          fi
+          python scripts/earthsci-ast-versions.py "${args[@]}"
 
   bindings:
     needs: resolve

@@ -196,6 +196,15 @@ jobs:
             cargo update -p earthsci-ast --precise "$EARTHSCI_AST_VERSION"
             cargo tree -i earthsci-ast -e normal --depth 0
             cargo test --locked
+            # A separate lockfile exercises the re-export from a consumer crate.
+            export CARGO_TARGET_DIR="$PWD/target"
+            cd ../../tests/rust-downstream
+            cargo update -p earthsci-ast --precise "$EARTHSCI_AST_VERSION"
+            features=()
+            if [[ "$EARTHSCI_AST_VERSION" != 0.21.* ]]; then
+              features=(--features power-lowering)
+            fi
+            cargo test --locked "${features[@]}"
             exit 0
           fi
           python3 ../../scripts/earthsci-ast-versions.py --admit-checkout ../../../EarthSciAST
