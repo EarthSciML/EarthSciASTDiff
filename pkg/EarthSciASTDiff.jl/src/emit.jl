@@ -141,11 +141,12 @@ when every coupling stays inside one cell of those axes ([`cell_blocks`](@ref)),
 the class and plan [`detect_structure`](@ref) and
 [`plan_factorization`](@ref) give with the same `cell_axes`.
 
-The flattened form builds its model from the system, keeping each data-fed
-parameter's `data` rules (esm-jacobian-spec.md §8.1), so it also declares the
-`data_sources` entries they name. A `FlattenedSystem` carries none: pass the
-flattened document's as `data_sources` when its parameters read data; a named
-source that is not found is a `BandError`.
+The flattened form lays out scoped variables and their equations in the
+source's component tree (esm-jacobian-spec.md §8.1). The aggregate Jacobian
+is under `name`, which must differ from the source's top-level component
+names. The document keeps each data-fed parameter's `data` rules and declares
+the `data_sources` entries they name. Pass the source document's `data_sources`
+when its parameters read data. A missing named source raises a `BandError`.
 """
 function jacobian_document(
         file::EarthSciAST.EsmFile, model_name; wrt = :states, forcing = nothing,
@@ -169,6 +170,7 @@ function jacobian_document(
     )
     sv = _with_parameters(sysview(flat; data_sources = data_sources), parameters)
     doc = _base_document(sv, String(name))
+    _component_tree!(doc, sv, String(name))
     _attach_jacobians!(
         doc, sv, String(name); wrt = wrt, forcing = forcing,
         cse = cse, cse_min_nodes = cse_min_nodes, column_axis = column_axis, cell_axes = cell_axes

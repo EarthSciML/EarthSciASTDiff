@@ -115,7 +115,8 @@ end
     # the model keeps the data rules, so the document declares their sources
     doc = jacobian_document(flat; data_sources = file.data_sources)
     @test sort!(collect(keys(doc["data_sources"]))) == ["EMIS", "MET"]
-    @test doc["models"]["Flattened"]["variables"]["Chem.T"]["update"]["source"] == "MET"
+    @test doc["models"]["Chem"]["variables"]["T"]["update"]["source"] == "MET"
+    @test only(doc["models"]["Box"]["equations"])["lhs"]["args"] == ["Box.S"]
     # it loads (every source a rule names is declared) once the draft
     # `jacobians` block, which EarthSciAST does not read, is set aside
     @test EarthSciAST.load_string(stable_json(delete!(copy(doc), "jacobians"))) isa
