@@ -31,10 +31,11 @@ const _REFS_DOC = """
      {"lhs": {"op": "D", "args": ["y"], "wrt": "t"},
       "rhs": {"op": "-", "args": [
         {"op": "apply_expression_template", "args": [], "name": "rate", "bindings": {"A": "k", "E": 50}},
-        {"op": "apply_expression_template", "args": [], "name": "linear",
-         "bindings": {"table": {"op": "const", "args": [], "value": [1.0, 3.0, 2.0]},
-                      "axis": {"op": "const", "args": [], "value": [0.0, 1.0, 2.0]},
-                      "x": {"op": "*", "args": ["x", "y"]}, "n": 3}}]}}]}}}
+        {"op": "*", "args": ["k",
+          {"op": "apply_expression_template", "args": [], "name": "linear",
+           "bindings": {"table": {"op": "const", "args": [], "value": [1.0, 3.0, 2.0]},
+                        "axis": {"op": "const", "args": [], "value": [0.0, 1.0, 2.0]},
+                        "x": {"op": "*", "args": ["x", "y"]}, "n": 3}}]}]}}]}}}
 """
 
 _nrefs(x) = x isa AbstractDict ?
@@ -97,6 +98,79 @@ end
     back = EarthSciAST.flatten(EarthSciAST.load_string(stable_json(doc)))
     @test all(f -> haskey(back.state_variables, "JacobianEval.$f"), fields)
     @test !isempty(back.template_registry)
+end
+
+# The same system with the `linear` lookup's table and axis declared once, as
+# array observeds defined by a constant, and bound by name.
+const _NAMED_TABLE_DOC = replace(
+    _REFS_DOC,
+    "\"variables\": {\"x\"" => "\"variables\": {\"tab\": {\"type\": \"unknown\", \"shape\": [\"kt\"]},\n" *
+        "                 \"ax\": {\"type\": \"unknown\", \"shape\": [\"kt\"]},\n                 \"x\"",
+    "\"equations\": [" => "\"equations\": [\n" *
+        "     {\"lhs\": \"tab\", \"rhs\": {\"op\": \"const\", \"args\": [], \"value\": [1.0, 3.0, 2.0]}},\n" *
+        "     {\"lhs\": \"ax\", \"rhs\": {\"op\": \"const\", \"args\": [], \"value\": [0.0, 1.0, 2.0]}},",
+    "{\"table\": {\"op\": \"const\", \"args\": [], \"value\": [1.0, 3.0, 2.0]}," => "{\"table\": \"tab\",",
+    "\"axis\": {\"op\": \"const\", \"args\": [], \"value\": [0.0, 1.0, 2.0]}," => "\"axis\": \"ax\",",
+    "\"metadata\": {\"name\": \"Refs\"}," => "\"metadata\": {\"name\": \"Refs\"},\n \"index_sets\": {\"kt\": {\"kind\": \"interval\", \"size\": 3}},",
+)
+
+# Every `const` array node under `x`, as its value.
+_const_arrays(x) = x isa AbstractDict ?
+    (
+        get(x, "op", nothing) == "const" && get(x, "value", nothing) isa AbstractVector ? Any[x["value"]] :
+        reduce(vcat, (_const_arrays(v) for v in values(x)); init = Any[])
+    ) :
+    x isa AbstractVector ? reduce(vcat, (_const_arrays(v) for v in x); init = Any[]) : Any[]
+# The `bindings` of every operator reference under `x`.
+_ref_bindings(x) = x isa AbstractDict ?
+    vcat(
+        get(x, "op", nothing) == "apply_operator" ? Any[x["bindings"]] : Any[],
+        reduce(vcat, (_ref_bindings(v) for v in values(x)); init = Any[])
+    ) :
+    x isa AbstractVector ? reduce(vcat, (_ref_bindings(v) for v in x); init = Any[]) : Any[]
+
+@testset "operator references: a named table is defined once in every derived document" begin
+    @test _NAMED_TABLE_DOC != _REFS_DOC
+    flat = EarthSciAST.flatten(EarthSciAST.load_string(_NAMED_TABLE_DOC))
+    @test haskey(flat.observed_variables, "M.tab")
+    docs = Any[
+        first(evaluation_document(flat; wrt = :states)),
+        first(evaluation_document(flat; wrt = :parameters)),
+        first(jvp_document(flat)),
+        first(vjp_document(flat)),
+        first(vjp_document(flat; wrt = :parameters)),
+        first(hvp_document(flat; stages = 1)),
+        first(hvp_document(flat; stages = 1, wrt = (:states, :parameters))),
+    ]
+    nlookups = Int[]
+    for doc in docs
+        # every lookup, the derivatives' included, reads the table and axis by name
+        bs = filter(b -> haskey(b, "table"), _ref_bindings(doc["models"]))
+        push!(nlookups, length(bs))
+        @test !isempty(bs)
+        @test all(b -> b["table"] == "M.tab" && b["axis"] == "M.ax", bs)
+        # The definitions in M hold the expected arrays, with no copies elsewhere.
+        eqs = doc["models"]["M"]["equations"]
+        arrays = _const_arrays(doc["models"])
+        for (name, value) in (("M.tab", [1.0, 3.0, 2.0]), ("M.ax", [0.0, 1.0, 2.0]))
+            @test [eq["rhs"] for eq in eqs if eq["lhs"] == name] ==
+                [Dict("op" => "const", "args" => [], "value" => value)]
+            @test count(==(value), arrays) == 1
+        end
+        # no derived quantity is made of them: a constant has no tangent or cotangent
+        derived = [k for (_, m) in doc["models"] for k in keys(get(m, "variables", Dict()))]
+        @test !any(k -> occursin("_tab", k) || occursin("_ax", k), derived)
+    end
+    # the lookup and its derivative: in every document on the state axis
+    @test all(>=(2), nlookups[[1, 3, 4, 6]])
+    # the Jacobian's values are those of the inline-table system
+    inline = EarthSciAST.flatten(EarthSciAST.load_string(_REFS_DOC))
+    _, _, p, _, _ = tw_build(inline)
+    u = [0.7, 1.9]
+    J = doc_jacobian(flat; u = u, p = p)
+    Ji = doc_jacobian(inline; u = u, p = p)
+    @test J.rownames == Ji.rownames
+    @test Matrix(J.J) == Matrix(Ji.J)
 end
 
 @testset "operator references: array (stencil) definitions, bands composed at the use" begin
