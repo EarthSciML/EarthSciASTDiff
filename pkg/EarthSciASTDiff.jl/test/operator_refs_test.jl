@@ -31,10 +31,11 @@ const _REFS_DOC = """
      {"lhs": {"op": "D", "args": ["y"], "wrt": "t"},
       "rhs": {"op": "-", "args": [
         {"op": "apply_expression_template", "args": [], "name": "rate", "bindings": {"A": "k", "E": 50}},
-        {"op": "apply_expression_template", "args": [], "name": "linear",
-         "bindings": {"table": {"op": "const", "args": [], "value": [1.0, 3.0, 2.0]},
-                      "axis": {"op": "const", "args": [], "value": [0.0, 1.0, 2.0]},
-                      "x": {"op": "*", "args": ["x", "y"]}, "n": 3}}]}}]}}}
+        {"op": "*", "args": ["k",
+          {"op": "apply_expression_template", "args": [], "name": "linear",
+           "bindings": {"table": {"op": "const", "args": [], "value": [1.0, 3.0, 2.0]},
+                        "axis": {"op": "const", "args": [], "value": [0.0, 1.0, 2.0]},
+                        "x": {"op": "*", "args": ["x", "y"]}, "n": 3}}]}]}}]}}}
 """
 
 _nrefs(x) = x isa AbstractDict ?
@@ -146,11 +147,16 @@ _ref_bindings(x) = x isa AbstractDict ?
         # every lookup, the derivatives' included, reads the table and axis by name
         bs = filter(b -> haskey(b, "table"), _ref_bindings(doc["models"]))
         push!(nlookups, length(bs))
+        @test !isempty(bs)
         @test all(b -> b["table"] == "M.tab" && b["axis"] == "M.ax", bs)
-        # and a document that looks the table up writes it once, as its definition
+        # The definitions in M hold the expected arrays, with no copies elsewhere.
+        eqs = doc["models"]["M"]["equations"]
         arrays = _const_arrays(doc["models"])
-        @test count(==(Any[1.0, 3.0, 2.0]), arrays) == (isempty(bs) ? 0 : 1)
-        @test count(==(Any[0.0, 1.0, 2.0]), arrays) == (isempty(bs) ? 0 : 1)
+        for (name, value) in (("M.tab", [1.0, 3.0, 2.0]), ("M.ax", [0.0, 1.0, 2.0]))
+            @test [eq["rhs"] for eq in eqs if eq["lhs"] == name] ==
+                [Dict("op" => "const", "args" => [], "value" => value)]
+            @test count(==(value), arrays) == 1
+        end
         # no derived quantity is made of them: a constant has no tangent or cotangent
         derived = [k for (_, m) in doc["models"] for k in keys(get(m, "variables", Dict()))]
         @test !any(k -> occursin("_tab", k) || occursin("_ax", k), derived)
