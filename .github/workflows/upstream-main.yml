@@ -38,7 +38,20 @@ permissions:
   contents: read
 
 jobs:
+  # Holds a pull request's CI until a reviewer of the `pr-ci` environment
+  # (normally codebot, once it has reviewed the commit) approves the run.
+  approve:
+    name: CI approval (Upstream)
+    runs-on: ubuntu-latest
+    permissions: {}
+    environment:
+      name: ${{ github.event_name == 'pull_request' && 'pr-ci' || '' }}   # only pull requests wait
+      deployment: false
+    steps:
+      - run: echo "CI approved"
+
   bindings:
+    needs: approve
     uses: ./.github/workflows/bindings.yml
     with:
       upstream: true
