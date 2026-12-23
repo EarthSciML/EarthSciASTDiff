@@ -36,17 +36,21 @@ jobs:
   # Holds a pull request's CI until a reviewer of the `pr-ci` environment
   # (normally codebot, once it has reviewed the commit) approves the run.
   approve:
+    if: github.event_name == 'pull_request'
     name: CI approval (docs)
     runs-on: ubuntu-latest
     permissions: {}
     environment:
-      name: ${{ github.event_name == 'pull_request' && 'pr-ci' || '' }}   # only pull requests wait
+      name: pr-ci
       deployment: false
     steps:
       - run: echo "CI approved"
 
   plan:
     needs: approve
+    if: >-
+      ${{ !cancelled() && (needs.approve.result == 'success' ||
+      (github.event_name != 'pull_request' && needs.approve.result == 'skipped')) }}
     runs-on: ubuntu-latest
     outputs:
       bindings: ${{ steps.plan.outputs.bindings }}
@@ -67,7 +71,7 @@ jobs:
 
   extract:
     needs: plan
-    if: needs.plan.outputs.bindings != '[]'
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.bindings != '[]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # A failing binding is reported but does not block the bundle; it renders
