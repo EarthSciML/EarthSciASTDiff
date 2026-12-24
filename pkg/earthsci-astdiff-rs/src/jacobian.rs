@@ -207,7 +207,7 @@ pub fn column_names(columns: &[(String, Vec<i64>)]) -> Vec<String> {
 ///
 /// For an RHS with externally selected working precision, use
 /// [`jacobian_bands_view`] with [`crate::sysview_flat`] of `rhs.flattened()`,
-/// built with power lowering disabled on EarthSciAST 0.22.
+/// built with power lowering disabled on EarthSciAST 0.22 and 0.23.
 pub fn jacobian_bands(
     file: &EsmFile,
     model_name: Option<&str>,

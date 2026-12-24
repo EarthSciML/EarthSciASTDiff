@@ -1,6 +1,6 @@
 name = "EarthSciASTDiff"
 uuid = "8f0c9a34-6c1e-4f7b-9d2a-3e5b7c1d9f42"
-version = "0.9.5"
+version = "0.9.6"
 authors = ["EarthSciML Authors and Contributors"]
 
 [deps]
@@ -15,7 +15,7 @@ SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 # floor only to a published release. EarthSciAST 0.20 gives wrong adjoint
 # gradients, and 0.21.1 fixes a native compilation hang on the reseact adjoint
 # (EarthSciML/EarthSciAST#1078).
-EarthSciAST = "0.21.1, 0.22"
+EarthSciAST = "0.21.1, 0.22, 0.23"
 JSON3 = "1"
 OrderedCollections = "1, 2.0"
 SHA = "0.7, 1"

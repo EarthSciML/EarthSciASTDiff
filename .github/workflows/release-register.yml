@@ -41,7 +41,7 @@ jobs:
     # work with what a user can install.
     uses: ./.github/workflows/conformance.yml
     with:
-      minimum-latest: '0.22'
+      minimum-latest: '0.23'
     secrets: inherit
 
   register-julia:
