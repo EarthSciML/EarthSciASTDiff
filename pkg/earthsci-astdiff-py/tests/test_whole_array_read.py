@@ -95,3 +95,15 @@ def test_refused(case, coefficients, valid_dir):
     file = ea.load_string(json.dumps(d))
     with pytest.raises(DerivativeRuleError, match="`index` of a non-variable array expression"):
         jacobian_bands(file, "M", coefficients=coefficients)
+
+
+def test_local_index_and_narrow_operand_first(valid_dir):
+    d = json.loads((valid_dir / "whole_array_read.esm").read_text())
+    eq = d["models"]["M"]["equations"]
+    eq[5]["rhs"]["expr"] = _op("index", _op("*", "B", "i"), "i")
+    eq[6]["rhs"]["expr"] = _op("index", _op("+", "B", "C"), "i", "k")
+    bands = [serialize_band(e) for e in jacobian_bands(ea.load_string(json.dumps(d)), "M")]
+    assert [(b["row"], b["col_idx"], b["coef"]) for b in bands if b["col"] == "B"] == [
+        ("y", ["i"], "i"),
+        ("z", ["i"], 1),
+    ]

@@ -99,6 +99,7 @@ pub fn inline_observed_aligned(
         op_ranks: HashMap::new(),
         rank_obs,
         scalars,
+        bound: None,
         axes,
         mixed: HashMap::new(),
     };
@@ -141,6 +142,7 @@ struct Fresh<'a> {
     rank_obs: &'a HashMap<String, Expr>,
     /// declared scalars that are not observed
     scalars: &'a HashSet<String>,
+    bound: Option<&'a HashSet<String>>,
     /// variable → its declared index-set names (esm-spec §4.3.4)
     axes: &'a HashMap<String, Vec<String>>,
     /// node → the two ranks some elementwise node in its subtree combines
@@ -892,7 +894,10 @@ fn var_rank<'a>(
     fresh: &mut Fresh<'a>,
     seen: &mut HashSet<String>,
 ) -> Result<usize, InlineError> {
-    if nm == "t" || fresh.scalars.contains(nm) {
+    if nm == "t"
+        || fresh.scalars.contains(nm)
+        || (seen.is_empty() && fresh.bound.is_some_and(|s| s.contains(nm)))
+    {
         return Ok(0);
     }
     if let Some(sh) = fresh.shapes.get(nm) {
@@ -1103,7 +1108,27 @@ fn elementwise_ref<'a>(r: &'a ExpressionNode, fresh: &mut Fresh<'a>) -> Result<b
         }
         ranks.insert(p.clone(), k);
     }
-    scalar_body(&layer, &d.body, &ranks)
+    scalar_definition(&layer, &d, &ranks)
+}
+
+// Each definition belongs to one layer. Only its array parameter ranks vary.
+fn scalar_definition(
+    l: &RefLayer,
+    d: &DefInfo,
+    ranks: &HashMap<String, usize>,
+) -> Result<bool, InlineError> {
+    let key: Vec<_> = d
+        .params
+        .iter()
+        .filter(|p| d.array.contains(*p))
+        .map(|p| ranks.get(p).copied().unwrap_or(0))
+        .collect();
+    if let Some(&result) = d.scalar_bodies.borrow().get(&key) {
+        return Ok(result);
+    }
+    let result = scalar_body(l, &d.body, ranks)?;
+    d.scalar_bodies.borrow_mut().insert(key, result);
+    Ok(result)
 }
 
 /// Whether a definition's body `e` is a scalar when its array parameters have
@@ -1153,7 +1178,7 @@ fn scalar_body(
                     inner.insert(p.clone(), rank(b)?);
                 }
             }
-            if !scalar_body(l, &d.body, &inner)? {
+            if !scalar_definition(l, &d, &inner)? {
                 return Ok(false);
             }
             scalars = value_args(n, &d);
@@ -1213,6 +1238,7 @@ fn read_in_place(
         op_ranks: HashMap::new(),
         rank_obs: fresh.rank_obs,
         scalars: fresh.scalars,
+        bound: Some(scope),
         axes: fresh.axes,
         mixed: HashMap::new(),
     };
@@ -1253,6 +1279,40 @@ fn aligned_idx(
     Ok(out)
 }
 
+/// Find the first full-rank named value operand before aligning narrower ones.
+fn cell_axes<'a>(
+    e: &Expr,
+    fresh: &Fresh<'a>,
+    rank: usize,
+) -> Result<Option<&'a Vec<String>>, InlineError> {
+    let n = match e {
+        Expr::Variable(v) if !fresh.bound.is_some_and(|s| s.contains(v)) => {
+            return Ok(fresh.axes.get(v).filter(|a| a.len() == rank))
+        }
+        Expr::Operator(n) if !ARRAY_FORMS.contains(&n.op.as_str()) => n,
+        _ => return Ok(None),
+    };
+    let args = if crate::operator_refs::is_ref(e) {
+        let layer = crate::operator_refs::current_layer()
+            .ok_or_else(|| InlineError("an operator reference with no registry in scope".into()))?;
+        let d = layer
+            .def(n.name.as_deref().unwrap_or(""))
+            .map_err(|e| InlineError(e.0))?;
+        if d.rank > 0 {
+            return Ok(None);
+        }
+        value_args(n, &d)
+    } else {
+        n.args.iter().collect()
+    };
+    for a in args {
+        if let Some(ax) = cell_axes(a, fresh, rank)? {
+            return Ok(Some(ax));
+        }
+    }
+    Ok(None)
+}
+
 /// `def` (an observed definition of `fresh.obs`) read at the cell `idx`,
 /// spliced under the indices `scope` binds. `name` is the observed it
 /// defines, or `None` ([`read_elementwise`]).
@@ -1263,7 +1323,10 @@ fn gather_cell<'a>(
     scope: &HashSet<String>,
     name: Option<&str>,
 ) -> R {
-    let mut tax = name.and_then(|n| fresh.axes.get(n));
+    let tax = match name {
+        Some(n) => fresh.axes.get(n),
+        None => cell_axes(def, fresh, idx.len())?,
+    };
     let in_place = name.is_none();
     let name = name.unwrap_or("expression");
     // the definition is closed; a name it reads that an index around the
@@ -1272,7 +1335,7 @@ fn gather_cell<'a>(
         .into_iter()
         .filter(|n| scope.contains(n))
         .collect();
-    if !cap.is_empty() {
+    if !in_place && !cap.is_empty() {
         cap.sort();
         let names: Vec<String> = cap.iter().map(|n| format!("`{n}`")).collect();
         return Err(InlineError(format!(
@@ -1291,18 +1354,17 @@ fn gather_cell<'a>(
             )));
         }
     }
-    gather(def, idx, fresh, name, in_place, &mut tax)
+    gather(def, idx, fresh, name, tax)
 }
 
 /// `tax` is the index sets of the observed `name`; an expression written in
-/// place (`in_place`) takes those of its first operand that names them.
+/// place takes those of its first operand that names them.
 fn gather<'a>(
     e: &'a Expr,
     idx: &[Expr],
     fresh: &mut Fresh<'a>,
     name: &str,
-    in_place: bool,
-    tax: &mut Option<&'a Vec<String>>,
+    tax: Option<&'a Vec<String>>,
 ) -> R {
     if !matches!(e, Expr::Variable(_) | Expr::Operator(_)) {
         return Ok(e.clone());
@@ -1326,7 +1388,7 @@ fn gather<'a>(
                 let Some(b) = rn.bindings.as_ref().and_then(|b| b.get(p)) else {
                     continue;
                 };
-                let v = gather(b, idx, fresh, name, in_place, tax)?;
+                let v = gather(b, idx, fresh, name, tax)?;
                 if let Some(nb) = out.bindings.as_mut() {
                     nb.insert(p.clone(), v);
                 }
@@ -1346,13 +1408,8 @@ fn gather<'a>(
             Expr::Variable(v) => fresh.axes.get(v).map(|a| (v, a)),
             _ => None,
         };
-        if let (true, None, Some((_, oax))) = (in_place, &tax, oax) {
-            if oax.len() == idx.len() {
-                *tax = Some(oax);
-            }
-        }
         let mut a = vec![e.clone()];
-        if let (Some(tax), Some((v, oax))) = (*tax, oax) {
+        if let (Some(tax), Some((v, oax))) = (tax, oax) {
             a.extend(aligned_idx(oax, tax, idx, name, v)?);
             return Ok(op("index", a));
         }
@@ -1385,7 +1442,7 @@ fn gather<'a>(
     n.for_each_child(&mut |c: &'a Expr| kids.push(c));
     let mut done = Vec::with_capacity(kids.len());
     for c in kids {
-        done.push(gather(c, idx, fresh, name, in_place, tax)?);
+        done.push(gather(c, idx, fresh, name, tax)?);
     }
     let mut it = done.into_iter();
     Ok(map_expr_children(e, &mut |_c: &Expr| {

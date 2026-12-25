@@ -94,6 +94,7 @@ class _Fresh:
         # is not reused
         self.op_ranks: dict[int, tuple] = {}
         self.rank_obs: dict[str, Expr] = obs
+        self.bound = frozenset()
         self.scalars: set[str] | frozenset[str] = frozenset()
 
     def __call__(self, name: str, avoid) -> str:
@@ -531,7 +532,7 @@ _ARRAY_FORMS = ("index", "const", "faq", "makearray", *_NOT_ELEMENTWISE)
 def _cell_rank(e: Expr, fresh: _Fresh, seen: set) -> int:
     """The rank of ``e`` in an elementwise position: 0 for a scalar."""
     if isinstance(e, str):
-        if e == "t" or e in fresh.scalars:
+        if e == "t" or e in fresh.scalars or (not seen and e in fresh.bound):
             return 0
         if e in fresh.shapes:
             return len(fresh.shapes[e])
@@ -664,7 +665,16 @@ def _read_elementwise(de: ExprNode, idx: list, fresh: _Fresh, scope) -> Expr | N
     spec §3.2)."""
     from .recurrence import free_vars
 
-    fv = set(free_vars(de)) - set(scope)
+    fv = set(free_vars(de))
+    if not fv.isdisjoint(scope):
+        from copy import copy
+
+        # Keep ranks under local bindings out of the closed definition memo.
+        fresh = copy(fresh)
+        fresh.bound = frozenset(scope)
+        fresh.op_ranks = {}
+        fresh.mixed = {}
+        fv.difference_update(scope)
     if any(not fv.isdisjoint(free_vars(x)) for x in idx):
         return None
     try:
@@ -683,7 +693,7 @@ def _gather_cell(de: Expr, idx: list, fresh: _Fresh, scope, name: str | None) ->
 
     # the definition is closed; a name it reads that an index around the read
     # site binds would be captured by it, and a global cannot be renamed
-    cap = sorted(n for n in free_vars(de) if n in scope)
+    cap = sorted(n for n in free_vars(de) if n in scope) if name is not None else []
     if cap:
         names = ", ".join(f"`{n}`" for n in cap)
         raise InlineError(
@@ -691,7 +701,22 @@ def _gather_cell(de: Expr, idx: list, fresh: _Fresh, scope, name: str | None) ->
             "a cell would capture"
         )
 
-    tax = getattr(fresh, "axes", {}).get(name)
+    axes = getattr(fresh, "axes", {})
+
+    def cell_axes(e):
+        # Find the first full-rank named operand before aligning narrower ones.
+        if isinstance(e, str) and e not in scope:
+            ax = axes.get(e)
+            if ax is not None and len(ax) == len(idx):
+                return ax
+        if isinstance(e, ExprNode) and e.op not in _ARRAY_FORMS:
+            for a in e.args:
+                ax = cell_axes(a)
+                if ax is not None:
+                    return ax
+        return None
+
+    tax = cell_axes(de) if name is None else axes.get(name)
     # the read selects one element of the observed: one index per dimension
     sh = fresh.shapes.get(name)
     if sh is not None and len(sh) != len(idx):
@@ -700,7 +725,6 @@ def _gather_cell(de: Expr, idx: list, fresh: _Fresh, scope, name: str | None) ->
         )
 
     def g(e: Expr) -> Expr:
-        nonlocal tax
         if not isinstance(e, (str, ExprNode)):
             return e
         r = _cell_rank(e, fresh, set())
@@ -708,9 +732,7 @@ def _gather_cell(de: Expr, idx: list, fresh: _Fresh, scope, name: str | None) ->
             return e
         if not (isinstance(e, str) or e.op in ("faq", "makearray")):
             return map_children(e, g)
-        oax = getattr(fresh, "axes", {}).get(e) if isinstance(e, str) else None
-        if name is None and tax is None and oax is not None and len(oax) == len(idx):
-            tax = oax  # an expression written in place spans its first named operand's sets
+        oax = axes.get(e) if isinstance(e, str) else None
         if tax is not None and oax is not None:
             return op("index", e, *_aligned_idx(oax, tax, idx, name or "expression", e))
         if r != len(idx):

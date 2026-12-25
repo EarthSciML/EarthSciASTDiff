@@ -67,6 +67,7 @@ pub(crate) struct DefInfo {
     pub array: HashSet<String>,
     pub structural: HashSet<String>,
     pub rank: usize,
+    pub scalar_bodies: RefCell<HashMap<Vec<usize>, bool>>,
 }
 
 #[derive(Default)]
@@ -387,6 +388,7 @@ impl RefLayer {
             array: HashSet::new(),
             structural: HashSet::new(),
             rank: 0,
+            scalar_bodies: RefCell::default(),
         };
         self.walk_roles(&body, false, &ps, &mut d)?;
         d.rank = self.body_rank(&body)?;
@@ -2340,6 +2342,7 @@ mod name_tests {
             array: HashSet::from(["f".to_string(), "g".to_string()]),
             structural: HashSet::new(),
             rank: 1,
+            scalar_bodies: RefCell::default(),
         };
         assert_eq!(parse_shape_tag(&d, "6x4,2", "D.d_f.b1@6x4,2").unwrap(), sk);
         assert!(parse_shape_tag(&d, "6x4", "D.d_f.b1@6x4").is_err());

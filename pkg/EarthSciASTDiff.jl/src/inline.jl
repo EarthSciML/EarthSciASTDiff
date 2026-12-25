@@ -78,7 +78,7 @@ function inline_observed(
     ix = StructIndex()
     fresh = _Fresh(
         e, obs, obs_names, nothing, shapes, Dict{String, Int}(),
-        IdDict{OpExpr, Int}(), rank_obs, scalars, axes,
+        IdDict{OpExpr, Int}(), rank_obs, scalars, axes, nothing,
         IdDict{OpExpr, Tuple{Int, Int}}()
     )
     for _ in 1:MAX_INLINE_PASSES
@@ -112,6 +112,7 @@ mutable struct _Fresh
     rank_obs::AbstractDict
     scalars::AbstractSet       # declared scalars that are not observed
     axes::AbstractDict         # variable → its declared index-set names (§4.3.4)
+    bound::Union{Nothing, Set{String}}  # local to an in-place read
     # node → the two ranks some elementwise node in its subtree combines
     # (`_def_rank`): refused inside an observed declared without a shape
     mixed::IdDict{OpExpr, Tuple{Int, Int}}
@@ -602,6 +603,7 @@ end
 function _cell_rank(e, fresh::_Fresh, seen::Set{String})::Int
     if e isa VarExpr
         n = e.name
+        isempty(seen) && fresh.bound !== nothing && n in fresh.bound && return 0
         (n == "t" || n in fresh.scalars) && return 0
         haskey(fresh.shapes, n) && return length(fresh.shapes[n])
         haskey(fresh.ranks, n) && return fresh.ranks[n]
@@ -738,7 +740,14 @@ function _elementwise_ref(r::OpExpr, fresh::_Fresh)::Bool
         (k === nothing || (k > 0 && p in D.value)) && return false
         ranks[p] = k
     end
-    return _scalar_body(L, D.body, ranks)
+    return _scalar_definition(L, D, ranks)
+end
+
+function _scalar_definition(L, D, ranks)
+    key = (D.name, Tuple(ranks[p] for p in D.params if p in D.array))
+    return get!(L.scalar_bodies, key) do
+        _scalar_body(L, D.body, ranks)
+    end
 end
 
 # The rank of an argument, `nothing` when it is not known.
@@ -770,8 +779,8 @@ function _scalar_body(L, e, ranks::Dict{String, Int})::Bool
         return false
     elseif _is_ref(e)
         D = _def!(L, e.name)
-        return D.rank == 0 && all(sc, _value_args(e, D)) && _scalar_body(
-            L, D.body,
+        return D.rank == 0 && all(sc, _value_args(e, D)) && _scalar_definition(
+            L, D,
             Dict{String, Int}(p => rank(e.bindings[p]) for p in D.params if p in D.array)
         )
     end
@@ -791,7 +800,16 @@ _is_elementwise(e) = e isa OpExpr && !(e.op in _ARRAY_FORMS)
 function _read_elementwise(def::OpExpr, idx::Vector{ASTExpr}, fresh::_Fresh, scope, name)
     try
         if name === nothing
-            fv = setdiff(free_variables(def), scope)
+            fv = free_variables(def)
+            if !isdisjoint(fv, scope)
+                # Ranks under local bindings must not enter the closed definition memo.
+                fresh = _Fresh(
+                    def, fresh.obs, fresh.obs_names, nothing, fresh.shapes, fresh.ranks,
+                    IdDict{OpExpr, Int}(), fresh.rank_obs, fresh.scalars, fresh.axes, scope,
+                    IdDict{OpExpr, Tuple{Int, Int}}()
+                )
+                fv = setdiff(fv, scope)
+            end
             any(x -> !isdisjoint(fv, free_variables(x)), idx) && return nothing
             _cell_rank(def, fresh, Set{String}()) == 0 && return nothing
         end
@@ -823,19 +841,39 @@ function _aligned_idx(oax, tax, idx, name::String, operand::String)
     return out
 end
 
+# Find the first full-rank named value operand before aligning narrower ones.
+function _cell_axes(e, fresh, rank)
+    if e isa VarExpr
+        ax = get(fresh.axes, e.name, nothing)
+        return ax !== nothing && length(ax) == rank && _cell_rank(e, fresh, Set{String}()) > 0 ? ax : nothing
+    end
+    _is_elementwise(e) || return nothing
+    operands = e.args
+    if _is_ref(e)
+        D = _def!(_layer(), e.name)
+        D.rank == 0 || return nothing
+        operands = _value_args(e, D)
+    end
+    for a in operands
+        ax = _cell_axes(a, fresh, rank)
+        ax === nothing || return ax
+    end
+    return nothing
+end
+
 # `def` read at the cell `idx`, spliced under the indices `scope` binds.
 # `name` is the observed it defines, or `nothing` (`_read_elementwise`).
 function _gather_cell(def, idx::Vector{ASTExpr}, fresh::_Fresh, scope, name)::ASTExpr
     # the definition is closed; a name it reads that an index around the
     # read site binds would be captured by it, and a global cannot be renamed
-    cap = sort!([n for n in free_variables(def) if n in scope])
+    cap = name === nothing ? String[] : sort!([n for n in free_variables(def) if n in scope])
     isempty(cap) || throw(
         InlineError(
             "observed `$name` reads $(join(("`$n`" for n in cap), ", ")), which an " *
                 "index bound around its read at a cell would capture"
         )
     )
-    tax = get(fresh.axes, name, nothing)
+    tax = name === nothing ? _cell_axes(def, fresh, length(idx)) : get(fresh.axes, name, nothing)
     # the read selects one element of the observed: one index per dimension
     sh = get(fresh.shapes, name, nothing)
     sh === nothing || length(sh) == length(idx) || throw(
@@ -861,9 +899,6 @@ function _gather_cell(def, idx::Vector{ASTExpr}, fresh::_Fresh, scope, name)::AS
         leaf = e isa VarExpr || _is_ref(e) || e.op == "faq" || e.op == "makearray"
         leaf || return map_children(g, e)
         oax = e isa VarExpr ? get(fresh.axes, e.name, nothing) : nothing
-        # an expression written in place spans its first named operand's sets
-        name === nothing && tax === nothing && oax !== nothing &&
-            length(oax) == length(idx) && (tax = oax)
         tax === nothing || oax === nothing ||
             return op("index", e, _aligned_idx(oax, tax, idx, something(name, "expression"), e.name)...)
         r == length(idx) || throw(

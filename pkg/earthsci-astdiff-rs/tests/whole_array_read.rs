@@ -158,3 +158,22 @@ fn what_cannot_be_read_at_a_cell_is_refused() {
     let t = json!({"op": "*", "args": ["h", {"op": "transpose", "args": ["R"]}]});
     refused(json!({"op": "index", "args": [t, "i", 1]}));
 }
+
+#[test]
+fn local_index_and_narrow_operand_first() {
+    let text = fs::read_to_string(root().join("tests/valid/whole_array_read.esm")).unwrap();
+    let mut d: Value = serde_json::from_str(&text).unwrap();
+    let eq = &mut d["models"]["M"]["equations"];
+    eq[5]["rhs"]["expr"] = json!({"op":"index","args":[{"op":"*","args":["B","i"]},"i"]});
+    eq[6]["rhs"]["expr"] = json!({"op":"index","args":[{"op":"+","args":["B","C"]},"i","k"]});
+    let file = earthsci_ast::load_string(&d.to_string()).unwrap();
+    let sv = sysview(&file, Some("M")).unwrap();
+    let bands: Vec<_> = jacobian_bands_view(&sv, Wrt::States, None)
+        .unwrap()
+        .iter()
+        .map(serialize_band)
+        .filter(|b| b["col"] == "B")
+        .map(|b| json!([b["row"], b["col_idx"], b["coef"]]))
+        .collect();
+    assert_eq!(json!(bands), json!([["y", ["i"], "i"], ["z", ["i"], 1]]));
+}

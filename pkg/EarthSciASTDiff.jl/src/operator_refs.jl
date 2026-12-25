@@ -81,6 +81,7 @@ mutable struct RefLayer
     defs::Dict{String, _DefInfo}                  # parsed, source and derived
     derived::OrderedDict{String, Any}             # derived name → entry
     refop::String                                 # the op name references use
+    scalar_bodies::Dict{Tuple{String, Tuple}, Bool}  # definition and array parameter ranks
     dparam::Dict{Tuple{String, String}, ASTExpr}  # (D, p) → generic ∂D/∂p
     defbands::Dict{Any, Vector{Band}}             # (D, shape key, p, co) → bands
     bandkey::Dict{String, Any}                    # band definition → its shape key
@@ -95,7 +96,7 @@ function RefLayer(registry::AbstractDict, index_sets::Dict{String, Int}; refop =
     # at load (esm-spec §9.6.12), so derived references use the current name.
     op = refop === nothing ? "apply_operator" : String(refop)
     return RefLayer(
-        reg, Dict{String, _DefInfo}(), OrderedDict{String, Any}(), op,
+        reg, Dict{String, _DefInfo}(), OrderedDict{String, Any}(), op, Dict{Tuple{String, Tuple}, Bool}(),
         Dict{Tuple{String, String}, ASTExpr}(), Dict{Any, Vector{Band}}(),
         Dict{String, Any}(), Dict{Any, Tuple{Vector{Int}, Vector{Int}}}(), index_sets,
         Dict{Any, Any}()

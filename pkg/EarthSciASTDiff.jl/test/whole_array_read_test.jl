@@ -88,3 +88,27 @@ end
     # a shape operator
     refused(_war_at(_war_op("*", "h", _war_op("transpose", "R")), "i", 1))
 end
+
+@testset "local index and narrow operand first" begin
+    f = _war_variant("whole_array_read") do m
+        eq = m["equations"]
+        eq[6]["rhs"]["expr"] = _war_at(_war_op("*", "B", "i"), "i")
+        eq[7]["rhs"]["expr"] = _war_at(_war_op("+", "B", "C"), "i", "k")
+    end
+    bs = filter(en -> en.v == "B", jacobian_bands(sysview(f, "M")))
+    @test [(en.u, en.band.cidx, en.band.coef) for en in bs] ==
+        [("y", [VarExpr("i")], VarExpr("i")), ("z", [VarExpr("i")], IntExpr(1))]
+end
+
+@testset "shared scalar definitions are checked once per rank" begin
+    registry = Dict{String, Any}("f0" => Dict("params" => ["x"], "body" => _war_at("x", 1)))
+    for k in 1:24
+        call = _war_ref("f$(k - 1)"; x = "x")
+        registry["f$k"] = Dict("params" => ["x"], "body" => _war_op("+", call, call))
+    end
+    layer = EarthSciASTDiff.RefLayer(registry, Dict{String, Int}())
+    d = EarthSciASTDiff._def!(layer, "f24")
+    @test EarthSciASTDiff._scalar_definition(layer, d, Dict("x" => 1))
+    @test length(layer.scalar_bodies) == 25
+    @test !EarthSciASTDiff._scalar_definition(layer, d, Dict("x" => 2))
+end
