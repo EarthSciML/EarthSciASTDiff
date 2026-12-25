@@ -168,8 +168,8 @@ pub fn sysview<'a>(file: &'a EsmFile, model_name: Option<&str>) -> Result<SysVie
 /// When using [`earthsci_ast::rhs_program_with_options`] to select working
 /// precision externally, pass `rhs.flattened()` as `flat`. Its domain
 /// carries the resolved precision for the recurrence index checks and for
-/// the derived documents built from this view. On EarthSciAST 0.22, set
-/// `ProblemOptions::passes` to
+/// the derived documents built from this view. On EarthSciAST 0.22
+/// and 0.23, set `ProblemOptions::passes` to
 /// `PassSwitches::new().with("power_lowering", false)?` when building this
 /// RHS. This preserves the authored powers for differentiation. For example,
 /// differentiating the lowered form of `x^1.5` can produce NaN at `x = 0`.

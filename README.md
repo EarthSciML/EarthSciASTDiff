@@ -116,9 +116,9 @@ on a path or a git branch:
 
 | Binding | Manifest | Range |
 |---|---|---|
-| Julia | `pkg/EarthSciASTDiff.jl/Project.toml` `[compat]` | `EarthSciAST = "0.21.1, 0.22"` |
-| Rust | `pkg/earthsci-astdiff-rs/Cargo.toml` | `earthsci-ast = ">=0.21, <0.23"` |
-| Python | `pkg/earthsci-astdiff-py/pyproject.toml` | `earthsci-ast>=0.21,<0.23` |
+| Julia | `pkg/EarthSciASTDiff.jl/Project.toml` `[compat]` | `EarthSciAST = "0.21.1, 0.22, 0.23"` |
+| Rust | `pkg/earthsci-astdiff-rs/Cargo.toml` | `earthsci-ast = ">=0.21, <0.24"` |
+| Python | `pkg/earthsci-astdiff-py/pyproject.toml` | `earthsci-ast>=0.21,<0.24` |
 
 CI tests what those ranges promise:
 
@@ -131,7 +131,7 @@ CI tests what those ranges promise:
   them, and a binding whose two ends coincide runs once. The Python binding
   runs each end on both its `requires-python` floor and the newest Python. A
   registration run also requires the latest leg for each binding to meet
-  the minimum version set in the release workflow (0.22 for 0.9.5). A
+  the minimum version set in the release workflow (0.23 for 0.9.6). A
   failed weekly run opens an issue: it is the run that sees a new
   EarthSciAST release inside a range, which fresh installs already get.
 - **[Upstream (EarthSciAST main)](.github/workflows/upstream-main.yml)** — an

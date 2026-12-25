@@ -32,7 +32,7 @@ When choosing working precision through EarthSciAST's `rhs_program_with_options`
 differentiate the compiled RHS's flattened system. Its domain carries the resolved
 precision for recurrence subscript checks and derived evaluation and product documents.
 Use the same view for differentiation and document generation.
-On EarthSciAST 0.22, disable power lowering when building the RHS for this
+On EarthSciAST 0.22 and 0.23, disable power lowering when building the RHS for this
 view. Differentiating a lowered expression such as `abs(x * sqrt(x))` can
 give NaN at zero, where the derivative of the authored `x^1.5` is zero.
 When you do not need to choose working precision externally, use
