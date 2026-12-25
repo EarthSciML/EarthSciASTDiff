@@ -277,8 +277,34 @@ coefficients must be byte-identical.
 | comparisons, `and`/`or`/`not` | `0` | comparisons return 1.0/0.0 *values*; still 0 even in multiplicative position |
 | `sign`, `floor`, `ceil` | `0` | a.e. |
 | `const`, `enum`, niladic constants | `0` | |
-| `index(A, i…)` that is not the site, the site occurring only in its subscripts: `A` a literal array, a variable, or an array expression the site does not occur in | `0` | the subscripts are integer-valued (esm-spec index semantics; the rule assumes this and does not check it), so the read is piecewise-constant in them; the rule the esm:std templates differentiate through (§3.4). The read's own value is accounted for elsewhere: a variable's `index` node is a site of its own (at a site-dependent subscript, the one-hot union over the axis, §3.5), and an observed or recurrence (§4.5) array that moves is a column of the pass, composed through. An array expression `A` the site occurs in has no rule (`underivable_operator`) |
+| `index(A, i…)` that is not the site, the site occurring only in its subscripts: `A` a literal array, a variable, or an array expression the site does not occur in | `0` | the subscripts are integer-valued (esm-spec index semantics; the rule assumes this and does not check it), so the read is piecewise-constant in them; the rule the esm:std templates differentiate through (§3.4). The read's own value is accounted for elsewhere: a variable's `index` node is a site of its own (at a site-dependent subscript, the one-hot union over the axis, §3.5), and an observed or recurrence (§4.5) array that moves is a column of the pass, composed through. An array expression `A` the site occurs in is read at the cell before differentiation (below), and has no rule where that read is not decidable (`underivable_operator`) |
 | `Pre(a)` | `d[a]` | the identity, and lowered away before differentiation (below); never `0` |
+
+**A cell read of a whole-array expression.** `d[index(A, i…)]` with the
+subscripts independent of the site is `d[A]` read at the cell. It is derived
+by reading `A` at the cell first, before differentiation: `index(A, i…)` of
+an elementwise `A` is `A` with each array operand read at `i…` and each
+scalar unchanged (esm-spec §4.3.4), so the scalar rules above give a scalar
+coefficient whatever the ranks of `A`'s operands (`index(h·B + h, i)` is
+`h·B[i] + h`, whose derivative in `h` is `B[i] + 1`; never an `index` of a
+scalar). The cases are:
+
+- an observed defined by an elementwise expression, by the rules of §4.2;
+- an observed defined by a reference to a scalar definition, which applies
+  that definition elementwise (esm-spec §9.6.11): the reference with each
+  argument its definition reads by value read at the cell, and each argument
+  it reads only as an array passed whole (`q = double(x = h)` read at `i` is
+  `double(x = h)`);
+- an elementwise expression written in place under the `index`, whose index
+  sets are those of its first array operand that names them.
+
+In the last two cases the read is left as written, and refused if it is
+differentiated, when the rules of §4.2 refuse an operand. So is a reference
+whose definition's body is not a scalar at the cell or reads one array
+argument both whole and by value, and an expression written in place that is
+not array-valued or that reads a variable its subscripts read too (the site
+in both has no rule). A `faq` or `makearray` is read at a cell by §3.5; a
+shape operator has no rule.
 
 **`Pre` in a right-hand side.** esm-spec §5.1 defines `Pre(a)` only inside an
 event affect, as the value of `a` immediately before the event fires, and
@@ -1190,7 +1216,7 @@ equation order, and the single column within each equation.
   anywhere in its definition and whose index sets the rule above does not
   give (its shape is not given by ranks), a partial `index`, an array
   literal,
-  a shape operator, an elementwise application of a definition, a name whose
+  a shape operator, a name whose
   rank it does not know (neither declared, an observed, nor `t`), or a name
   of the definition that an index bound around the read would capture.
 - **Why data may be held fixed.** A consumer that integrates with `f_t`

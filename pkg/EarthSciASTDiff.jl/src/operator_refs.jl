@@ -949,6 +949,7 @@ function _ref_bands(rhs::ASTExpr, v::String, ctx::Ctx, shape_u::Vector{Int}, co:
         isempty(ps) && return bands(rhs, v, ctx; shape_u = shape_u, coefficients = co)
         shapes = copy(ctx.shapes); origins = copy(ctx.origins)
         for (n, P) in ps
+            isempty(P.ext) && continue      # a scalar reference with no scope: a scalar
             shapes[n] = P.ext; origins[n] = P.org
         end
         ctx2 = Ctx(ctx.index_sets, shapes, ctx.params, L, origins, ctx.axes)

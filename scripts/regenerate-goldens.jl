@@ -515,3 +515,14 @@ for name in ("special_functions", "gamma_ops")
     write(path, stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in entries]))
     println("wrote ", path)
 end
+# Whole-array expressions read at a cell, `index(A, i…)` with the site in `A`
+# (spec §3.2): bands and structure-only entries.
+for name in ("whole_array_read", "whole_array_read_refs")
+    sv = sysview(EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm")), "M")
+    for (co, tag) in ((true, ""), (false, ".structure"))
+        path = joinpath(root, "tests", "goldens", "$name$tag.bands.json")
+        es = jacobian_bands(sv; coefficients = co)
+        write(path, stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in es]))
+        println("wrote ", path)
+    end
+end

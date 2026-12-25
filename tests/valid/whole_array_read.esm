@@ -1,0 +1,41 @@
+{
+  "esm": "2.0.0",
+  "metadata": {"name": "WholeArrayRead"},
+  "index_sets": {"step": {"kind": "interval", "size": 3}, "lev": {"kind": "interval", "size": 2}},
+  "models": {
+    "M": {
+      "expression_templates": {
+        "double": {"params": ["x"], "body": {"op": "*", "args": ["x", 2.0]}}
+      },
+      "variables": {
+        "h": {"type": "unknown", "default": 0.7},
+        "B": {"type": "unknown", "shape": ["step"], "default": [1.0, 2.5, -3.0]},
+        "C": {"type": "unknown", "shape": ["step", "lev"], "default": [[0.5, 1.5], [2.0, -1.0], [0.25, 3.0]]},
+        "R": {"type": "parameter", "shape": ["lev", "step"], "default": [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]},
+        "q": {"type": "unknown", "shape": ["step"], "default": 0.0},
+        "x": {"type": "unknown", "shape": ["step"], "default": 0.0},
+        "y": {"type": "unknown", "shape": ["step"], "default": 0.0},
+        "z": {"type": "unknown", "shape": ["step", "lev"], "default": 0.0}
+      },
+      "equations": [
+        {"lhs": "q",
+         "rhs": {"op": "apply_expression_template", "args": [], "name": "double", "bindings": {"x": "h"}}},
+        {"lhs": {"op": "D", "args": ["h"], "wrt": "t"}, "rhs": 0.0},
+        {"lhs": {"op": "D", "args": ["B"], "wrt": "t"}, "rhs": 0.0},
+        {"lhs": {"op": "D", "args": ["C"], "wrt": "t"}, "rhs": 0.0},
+        {"lhs": {"op": "D", "args": ["x"], "wrt": "t"},
+         "rhs": {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "step"}},
+                 "expr": {"op": "index", "args": ["q", "i"]}}},
+        {"lhs": {"op": "D", "args": ["y"], "wrt": "t"},
+         "rhs": {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "step"}},
+                 "expr": {"op": "index", "args": [
+                   {"op": "+", "args": [{"op": "*", "args": ["B", "h"]}, "h", {"op": "^", "args": ["B", 2]}]}, "i"]}}},
+        {"lhs": {"op": "D", "args": ["z"], "wrt": "t"},
+         "rhs": {"op": "faq", "args": [], "output_idx": ["i", "k"],
+                 "ranges": {"i": {"from": "step"}, "k": {"from": "lev"}},
+                 "expr": {"op": "index", "args": [
+                   {"op": "*", "args": [{"op": "+", "args": ["C", "B"]}, "R", "h"]}, "i", "k"]}}}
+      ]
+    }
+  }
+}

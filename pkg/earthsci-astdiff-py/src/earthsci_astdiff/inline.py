@@ -440,6 +440,13 @@ def _inline_once(e: Expr, obs: dict[str, Expr], fresh: _Fresh, scope: frozenset)
             return _index_makearray(t, args(), obs, fresh, scope)
         if t.op == "faq":
             return _inline_once(_beta_faq(t, args(), fresh, scope), obs, fresh, scope)
+        if t.op not in _ARRAY_FORMS:
+            # A read of an elementwise array expression written in place: the
+            # expression read at the cell. Left as written when that is not
+            # decidable; the derivative table then refuses it if it moves.
+            r = _read_elementwise(t, args(), fresh, scope)
+            if r is not None:
+                return r
     if e.op == "faq":
         # A faq node binding a name already bound around it is renamed apart:
         # the band calculus reads a free index in a derivative by name.
@@ -510,10 +517,15 @@ def subst_free(e: Expr, m: dict) -> Expr:
 # partial ``index``, a literal array or shape op as an operand, or a
 # definition reading a name an index bound around the read site would
 # capture. Ranks are computed on the closed definition (no enclosing scope),
-# so they are memoized per observed name and per node. (This binding's
-# loader expands operator references, so none reach here.)
+# so they are memoized per observed name and per node. An elementwise
+# expression written in place, ``index(h*B, i…)``, is read the same way
+# (``_read_elementwise``), its index sets those of its first array operand
+# that names them. (This binding's loader expands operator references, so
+# none reach here.)
 
 _NOT_ELEMENTWISE = ("reshape", "transpose", "concat", "broadcast")
+# forms that build or select from an array as a whole, never per element
+_ARRAY_FORMS = ("index", "const", "faq", "makearray", *_NOT_ELEMENTWISE)
 
 
 def _cell_rank(e: Expr, fresh: _Fresh, seen: set) -> int:
@@ -644,9 +656,29 @@ def _aligned_idx(oax: list, tax: list, idx: list, name: str, operand: str) -> li
     return out
 
 
-def _gather_cell(de: Expr, idx: list, fresh: _Fresh, scope, name: str) -> Expr:
+def _read_elementwise(de: ExprNode, idx: list, fresh: _Fresh, scope) -> Expr | None:
+    """``index(de, idx…)`` of an elementwise expression ``de`` written in
+    place, as ``de`` read at the cell, or ``None`` where that is not decided:
+    ``de`` is not array-valued, an operand :func:`_gather_cell` refuses, or a
+    variable both ``de`` and the subscripts read (a site in both has no rule,
+    spec §3.2)."""
+    from .recurrence import free_vars
+
+    fv = set(free_vars(de)) - set(scope)
+    if any(not fv.isdisjoint(free_vars(x)) for x in idx):
+        return None
+    try:
+        if _cell_rank(de, fresh, set()) == 0:
+            return None
+        return _gather_cell(de, idx, fresh, scope, None)
+    except InlineError:
+        return None
+
+
+def _gather_cell(de: Expr, idx: list, fresh: _Fresh, scope, name: str | None) -> Expr:
     """``de`` read at the cell ``idx``, spliced under the indices ``scope``
-    binds."""
+    binds. ``name`` is the observed it defines, or ``None``
+    (:func:`_read_elementwise`)."""
     from .recurrence import free_vars
 
     # the definition is closed; a name it reads that an index around the read
@@ -668,6 +700,7 @@ def _gather_cell(de: Expr, idx: list, fresh: _Fresh, scope, name: str) -> Expr:
         )
 
     def g(e: Expr) -> Expr:
+        nonlocal tax
         if not isinstance(e, (str, ExprNode)):
             return e
         r = _cell_rank(e, fresh, set())
@@ -676,8 +709,10 @@ def _gather_cell(de: Expr, idx: list, fresh: _Fresh, scope, name: str) -> Expr:
         if not (isinstance(e, str) or e.op in ("faq", "makearray")):
             return map_children(e, g)
         oax = getattr(fresh, "axes", {}).get(e) if isinstance(e, str) else None
+        if name is None and tax is None and oax is not None and len(oax) == len(idx):
+            tax = oax  # an expression written in place spans its first named operand's sets
         if tax is not None and oax is not None:
-            return op("index", e, *_aligned_idx(oax, tax, idx, name, e))
+            return op("index", e, *_aligned_idx(oax, tax, idx, name or "expression", e))
         if r != len(idx):
             if r >= len(idx):
                 why = ""

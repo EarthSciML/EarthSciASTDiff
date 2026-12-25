@@ -493,7 +493,7 @@ impl RefLayer {
         Ok(())
     }
 
-    fn body_rank(&self, e: &Expr) -> R<usize> {
+    pub(crate) fn body_rank(&self, e: &Expr) -> R<usize> {
         let Expr::Operator(n) = e else { return Ok(0) };
         Ok(match n.op.as_str() {
             "faq" => n.output_idx.as_ref().map(|o| o.len()).unwrap_or(0),
@@ -1251,7 +1251,11 @@ pub(crate) struct Placeholder {
 
 impl Placeholder {
     /// `ctx` with this placeholder's extents and origins declared.
+    /// (a scalar reference with no scope dimension stays undeclared: a scalar)
     pub(crate) fn declare(&self, ctx: &mut Ctx) {
+        if self.ext.is_empty() {
+            return;
+        }
         ctx.shapes.insert(self.name.clone(), self.ext.clone());
         ctx.origins.insert(self.name.clone(), self.org.clone());
     }

@@ -10,6 +10,7 @@ use earthsci_ast::{Expr, ExpressionNode};
 use crate::bands::region_bounds;
 use crate::hashcons::{same_expr, StructIndex};
 use crate::helpers::{add, map_expr_children, op};
+use crate::operator_refs::{DefInfo, RefLayer};
 
 pub const MAX_INLINE_PASSES: usize = 64;
 
@@ -738,6 +739,16 @@ fn inline_once(
                 let r = beta_faq(t, &sub, fresh, scope)?;
                 return inline_once(&r, obs, fresh, scope);
             }
+            if !ARRAY_FORMS.contains(&t.op.as_str()) {
+                // A read of an elementwise array expression written in place:
+                // the expression read at the cell. Left as written when that
+                // is not decidable; the derivative table then refuses it if
+                // it moves.
+                let idx = args(fresh)?;
+                if let Some(r) = read_in_place(&n.args[0], &idx, fresh, scope) {
+                    return Ok(r);
+                }
+            }
         }
         if let Some(Expr::Variable(name)) = n.args.first() {
             if let (Some(def), false) = (obs.get(name), scope.contains(name)) {
@@ -758,11 +769,26 @@ fn inline_once(
                         return index_makearray(dn, &idx, obs, fresh, scope);
                     }
                     if dn.op == "const" || crate::operator_refs::is_ref(def) {
-                        // a const table keeps its gather; an observed defined
-                        // by an operator reference is read as that reference's
-                        // array (never expanded, operator_refs.rs)
+                        // A const table keeps its gather. An observed defined
+                        // by an operator reference (never expanded): a scalar
+                        // definition is applied elementwise (esm-spec
+                        // §9.6.11), so its element is the reference with its
+                        // value arguments read at the cell; an array
+                        // definition's read is a read of the reference's
+                        // array (operator_refs.rs).
+                        let sub = args(fresh)?;
+                        let fo = fresh.obs;
+                        if let Some(rn) = crate::operator_refs::ref_node(&fo[name]) {
+                            if elementwise_ref(rn, fresh)? {
+                                if let Some(r) =
+                                    read_elementwise(&fo[name], &sub, fresh, scope, Some(name))
+                                {
+                                    return Ok(r);
+                                }
+                            }
+                        }
                         let mut a = vec![def.clone()];
-                        a.extend(args(fresh)?);
+                        a.extend(sub);
                         return Ok(op("index", a));
                     }
                 }
@@ -778,7 +804,7 @@ fn inline_once(
                     // `fresh.obs` is `obs`, held for the whole inlining: its
                     // nodes' addresses key the rank memo
                     let fo = fresh.obs;
-                    return gather_cell(&fo[name], &idx, fresh, scope, name);
+                    return gather_cell(&fo[name], &idx, fresh, scope, Some(name));
                 }
                 // a number: the same value at every cell
                 return Ok(def.clone());
@@ -821,9 +847,16 @@ fn inline_once(
 // refused, never guessed: a name whose rank is not known (neither declared,
 // an observed, nor `t`), an operand whose rank differs from the read's, a
 // partial `index`, a literal array or shape op (`reshape`, `transpose`,
-// `concat`, `broadcast`) as an operand, an elementwise application of a
-// definition (an array bound to a value-role parameter), or a definition
-// reading a name an index bound around the read site would capture.
+// `concat`, `broadcast`) as an operand, or a definition reading a name an
+// index bound around the read site would capture.
+//
+// A reference to a SCALAR definition is an elementwise operator too (esm-spec
+// §9.6.11): each argument of a value parameter is read at the cell, and an
+// argument read only as an array is passed whole (`elementwise_ref`).
+//
+// An elementwise expression written in place, `index(h*B, i…)`, is read the
+// same way (`read_in_place`), its index sets those of its first array operand
+// that names them.
 //
 // Ranks are computed on the closed definition (no enclosing scope), so they
 // are memoized per observed name and per node: one bottom-up walk per
@@ -954,6 +987,7 @@ fn def_rank<'a>(
         }
         _ => {}
     }
+    let mut operands: Vec<&'a Expr> = n.args.iter().collect();
     if crate::operator_refs::is_ref(d) {
         let layer = crate::operator_refs::current_layer().ok_or_else(|| {
             InlineError(format!(
@@ -965,20 +999,18 @@ fn def_rank<'a>(
         if def.rank > 0 {
             return Ok(def.rank);
         }
-        if let Some(b) = &n.bindings {
-            let mut qs: Vec<&String> = b.keys().collect();
-            qs.sort();
-            for q in qs {
-                if def.value.contains(q) && cell_rank(&b[q], fresh, seen)? > 0 {
-                    return Err(InlineError(format!(
-                        "observed {what} applies `{dname}` elementwise (an array bound to \
-                         its value parameter `{q}`); reading such an application at a cell \
-                         is not supported"
-                    )));
-                }
-            }
+        // a scalar definition: elementwise over its value arguments (below)
+        operands = value_args(n, &def);
+        let mut array = false;
+        for b in &operands {
+            array |= cell_rank(b, fresh, seen)? > 0;
         }
-        return Ok(0);
+        if array && !elementwise_ref(n, fresh)? {
+            return Err(InlineError(format!(
+                "observed {what} applies `{dname}` elementwise, and what an element of that \
+                 application reads is not decidable here"
+            )));
+        }
     }
     // Operands of different ranks are aligned by index-set name where the
     // definition is read (`gather`); a node's rank is then its widest
@@ -989,7 +1021,7 @@ fn def_rank<'a>(
     // mixed ranks anywhere in its definition are refused.
     let mut r = 0;
     let mut mix: Option<(usize, usize)> = None;
-    for a in &n.args {
+    for a in operands {
         let ra = cell_rank(a, fresh, seen)?;
         if mix.is_none() && matches!(a, Expr::Operator(_)) {
             mix = fresh.mixed.get(&(a as *const Expr)).copied();
@@ -1012,6 +1044,179 @@ fn def_rank<'a>(
         fresh.mixed.insert(d as *const Expr, (r0, r1));
     }
     Ok(r)
+}
+
+/// Forms that build or select from an array as a whole, never per element.
+const ARRAY_FORMS: [&str; 8] = [
+    "index",
+    "const",
+    "faq",
+    "makearray",
+    "reshape",
+    "transpose",
+    "concat",
+    "broadcast",
+];
+
+/// The arguments of reference `r` that its definition `d` reads in a value
+/// position (esm-spec §9.6.11), in parameter order.
+fn value_args<'e>(r: &'e ExpressionNode, d: &DefInfo) -> Vec<&'e Expr> {
+    d.params
+        .iter()
+        .filter(|p| d.value.contains(*p) && !d.structural.contains(*p))
+        .filter_map(|p| r.bindings.as_ref()?.get(p))
+        .collect()
+}
+
+fn const_rank(n: &ExpressionNode) -> usize {
+    lit_rank(&serde_json::to_value(n.value.as_ref()).unwrap_or(serde_json::Value::Null))
+}
+
+/// Whether the element of the application `r` at a cell is `r` with its value
+/// arguments read there: `r`'s definition has a scalar body, reading each
+/// array parameter at all of its dimensions, and no array argument is read
+/// both whole and by value (one binding cannot be both).
+fn elementwise_ref<'a>(r: &'a ExpressionNode, fresh: &mut Fresh<'a>) -> Result<bool, InlineError> {
+    let layer = crate::operator_refs::current_layer()
+        .ok_or_else(|| InlineError("an operator reference with no registry in scope".into()))?;
+    let d = layer
+        .def(r.name.as_deref().unwrap_or(""))
+        .map_err(|e| InlineError(e.0))?;
+    if d.rank != 0 {
+        return Ok(false);
+    }
+    let mut ranks = HashMap::new();
+    for p in d.params.iter().filter(|p| d.array.contains(*p)) {
+        let Some(b) = r.bindings.as_ref().and_then(|b| b.get(p)) else {
+            return Ok(false);
+        };
+        let k = match b {
+            Expr::Operator(n) if n.op == "const" => const_rank(n),
+            // an argument of no known rank
+            _ => match cell_rank(b, fresh, &mut HashSet::new()) {
+                Ok(k) => k,
+                Err(_) => return Ok(false),
+            },
+        };
+        if k > 0 && d.value.contains(p) {
+            return Ok(false);
+        }
+        ranks.insert(p.clone(), k);
+    }
+    scalar_body(&layer, &d.body, &ranks)
+}
+
+/// Whether a definition's body `e` is a scalar when its array parameters have
+/// the ranks `ranks` and every other name is a scalar.
+fn scalar_body(
+    l: &RefLayer,
+    e: &Expr,
+    ranks: &HashMap<String, usize>,
+) -> Result<bool, InlineError> {
+    let n = match e {
+        Expr::Variable(v) => return Ok(ranks.get(v).copied().unwrap_or(0) == 0),
+        Expr::Operator(n) => n,
+        _ => return Ok(true),
+    };
+    let rank = |x: &Expr| match x {
+        Expr::Variable(v) => Ok(ranks.get(v).copied().unwrap_or(0)),
+        Expr::Operator(c) if c.op == "const" => Ok(const_rank(c)),
+        _ => l.body_rank(x).map_err(|e| InlineError(e.0)),
+    };
+    let mut scalars: Vec<&Expr> = Vec::new();
+    match n.op.as_str() {
+        "index" => {
+            if rank(&n.args[0])? != n.args.len() - 1 {
+                return Ok(false);
+            }
+            scalars.extend(&n.args[1..]);
+        }
+        "const" => return Ok(const_rank(n) == 0),
+        "faq" => {
+            if n.output_idx.as_ref().is_some_and(|o| !o.is_empty()) {
+                return Ok(false);
+            }
+            scalars.extend(n.expr.as_deref());
+            scalars.extend(n.filter.as_deref());
+        }
+        o if ARRAY_FORMS.contains(&o) => return Ok(false),
+        _ if crate::operator_refs::is_ref(e) => {
+            let d = l
+                .def(n.name.as_deref().unwrap_or(""))
+                .map_err(|e| InlineError(e.0))?;
+            if d.rank != 0 {
+                return Ok(false);
+            }
+            let mut inner = HashMap::new();
+            for p in d.params.iter().filter(|p| d.array.contains(*p)) {
+                if let Some(b) = n.bindings.as_ref().and_then(|b| b.get(p)) {
+                    inner.insert(p.clone(), rank(b)?);
+                }
+            }
+            if !scalar_body(l, &d.body, &inner)? {
+                return Ok(false);
+            }
+            scalars = value_args(n, &d);
+        }
+        _ => scalars.extend(&n.args),
+    }
+    for x in scalars {
+        if !scalar_body(l, x, ranks)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// `index(def, idx…)` of an elementwise `def` as `def` read at the cell, or
+/// `None` where [`gather_cell`] refuses it. `name` is the observed `def`
+/// defines, `None` for an expression written in place, which must be
+/// array-valued and share no variable with the subscripts (a site in both has
+/// no rule, spec §3.2).
+fn read_elementwise<'a>(
+    def: &'a Expr,
+    idx: &[Expr],
+    fresh: &mut Fresh<'a>,
+    scope: &HashSet<String>,
+    name: Option<&str>,
+) -> Option<Expr> {
+    if name.is_none() {
+        let fv = crate::helpers::free_vars(def);
+        let shared = |x: &Expr| {
+            crate::helpers::free_vars(x)
+                .iter()
+                .any(|n| fv.contains(n) && !scope.contains(n))
+        };
+        if idx.iter().any(shared) || cell_rank(def, fresh, &mut HashSet::new()).ok()? == 0 {
+            return None;
+        }
+    }
+    gather_cell(def, idx, fresh, scope, name).ok()
+}
+
+/// [`read_elementwise`] of an expression written in place. It is not a node of
+/// an observed definition, so its addresses cannot key `fresh`'s rank memo: it
+/// is ranked under a memo of its own.
+fn read_in_place(
+    def: &Expr,
+    idx: &[Expr],
+    fresh: &mut Fresh,
+    scope: &HashSet<String>,
+) -> Option<Expr> {
+    let mut own = Fresh {
+        root: def,
+        obs: fresh.obs,
+        obs_names: &mut *fresh.obs_names,
+        taken: None,
+        shapes: fresh.shapes,
+        ranks: HashMap::new(),
+        op_ranks: HashMap::new(),
+        rank_obs: fresh.rank_obs,
+        scalars: fresh.scalars,
+        axes: fresh.axes,
+        mixed: HashMap::new(),
+    };
+    read_elementwise(def, idx, &mut own, scope, None)
 }
 
 /// The cell indices at which an operand over the index sets `oax` is read
@@ -1049,14 +1254,18 @@ fn aligned_idx(
 }
 
 /// `def` (an observed definition of `fresh.obs`) read at the cell `idx`,
-/// spliced under the indices `scope` binds.
+/// spliced under the indices `scope` binds. `name` is the observed it
+/// defines, or `None` ([`read_elementwise`]).
 fn gather_cell<'a>(
     def: &'a Expr,
     idx: &[Expr],
     fresh: &mut Fresh<'a>,
     scope: &HashSet<String>,
-    name: &str,
+    name: Option<&str>,
 ) -> R {
+    let mut tax = name.and_then(|n| fresh.axes.get(n));
+    let in_place = name.is_none();
+    let name = name.unwrap_or("expression");
     // the definition is closed; a name it reads that an index around the
     // read site binds would be captured by it, and a global cannot be renamed
     let mut cap: Vec<String> = crate::helpers::free_vars(def)
@@ -1073,7 +1282,7 @@ fn gather_cell<'a>(
         )));
     }
     // the read selects one element of the observed: one index per dimension
-    if let Some(sh) = fresh.shapes.get(name) {
+    if let (false, Some(sh)) = (in_place, fresh.shapes.get(name)) {
         if sh.len() != idx.len() {
             return Err(InlineError(format!(
                 "observed `{name}` of rank {} is read at a cell with {} indices",
@@ -1082,16 +1291,48 @@ fn gather_cell<'a>(
             )));
         }
     }
-    gather(def, idx, fresh, name)
+    gather(def, idx, fresh, name, in_place, &mut tax)
 }
 
-fn gather<'a>(e: &'a Expr, idx: &[Expr], fresh: &mut Fresh<'a>, name: &str) -> R {
+/// `tax` is the index sets of the observed `name`; an expression written in
+/// place (`in_place`) takes those of its first operand that names them.
+fn gather<'a>(
+    e: &'a Expr,
+    idx: &[Expr],
+    fresh: &mut Fresh<'a>,
+    name: &str,
+    in_place: bool,
+    tax: &mut Option<&'a Vec<String>>,
+) -> R {
     if !matches!(e, Expr::Variable(_) | Expr::Operator(_)) {
         return Ok(e.clone());
     }
     let r = cell_rank(e, fresh, &mut HashSet::new())?;
     if r == 0 {
         return Ok(e.clone());
+    }
+    if let Some(rn) = crate::operator_refs::ref_node(e) {
+        let layer = crate::operator_refs::current_layer()
+            .ok_or_else(|| InlineError("an operator reference with no registry in scope".into()))?;
+        let d = layer
+            .def(rn.name.as_deref().unwrap_or(""))
+            .map_err(|e| InlineError(e.0))?;
+        if d.rank == 0 {
+            let mut out = rn.clone();
+            for p in d.params.iter() {
+                if !d.value.contains(p) || d.structural.contains(p) {
+                    continue;
+                }
+                let Some(b) = rn.bindings.as_ref().and_then(|b| b.get(p)) else {
+                    continue;
+                };
+                let v = gather(b, idx, fresh, name, in_place, tax)?;
+                if let Some(nb) = out.bindings.as_mut() {
+                    nb.insert(p.clone(), v);
+                }
+            }
+            return Ok(Expr::operator(out));
+        }
     }
     let leaf = match e {
         Expr::Variable(_) => true,
@@ -1101,13 +1342,17 @@ fn gather<'a>(e: &'a Expr, idx: &[Expr], fresh: &mut Fresh<'a>, name: &str) -> R
         _ => false,
     };
     if leaf {
-        let tax = fresh.axes.get(name);
         let oax = match e {
             Expr::Variable(v) => fresh.axes.get(v).map(|a| (v, a)),
             _ => None,
         };
+        if let (true, None, Some((_, oax))) = (in_place, &tax, oax) {
+            if oax.len() == idx.len() {
+                *tax = Some(oax);
+            }
+        }
         let mut a = vec![e.clone()];
-        if let (Some(tax), Some((v, oax))) = (tax, oax) {
+        if let (Some(tax), Some((v, oax))) = (*tax, oax) {
             a.extend(aligned_idx(oax, tax, idx, name, v)?);
             return Ok(op("index", a));
         }
@@ -1140,7 +1385,7 @@ fn gather<'a>(e: &'a Expr, idx: &[Expr], fresh: &mut Fresh<'a>, name: &str) -> R
     n.for_each_child(&mut |c: &'a Expr| kids.push(c));
     let mut done = Vec::with_capacity(kids.len());
     for c in kids {
-        done.push(gather(c, idx, fresh, name)?);
+        done.push(gather(c, idx, fresh, name, in_place, tax)?);
     }
     let mut it = done.into_iter();
     Ok(map_expr_children(e, &mut |_c: &Expr| {

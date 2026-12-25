@@ -487,6 +487,12 @@ function _inline_once(e::ASTExpr, obs, fresh::_Fresh, scope::Set{String})::ASTEx
             return _index_makearray(e.args[1], args(), obs, fresh, scope)
         elseif e.op == "index" && e.args[1] isa OpExpr && e.args[1].op == "faq"
             return _inline_once(_beta_faq(e.args[1], args(), fresh, scope), obs, fresh, scope)
+        elseif e.op == "index" && _is_elementwise(e.args[1])
+            # A read of an elementwise array expression written in place: the
+            # expression read at the cell. Left as written when that is not
+            # decidable; the derivative table then refuses it if it moves.
+            r = _read_elementwise(e.args[1], args(), fresh, scope, nothing)
+            r === nothing || return r
         elseif e.op == "faq"
             # A faq node binding a name already bound around it — a spliced
             # definition's own sum (`t = 2·Σ_k u[k]` read under a faq over k)
@@ -519,10 +525,16 @@ function _inline_once(e::ASTExpr, obs, fresh::_Fresh, scope::Set{String})::ASTEx
                 # clipped exactly by clip.jl where the guards are decidable).
                 return _index_makearray(def, args(), obs, fresh, scope)
             elseif _is_ref(def)
-                # An observed defined by an operator reference: its read is
-                # a read of the reference's array (operator_refs.jl reads it
-                # as an intermediate; the body is never substituted).
-                return op("index", def, args()...)
+                # An observed defined by an operator reference (its body is
+                # never substituted). A scalar definition is applied
+                # elementwise (esm-spec §9.6.11): its element is the
+                # reference with its value arguments read at the cell. An
+                # array definition's read is a read of the reference's array,
+                # which operator_refs.jl reads as an intermediate.
+                sub = args()
+                r = _elementwise_ref(def, fresh) ?
+                    _read_elementwise(def, sub, fresh, scope, e.args[1].name) : nothing
+                return r === nothing ? op("index", def, sub...) : r
             elseif def isa OpExpr && def.op == "const"
                 # A literal connectivity/weight table (`conn[i,k]`): keep the
                 # gather, inline the table itself so downstream consumers
@@ -571,10 +583,16 @@ end
 # known (neither declared, an observed, nor `t`), an operand whose rank
 # differs from the read's where names cannot align it, an observed declared
 # without a shape that mixes ranks anywhere, a partial `index`, a literal array or shape op
-# (`reshape`, `transpose`, `concat`, `broadcast`) as an operand, an
-# elementwise application of a definition (an array bound to a value-role
-# parameter), or a definition reading a name an index bound around the read
-# site would capture.
+# (`reshape`, `transpose`, `concat`, `broadcast`) as an operand, or a
+# definition reading a name an index bound around the read site would capture.
+#
+# A reference to a SCALAR definition is an elementwise operator too (esm-spec
+# §9.6.11): each argument of a value parameter is read at the cell, and an
+# argument read only as an array is passed whole (`_elementwise_ref`).
+#
+# An elementwise expression written in place, `index(h*B, i…)`, is read the
+# same way (`_read_elementwise`), its index sets those of its first array
+# operand that names them.
 #
 # Ranks are computed on the closed definition (no enclosing scope), so they
 # are memoized per observed name and per node: one bottom-up walk per
@@ -625,6 +643,7 @@ function _def_rank(d, fresh::_Fresh, seen::Set{String}, name)::Int
     d isa VarExpr && return _cell_rank(d, fresh, seen)
     d isa OpExpr || return 0
     what = something(name, "expression")
+    operands = d.args
     if d.op == "faq"
         return length(something(d.output_idx, Any[]))
     elseif d.op == "makearray"
@@ -648,18 +667,15 @@ function _def_rank(d, fresh::_Fresh, seen::Set{String}, name)::Int
     elseif _is_ref(d)
         D = _def!(_layer(), d.name)
         D.rank > 0 && return D.rank
-        for (q, b) in something(d.bindings, Dict{String, ASTExpr}())
-            if q in D.value && _cell_rank(b, fresh, seen) > 0
-                throw(
-                    InlineError(
-                        "observed $what applies `$(d.name)` " *
-                            "elementwise (an array bound to its value parameter `$q`); " *
-                            "reading such an application at a cell is not supported"
-                    )
-                )
-            end
-        end
-        return 0
+        # a scalar definition: elementwise over its value arguments (below)
+        operands = _value_args(d, D)
+        any(b -> _cell_rank(b, fresh, seen) > 0, operands) && !_elementwise_ref(d, fresh) &&
+            throw(
+            InlineError(
+                "observed $what applies `$(d.name)` elementwise, and what an element " *
+                    "of that application reads is not decidable here"
+            )
+        )
     elseif d.op == "const" && !(d.value isa AbstractVector)
         return 0   # a scalar literal
     elseif d.op in ("const", "reshape", "transpose", "concat", "broadcast")
@@ -679,7 +695,7 @@ function _def_rank(d, fresh::_Fresh, seen::Set{String}, name)::Int
     # ranks anywhere in its definition are refused.
     r = 0
     mix = nothing
-    for a in d.args
+    for a in operands
         ra = _cell_rank(a, fresh, seen)
         mix === nothing && a isa OpExpr && (mix = get(fresh.mixed, a, nothing))
         ra == 0 && continue
@@ -697,6 +713,93 @@ function _def_rank(d, fresh::_Fresh, seen::Set{String}, name)::Int
         fresh.mixed[d] = mix
     end
     return r
+end
+
+# The arguments of reference `r` that its definition `D` reads in a value
+# position (esm-spec §9.6.11), in parameter order.
+_value_args(r::OpExpr, D) = ASTExpr[
+    r.bindings[p] for p in D.params
+        if p in D.value && !(p in D.structural) && haskey(r.bindings, p)
+]
+
+# Whether the element of the application `r` at a cell is `r` with its value
+# arguments read there: `r`'s definition has a scalar body, reading each array
+# parameter at all of its dimensions, and no array argument is read both whole
+# and by value (one binding cannot be both).
+function _elementwise_ref(r::OpExpr, fresh::_Fresh)::Bool
+    L = _layer()
+    D = _def!(L, r.name)
+    D.rank == 0 || return false
+    ranks = Dict{String, Int}()
+    for p in D.params
+        p in D.array || continue
+        haskey(r.bindings, p) || return false
+        k = _arg_rank(r.bindings[p], fresh)
+        (k === nothing || (k > 0 && p in D.value)) && return false
+        ranks[p] = k
+    end
+    return _scalar_body(L, D.body, ranks)
+end
+
+# The rank of an argument, `nothing` when it is not known.
+function _arg_rank(b, fresh::_Fresh)
+    b isa OpExpr && b.op == "const" && return _lit_rank(b.value)
+    try
+        return _cell_rank(b, fresh, Set{String}())
+    catch err
+        err isa InlineError || rethrow()
+        return nothing
+    end
+end
+
+# Whether a definition's body `e` is a scalar when its array parameters have
+# the ranks `ranks` and every other name is a scalar.
+function _scalar_body(L, e, ranks::Dict{String, Int})::Bool
+    e isa VarExpr && return get(ranks, e.name, 0) == 0
+    e isa OpExpr || return true
+    sc(x) = x === nothing || _scalar_body(L, x, ranks)
+    rank(x) = x isa VarExpr ? get(ranks, x.name, 0) :
+        x isa OpExpr && x.op == "const" ? _lit_rank(x.value) : _body_rank(L, x)
+    if e.op == "index"
+        return rank(e.args[1]) == length(e.args) - 1 && all(sc, e.args[2:end])
+    elseif e.op == "const"
+        return !(e.value isa AbstractVector)
+    elseif e.op == "faq"
+        return isempty(something(e.output_idx, Any[])) && sc(e.expr_body) && sc(e.filter)
+    elseif e.op in _ARRAY_FORMS
+        return false
+    elseif _is_ref(e)
+        D = _def!(L, e.name)
+        return D.rank == 0 && all(sc, _value_args(e, D)) && _scalar_body(
+            L, D.body,
+            Dict{String, Int}(p => rank(e.bindings[p]) for p in D.params if p in D.array)
+        )
+    end
+    return all(sc, e.args)
+end
+
+# Forms that build or select from an array as a whole, never per element.
+const _ARRAY_FORMS = ("index", "const", "faq", "makearray", "reshape", "transpose", "concat", "broadcast")
+
+_is_elementwise(e) = e isa OpExpr && !(e.op in _ARRAY_FORMS)
+
+# `index(def, idx…)` of an elementwise `def` as `def` read at the cell, or
+# `nothing` where `_gather_cell` refuses it. `name` is the observed `def`
+# defines, `nothing` for an expression written in place, which must be
+# array-valued and share no variable with the subscripts (a site in both has
+# no rule, spec §3.2).
+function _read_elementwise(def::OpExpr, idx::Vector{ASTExpr}, fresh::_Fresh, scope, name)
+    try
+        if name === nothing
+            fv = setdiff(free_variables(def), scope)
+            any(x -> !isdisjoint(fv, free_variables(x)), idx) && return nothing
+            _cell_rank(def, fresh, Set{String}()) == 0 && return nothing
+        end
+        return _gather_cell(def, idx, fresh, scope, name)
+    catch err
+        err isa InlineError || rethrow()
+        return nothing
+    end
 end
 
 # The cell indices at which an operand over the index sets `oax` is read
@@ -721,7 +824,8 @@ function _aligned_idx(oax, tax, idx, name::String, operand::String)
 end
 
 # `def` read at the cell `idx`, spliced under the indices `scope` binds.
-function _gather_cell(def, idx::Vector{ASTExpr}, fresh::_Fresh, scope, name::String)::ASTExpr
+# `name` is the observed it defines, or `nothing` (`_read_elementwise`).
+function _gather_cell(def, idx::Vector{ASTExpr}, fresh::_Fresh, scope, name)::ASTExpr
     # the definition is closed; a name it reads that an index around the
     # read site binds would be captured by it, and a global cannot be renamed
     cap = sort!([n for n in free_variables(def) if n in scope])
@@ -744,11 +848,24 @@ function _gather_cell(def, idx::Vector{ASTExpr}, fresh::_Fresh, scope, name::Str
         e isa OpExpr || e isa VarExpr || return e
         r = _cell_rank(e, fresh, Set{String}())
         r == 0 && return e
+        if _is_ref(e)
+            D = _def!(_layer(), e.name)
+            if D.rank == 0
+                nb = copy(e.bindings)
+                for p in D.params
+                    p in D.value && !(p in D.structural) && haskey(nb, p) && (nb[p] = g(nb[p]))
+                end
+                return EarthSciAST.reconstruct(e; bindings = nb)
+            end
+        end
         leaf = e isa VarExpr || _is_ref(e) || e.op == "faq" || e.op == "makearray"
         leaf || return map_children(g, e)
         oax = e isa VarExpr ? get(fresh.axes, e.name, nothing) : nothing
+        # an expression written in place spans its first named operand's sets
+        name === nothing && tax === nothing && oax !== nothing &&
+            length(oax) == length(idx) && (tax = oax)
         tax === nothing || oax === nothing ||
-            return op("index", e, _aligned_idx(oax, tax, idx, name, e.name)...)
+            return op("index", e, _aligned_idx(oax, tax, idx, something(name, "expression"), e.name)...)
         r == length(idx) || throw(
             InlineError(
                 "observed `$name`, read with $(length(idx)) indices, has an operand of rank $r" * (

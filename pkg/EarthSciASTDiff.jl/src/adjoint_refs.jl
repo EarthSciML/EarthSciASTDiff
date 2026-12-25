@@ -364,6 +364,7 @@ function _uses_direct_row(st::_Steps, U::_Uses, u::String, rhs::ASTExpr, inl, sh
             rhs2, ps = _abstract_refs(L, rhs, ctx)
             shapes = copy(ctx.shapes); origins = copy(ctx.origins)
             for (n, P) in ps
+                isempty(P.ext) && continue
                 shapes[n] = P.ext; origins[n] = P.org
             end
             ctx2 = Ctx(ctx.index_sets, shapes, ctx.params, L, origins, ctx.axes)
