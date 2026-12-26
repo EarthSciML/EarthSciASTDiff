@@ -1936,7 +1936,8 @@ outward, the partial's definition `x` becomes `ifelse(c, x, 0)` when the
 sub-term is in the true branch and `ifelse(c, 0, x)` when it is in the false
 one, so a partial evaluates nothing that the coefficient would not have
 evaluated. A condition that reads only row and contracted names of the
-band, none of which `x` reads, is left out of the definition: it selects
+band, none of which the sub-term or any other condition on its path reads,
+is left out of the definition: it selects
 rows of the reader, not values of the partial, and would only give the
 partial a dimension more. A band that carries a join (§3.5) or a `where` keeps
 its coefficient. Literals, names and reads `index(v, …)` of a variable at

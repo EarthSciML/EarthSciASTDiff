@@ -12,6 +12,7 @@ threshold.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import replace
 
 from earthsci_ast.esm_types import ExprNode
@@ -543,13 +544,16 @@ def _name_partials(e, namer, held):
 def _under(held, x, names: set):
     """The sub-term ``x`` gated by the conditions it stands under (``held``,
     innermost first): zero where it is not selected, so that naming it
-    evaluates nothing new. A condition that reads only the band's names
-    (``names``), none of them read by what it gates, holds or fails for whole
-    rows of the reader and not for a value of the partial: it is left to the
-    reader (steps.jl ``_under``)."""
-    for c, taken in held:
-        fv = free_variables(c)
-        if fv <= names and fv.isdisjoint(free_variables(x)):
+    evaluates nothing new. Leave an index-only condition to the reader only
+    if neither the leaf nor any other condition reads its names."""
+    if not held:
+        return x
+    guards = [free_variables(c) for c, _ in held]
+    uses = Counter(free_variables(x))
+    for fv in guards:
+        uses.update(fv)
+    for (c, taken), fv in zip(held, guards):
+        if all(n in names and uses[n] == 1 for n in fv):
             continue
         x = op("ifelse", c, x, 0) if taken else op("ifelse", c, 0, x)
     return x

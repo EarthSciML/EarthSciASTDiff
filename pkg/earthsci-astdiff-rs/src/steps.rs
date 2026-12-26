@@ -602,15 +602,22 @@ fn name_partials(
 }
 
 /// The sub-term `x` gated by the conditions it stands under: zero where it is
-/// not selected, so that naming it evaluates nothing new. A condition that
-/// reads only the band's names (`names`), none of them read by what it gates,
-/// holds or fails for whole rows of the reader and not for a value of the
-/// partial: it is left to the reader (steps.jl `_under`).
+/// not selected, so that naming it evaluates nothing new. Leave an index-only
+/// condition to the reader only if neither the leaf nor any other condition
+/// reads its names.
 fn under(held: &[Held], x: &Expr, names: &HashSet<String>) -> Expr {
+    if held.is_empty() {
+        return x.clone();
+    }
+    let guards: Vec<_> = held.iter().map(|(c, _)| free_variables(c)).collect();
+    let leaf = free_variables(x);
+    let mut uses = HashMap::new();
+    for n in leaf.iter().chain(guards.iter().flatten()) {
+        *uses.entry(n).or_insert(0usize) += 1;
+    }
     let mut x = x.clone();
-    for (c, taken) in held.iter().rev() {
-        let (fc, fx) = (free_variables(c), free_variables(&x));
-        if fc.iter().all(|n| names.contains(n) && !fx.contains(n)) {
+    for ((c, taken), fv) in held.iter().zip(&guards).rev() {
+        if fv.iter().all(|n| names.contains(n) && uses[n] == 1) {
             continue;
         }
         let zero = Expr::Integer(0);
