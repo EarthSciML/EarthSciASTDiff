@@ -909,7 +909,29 @@ trailing parameters, sorted; each reference binds them to their own names).
   node it is met inside. The references inside a stencil node's body are met
   once per class part (below), at the part's coordinates; those inside any
   other definition once per reference to it, with its reader. A definition
-  evaluated once per cell is not a stencil node.
+  evaluated once per cell is not a stencil node, except a repeated value:
+
+  *Repeated values.* A stencil node S whose body computes a value more than
+  once reads it by a definition of its own, so that it, too, is an array with
+  one cotangent and the partials of S with respect to its several parameters
+  do not each compute it. The body's operator nodes are taken innermost first
+  (arguments in order, depth first, each distinct expression, by canonical
+  JSON, once). One is a repeated value when it occurs at two places or more
+  (an occurrence inside a repeated occurrence of a larger expression counted
+  once), reads a parameter of S, is not the whole body, no occurrence is
+  under the second or third argument of an `ifelse` or inside a `faq`, a
+  `makearray`, a `const`, an `index` or a reference, it is none of these
+  itself, and it holds at least 10 operations: its operator nodes, but
+  for those of an `index`, of a reference and of the repeated values already
+  named inside it. The `k`-th is `S.part<k>`: its body the expression with
+  the repeated values inside it, and S's body with every one outside it,
+  written as their references (parameters bound to the same names of S). In
+  this section S's body is that form when S is a stencil node, and
+  `S.part<k>` is met inside it as any definition is; it is a stencil node
+  whenever none of its references is unplaceable and some class reads a row
+  dimension. A definition of the source is never rewritten, and two
+  definitions never share a value: this names what one authored body writes
+  twice, not equal parts of a composed expression.
 
   *Placement.* A class's coordinates are cut into **parts**: disjoint boxes
   (the cells of the grid the boxes' bounds cut, neighbours merged along the
@@ -922,7 +944,9 @@ trailing parameters, sorted; each reference binds them to their own names).
   parameters of S whose two arguments are an `index` of one array parameter,
   index by index where both read the dimension (ties: the least absolute
   difference, then the least), and by 0 where none does. When a cell of it is
-  then taken, it is shifted instead, along the dimension along which its
+  then taken, or the bounds of the parts placed so far and of it would hold
+  more than twice their cells (a definition evaluated only at both ends of a
+  row), it is shifted instead, along the dimension along which its
   bounds, times the array's present bounds along the others, hold the fewest
   cells (the first such), to end just before the array when the least row
   index its class is met at is less than the largest part's class's, else to
@@ -942,6 +966,8 @@ trailing parameters, sorted; each reference binds them to their own names).
   - `D.swept@<shape>`: D's body with the stencil nodes read. A region that is
     a reference becomes `D.swept<k>@<shape>` (`k` the region's position), the
     region's `faq` over D's parameters; a region reading none is unchanged.
+  - `S.part<k>`: a repeated value of S, above; its array is
+    `D.node_<S>.part<k>@<shape>`.
   - `X.on@<S…>`: a scalar definition X that reaches stencil nodes, which are
     named in code-point order separated by `,`. Its parameters are X's, then
     `_n<k>`, the value of the `k`-th reference to a stencil node X reaches
@@ -2797,8 +2823,9 @@ in place of composing its bands into each band that reads it:
   a coefficient guard (§4.5), the reference stays composed so the sweep
   uses the bound coefficient's support. At least one argument reads a column.
   One reference is one use node wherever it is read (the same array).
-  An observed that holds a stencil node (§9.3) is itself the use node of
-  its definition, named as the observed, when that is eligible: it has no
+  An observed that holds a stencil node or an array read through them (§9.3)
+  is itself the use node of its definition, named as the observed, when that
+  is eligible: it has no
   bands, and its adjoint terms read its own cotangent.
   The use nodes a band of the pass reaches are named `D_use<n>` (D the
   definition; for `D.swept@<shape>` (§3.6), D), `n` counting D's use nodes in the code-point order of their
@@ -3004,12 +3031,19 @@ node S, in code-point order, an observed `<P>.<D>_node<n>_<S>` with the
 `jcax<size>` index sets (§8.1) of S's array as its shape, defined by
 `D.node_<S>@<shape>` at the reference's arguments and the other nodes'
 observed; and the reference itself, wherever the equations read it outside
-the bindings of a reference, by `D.swept@<shape>` at the same. `n` counts D's
+the bindings of a reference, by `D.swept@<shape>` at the same. A reference
+that some source equation reads at an index (`index(D(…), …)`, not whole) is
+stored too: an observed `<P>.<D>_value<n>` of the reference's extents, defined
+by the `D.swept@<shape>` reference and read in its place. An equation that
+reads several such references at its cells then reads arrays, where it would
+otherwise evaluate every one of them at each combination of their boundary
+regions. `n` counts D's
 references so written in the code-point order of their canonical JSON; `<P>.`
 is the component (§8.1) of the first equation reading the reference, absent
 in an unscoped source; a `.` in the rest of the name is written `_`; and `_`
 is appended until the name is clear of the system's. The new equations follow
-the source's, references in that order. Everything else in this section and
+the source's, references in that order, each one's stencil nodes before its
+value. Everything else in this section and
 §9.1 is then of that system: the new observed are nodes, each evaluated once,
 and a coefficient or an equation that needs a forward value reads the array
 that holds it. A guard, a zero cotangent and a NaN are treated exactly as

@@ -355,6 +355,7 @@ fn reverse_sweep_through_stencil_nodes() {
     for (name, node) in [
         ("shared_stencil", "fluxdiv.node_face@8x3,9x3,3"),
         ("indexed_stencil", "weno.node_wt@12,,"),
+        ("repeated_values", "ddx.node_weno5.part1@12,,"),
     ] {
         let file = load(name);
         let sv = earthsci_astdiff::sysview(&file, None).unwrap();

@@ -136,6 +136,11 @@ impl RefLayer {
         self.st.borrow().defs.get(name).cloned()
     }
 
+    /// Whether `name` is a definition of the system, not one written here.
+    pub(crate) fn is_source(&self, name: &str) -> bool {
+        self.registry.contains_key(name)
+    }
+
     /// The derived definitions written so far, in creation order.
     pub fn derived(&self) -> IndexMap<String, Value> {
         self.st.borrow().derived.clone()

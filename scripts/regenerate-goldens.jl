@@ -131,9 +131,10 @@ let name = "two_shape_stencil"
 end
 # `Jᵀλ` documents through stencil nodes (spec §3.6, §9.3): a limited flux-form
 # operator over [x, y] with boundary regions, a ghost line and clamped cells,
-# used by two states; and a WENO operator whose scalar definitions read the
-# array at the cell index bound to them
-for name in ("shared_stencil", "indexed_stencil"), wrt in (:states, :parameters)
+# used by two states; a WENO operator whose scalar definitions read the
+# array at the cell index bound to them; and one whose reconstruction is a flat
+# body that computes its smoothness indicators and weights many times
+for name in ("shared_stencil", "indexed_stencil", "repeated_values"), wrt in (:states, :parameters)
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     tag = wrt == :states ? "" : ".$wrt"
     path = joinpath(root, "tests", "goldens", "$name$tag.vjp.evaldoc.json")

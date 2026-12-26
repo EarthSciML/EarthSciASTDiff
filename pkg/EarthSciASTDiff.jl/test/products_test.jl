@@ -607,6 +607,7 @@ end
 @testset "the reverse sweep through stencil nodes" begin
     for (name, nodes) in (
                 "shared_stencil" => ["face", "slope"], "indexed_stencil" => ["rec", "wt"],
+                "repeated_values" => ["weno5", "weno5_part1", "weno5_part3"],
             ), wrt in (:states, :parameters)
         file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "$name.esm"))
         doc, io = vjp_document(file; wrt)
@@ -615,8 +616,12 @@ end
         vars = keys(doc["models"][io.model]["variables"])
         # one cotangent per cell of each shared definition, nothing composed
         for S in nodes
-            @test any(v -> startswith(v, "_vbar_") && endswith(v, "_node1_$S"), vars)
+            @test any(v -> occursin(Regex("^_vbar_.*_node\\d_$S\$"), v), vars)
         end
+        # its composed parameter products hold a scalar sum over an array
+        # definition's cells, which EarthSciAST's pointwise lift refuses: the
+        # forward product below is their oracle
+        name == "repeated_values" && wrt == :parameters && continue
         plain, pio = _unswept_vjp(file, wrt)
         @test !any(contains(".node_"), keys(plain["models"][pio.model]["operators"]))
         cells(d, names) = begin
@@ -641,6 +646,22 @@ end
                 @test isfinite(a(n)) == isfinite(b(n))
                 isfinite(a(n)) && isfinite(b(n)) && @test a(n) ≈ b(n) rtol = 1.0e-11 atol = 1.0e-12
             end
+        end
+    end
+end
+
+@testset "stencil nodes: scalar parameters against the forward product" begin
+    file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "repeated_values.esm"))
+    rev, vio = vjp_document(file; wrt = :parameters)
+    fwd, jio = jvp_document(file; wrt = :parameters)
+    for (l, scale) in ((i -> 1.0 + 0.1i, 1.0), (i -> isodd(i) ? 1.0 : -0.5, 1.07), (i -> 0.0, 1.0))
+        u = Dict("$v[$i]" => scale * (1.3 + sin(1.7i + length(v) + (v == "m"))) for v in ("u", "m") for i in 1:12)
+        lam(v, i) = l(i + 12 * (v == "m"))
+        g = _eval_product(rev, vio.model, u, Dict("$(vio.lam[v])[$i]" => lam(v, i) for v in ("u", "m") for i in 1:12), 0.0)
+        for p in ("c", "uin", "eps", "dx")
+            f = _eval_product(fwd, jio.model, u, Dict(n => Float64(q == p) for (q, n) in jio.v), 0.0)
+            want = sum(lam(v, i) * f("$(jio.jvp[v])[$i]") for v in ("u", "m") for i in 1:12)
+            @test g(vio.vjp[p]) ≈ want rtol = 1.0e-11 atol = 1.0e-13
         end
     end
 end
@@ -682,6 +703,67 @@ end
         )
     )
     @test first(swept(src, "12")) === nothing
+end
+
+@testset "stencil nodes: the repeated values of a definition's body" begin
+    path = joinpath(_PRODUCT_DIR, "..", "valid", "repeated_values.esm")
+    source() = EarthSciASTDiff.JSON3.read(read(path, String), Dict{String, Any})
+    o(op, args...) = Dict{String, Any}("op" => op, "args" => Any[args...])
+    function swept(src)
+        sv = sysview(EarthSciAST.load_string(stable_json(src)), "M")
+        EarthSciASTDiff._with_layer(sv.refs) do
+            D = EarthSciASTDiff._def!(sv.refs, "ddx")
+            tag = join([p == "q" ? "12" : "" for p in D.params if p in D.array || p in D.structural], ",")
+            EarthSciASTDiff._sweep_def!(sv.refs, D, EarthSciASTDiff._parse_shape_tag(D, tag, "ddx")), sv.refs
+        end
+    end
+    part(w) = [x.S for x in w.nodes]
+    w, L = swept(source())
+    @test "weno5" in part(w) && "weno5.part1" in part(w)
+    # every value of the reconstruction is over the same cells
+    @test allunique(part(w)) && length(unique([x.ext for x in w.nodes])) == 1
+    # definitions written again from their names alone, and the source's own
+    # definition unchanged
+    sv = sysview(EarthSciAST.load_path(path), "M")
+    EarthSciASTDiff._with_layer(sv.refs) do
+        on = only(k for k in keys(L.derived) if startswith(k, "weno5.on@"))
+        for n in ("weno5.part2", "ddx.node_weno5.part1@12,,", on)
+            @test stable_json(EarthSciASTDiff._def!(sv.refs, n).entry) == stable_json(L.derived[n])
+        end
+        @test !occursin("part", stable_json(EarthSciASTDiff._def!(sv.refs, "weno5").entry))
+    end
+    # a value of enough operations read twice, one of too few, and one read
+    # under a branch
+    function body(v; branch = false)
+        src = source()
+        ops = src["models"]["M"]["operators"]
+        two = o("*", v, o("+", v, o("+", "b", o("+", "c", o("+", "d", "e")))))
+        ops["weno5"]["body"] = branch ? o("ifelse", o(">", "eps", 1), o("*", "a", 2), two) : two
+        return part(first(swept(src)))
+    end
+    sums(n) = foldl((x, _) -> o("+", x, "a"), 1:n; init = "eps")
+    big, small = sums(EarthSciASTDiff._PART_MIN_OPS), sums(EarthSciASTDiff._PART_MIN_OPS - 1)
+    @test body(big) == ["weno5", "weno5.part1"]
+    @test body(small) == ["weno5"]
+    @test body(big; branch = true) == ["weno5"]
+    # a definition evaluated only at both ends of the row: its cells side by
+    # side, not one array over the row
+    src = source()
+    ops = src["models"]["M"]["operators"]
+    ops["end"] = Dict("params" => Any["a", "b"], "body" => o("*", "a", o("^", "b", 2)))
+    q(k) = o("index", "q", k)
+    call(j, k) = Dict("op" => "apply_operator", "args" => Any[], "name" => "end", "bindings" => Dict("a" => q(j), "b" => q(k)))
+    ops["ddx"]["body"]["regions"] = Any[Any[Any[3, 10]], Any[Any[1, 1]], Any[Any[2, 2]], Any[Any[11, 11]], Any[Any[12, 12]]]
+    row = Dict("op" => "faq", "args" => Any[], "output_idx" => Any["i"], "ranges" => Dict("i" => Any[3, 10]), "expr" => q("i"))
+    ops["ddx"]["body"]["values"] = Any[row, o("*", "qb", call(1, 2)), o("-", call(1, 2), "eps"), o("/", call(11, 12), "dx"), call(11, 12)]
+    w = first(swept(src))
+    @test [(x.S, x.ext) for x in w.nodes] == [("end", [2])]
+    # both cells hold their own value
+    doc, io = vjp_document(EarthSciAST.load_string(stable_json(src)))
+    plain, pio = _unswept_vjp(EarthSciAST.load_string(stable_json(src)), :states)
+    lam = Dict("$(n)[$i]" => 1.0 + 0.1i for n in values(io.lam) for i in 1:12)
+    a, b = _eval_product(doc, io.model, Dict(), lam, 0.0), _eval_product(plain, pio.model, Dict(), lam, 0.0)
+    @test all(a("$n[$i]") ≈ b("$n[$i]") for n in values(io.vjp) for i in 1:12)
 end
 
 @testset "adjoint support omits normalized zero bands" begin

@@ -34,7 +34,7 @@ use crate::products::{
     strong_zero, ProductPass,
 };
 use crate::reductions::fresh;
-use crate::stencil_nodes::{is_stencil_node, written_name};
+use crate::stencil_nodes::{is_stored_node, written_name};
 use crate::steps::{check_cell_read, steps_obs_row, Steps};
 
 type R<T> = Result<T, BandError>;
@@ -715,10 +715,11 @@ fn uses_direct(st: &Steps, u: &mut Uses, o: &str) -> R<Vec<JacEntry>> {
         return Ok(hit.clone());
     }
     let (rhs, inl, shape) = steps_obs_row(st, o);
-    // The observed holding a stencil node (§9.3) is the use node of its
-    // definition: the adjoint terms read its own cotangent.
+    // The observed holding a stencil node, or the array read through them
+    // (§9.3), is the use node of its definition: the adjoint terms read its
+    // own cotangent.
     let node = match st.obs.get(o).and_then(ref_node) {
-        Some(n) if is_stencil_node(n.name.as_deref().unwrap_or("")) => {
+        Some(n) if is_stored_node(n.name.as_deref().unwrap_or("")) => {
             let mut names = None;
             let row = inline_row(&rhs, o, &inl, &mut names, &st.ctx, &st.obs, &st.scalars)?;
             // the row over its shape reads the reference whole

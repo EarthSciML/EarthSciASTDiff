@@ -386,9 +386,10 @@ function _uses_direct!(st::_Steps, U::_Uses, o::String)
     hit = get(U.direct, o, nothing)
     hit === nothing || return hit
     rhs, inl, shape = lock(() -> _steps_obs_row(st, o), st.lock)
-    # The observed holding a stencil node (§9.3) is the use node of its
-    # definition: the adjoint terms read its own cotangent.
-    if _is_ref(st.obs[o]) && _is_stencil_node(st.obs[o].name)
+    # The observed holding a stencil node, or the array read through them
+    # (§9.3), is the use node of its definition: the adjoint terms read its own
+    # cotangent.
+    if _is_ref(st.obs[o]) && occursin(_SWEEP_NAME, st.obs[o].name)
         x = lock(st.lock) do
             r = _whole_ref(_inline_row(rhs, o, inl, st.ctx; rank_obs = st.obs, scalars = st.scalars))
             _with_layer(() -> _use_node!(U, st, st.ctx.refs, r, o), st.ctx.refs)

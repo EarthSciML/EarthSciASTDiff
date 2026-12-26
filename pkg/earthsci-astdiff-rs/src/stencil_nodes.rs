@@ -11,8 +11,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
-use earthsci_ast::extension::types::RangeSpec;
-use earthsci_ast::{free_variables, Equation, Expr, ExpressionNode, RegionBound};
+use earthsci_ast::extension::types::{IndexSet, RangeSpec};
+use earthsci_ast::{free_variables, Equation, Expr, ExpressionNode, ModelVariable, RegionBound};
 use indexmap::IndexMap;
 use serde_json::json;
 
@@ -291,8 +291,13 @@ fn sweep_regions(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Vec<Optio
     for (k, v) in vals.iter().enumerate() {
         let mut env = Bindings::new();
         let mut x = v.clone();
+        let mut followed = false;
         while let Some(n) = ref_node(&x) {
-            let a = l.def(n.name.as_deref().unwrap_or(""))?;
+            let a = l.def(node_name(n))?;
+            if a.rank == 0 {
+                break; // one value for the region's cells
+            }
+            followed = true;
             let empty = Bindings::new();
             let bs = n.bindings.as_ref().unwrap_or(&empty);
             if !bs
@@ -323,7 +328,7 @@ fn sweep_regions(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Vec<Optio
         };
         if let (Some(rs), false) = (
             regions,
-            is_ref(v) || matches!(n.op.as_str(), "faq" | "makearray" | "const"),
+            followed || matches!(n.op.as_str(), "faq" | "makearray" | "const"),
         ) {
             let cells = rs[k].iter().map(region_bounds).collect::<R<CellBox>>()?;
             out.push(Some(Region { cells, x, env }));
@@ -357,8 +362,156 @@ struct Walk<'a> {
     /// (array parameter, axis) → the row dimension it follows (`None`: several)
     axis: HashMap<(String, usize), Option<usize>>,
     met: HashMap<String, Vec<Met>>,
-    nodes: BTreeSet<String>,
+    defs: Defs<'a>,
     classes: HashMap<String, IndexMap<String, Vec<Class>>>,
+}
+
+/// The scalar definitions as a sweep reads them: the stencil nodes it has,
+/// those with their repeated values named, and what each definition reaches.
+struct Defs<'a> {
+    l: &'a RefLayer,
+    nodes: BTreeSet<String>,
+    split: HashMap<String, Rc<DefInfo>>,
+    reach: Reach,
+}
+
+impl<'a> Defs<'a> {
+    fn new(l: &'a RefLayer, nodes: BTreeSet<String>) -> Self {
+        Defs {
+            l,
+            nodes,
+            split: HashMap::new(),
+            reach: Reach::new(),
+        }
+    }
+
+    /// The scalar definition `n`: a stencil node's with its repeated values
+    /// named.
+    fn read(&mut self, n: &str) -> R<Rc<DefInfo>> {
+        if self.nodes.contains(n) {
+            self.split(n)
+        } else {
+            self.l.def(n)
+        }
+    }
+
+    fn split(&mut self, n: &str) -> R<Rc<DefInfo>> {
+        if let Some(d) = self.split.get(n) {
+            return Ok(d.clone());
+        }
+        let d = name_parts(self.l, self.l.def(n)?)?;
+        self.split.insert(n.to_string(), d.clone());
+        Ok(d)
+    }
+}
+
+/// The least operations of a value [`name_parts`] names: storing one costs an
+/// array and its cotangent, which a smaller one does not repay.
+const PART_MIN_OPS: usize = 10;
+
+/// Whether `e` is an expression `name_parts` never names or looks inside.
+fn opaque(e: &Expr) -> bool {
+    is_ref(e)
+        || matches!(e, Expr::Operator(n)
+            if matches!(n.op.as_str(), "faq" | "makearray" | "const" | "index"))
+}
+
+/// Scalar definition `s` with each value its body computes more than once a
+/// definition of its own, `S.part<k>` (§3.6): an expression of at least
+/// `PART_MIN_OPS` operations (those of a value it reads that is itself a part
+/// not counted) that two places of the body read, none under a branch of an
+/// `ifelse`, in an array, a reduction or a reference's bindings; `k` in the
+/// order the body evaluates them. `s` itself when there is none.
+fn name_parts(l: &RefLayer, s: Rc<DefInfo>) -> R<Rc<DefInfo>> {
+    #[derive(Default)]
+    struct Seen<'e> {
+        uses: HashMap<String, usize>,
+        /// innermost first
+        first: IndexMap<String, &'e Expr>,
+        bad: HashSet<String>,
+    }
+    fn look<'e>(e: &'e Expr, out: bool, seen: &mut Seen<'e>) {
+        let Expr::Operator(n) = e else { return };
+        let k = skey(e);
+        if out {
+            seen.bad.insert(k.clone());
+        }
+        let uses = seen.uses.entry(k.clone()).or_insert(0);
+        *uses += 1;
+        if *uses > 1 && !out {
+            return;
+        }
+        let inner = out || opaque(e);
+        for (j, c) in children(n).into_iter().enumerate() {
+            look(c, inner || (n.op == "ifelse" && j > 0), seen);
+        }
+        if !out {
+            seen.first.entry(k).or_insert(e);
+        }
+    }
+    fn put(e: &Expr, top: bool, names: &HashMap<String, Expr>) -> Expr {
+        if !matches!(e, Expr::Operator(_)) {
+            return e.clone();
+        }
+        if let Some(x) = names.get(&skey(e)).filter(|_| !top) {
+            return x.clone();
+        }
+        map_children_shared(e, &mut |c| put(c, false, names))
+    }
+    fn count(e: &Expr, top: bool, names: &HashMap<String, Expr>) -> usize {
+        let Expr::Operator(n) = e else { return 0 };
+        if !top && (opaque_leaf(e) || names.contains_key(&skey(e))) {
+            return 0;
+        }
+        1 + children(n)
+            .into_iter()
+            .map(|c| count(c, false, names))
+            .sum::<usize>()
+    }
+    fn opaque_leaf(e: &Expr) -> bool {
+        is_ref(e) || matches!(e, Expr::Operator(n) if n.op == "index")
+    }
+    let mut seen = Seen::default();
+    look(&s.body, false, &mut seen);
+    let whole = skey(&s.body);
+    let mut names: HashMap<String, Expr> = HashMap::new();
+    for (k, e) in &seen.first {
+        if seen.uses[k] < 2
+            || seen.bad.contains(k)
+            || *k == whole
+            || opaque(e)
+            || !free_variables(e).iter().any(|x| s.params.contains(x))
+            || count(e, true, &names) < PART_MIN_OPS
+        {
+            continue;
+        }
+        let body = put(e, true, &names);
+        let name = format!("{}.part{}", s.name, names.len() + 1);
+        let ps = used_params(&body, &s.params);
+        let what = format!("a value {} reads more than once", s.name);
+        l.register_derived(&name, ps.clone(), body, &what)?;
+        names.insert(k.clone(), l.ref_expr(&name, &ps));
+    }
+    if names.is_empty() {
+        return Ok(s);
+    }
+    Ok(Rc::new(DefInfo {
+        name: s.name.clone(),
+        params: s.params.clone(),
+        body: put(&s.body, true, &names),
+        entry: s.entry.clone(),
+        value: s.value.clone(),
+        array: s.array.clone(),
+        structural: s.structural.clone(),
+        rank: s.rank,
+        scalar_bodies: s.scalar_bodies.clone(),
+    }))
+}
+
+/// `S` for a name `S.part<k>`.
+fn part_of(name: &str) -> Option<&str> {
+    let (s, k) = name.rsplit_once(".part")?;
+    (!s.is_empty() && !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit())).then_some(s)
 }
 
 fn node_name(n: &ExpressionNode) -> &str {
@@ -625,6 +778,7 @@ impl Walk<'_> {
         let most = *sizes.iter().max().expect("a class");
         let big = sizes.iter().position(|&x| x == most).expect("a class");
         let main = list[big].clone();
+        let mut filled = most;
         let mut placed = main.cells.clone();
         let bound = |placed: &[CellBox], d: usize| {
             (
@@ -664,7 +818,13 @@ impl Walk<'_> {
                 .iter()
                 .map(|c| moved(c, &sh))
                 .any(|c| placed.iter().any(|b| meets(b, &c)));
-            if taken {
+            // or the array would be mostly cells nothing evaluates
+            filled += sizes[i];
+            let span = dims.iter().map(|&d| {
+                let (a, b) = bound(&placed, d);
+                b.max(hi[d] + sh[d]) - a.min(lo[d] + sh[d]) + 1
+            });
+            if taken || span.product::<i64>() > 2 * filled {
                 // the dimension along which the array grows by the fewest cells
                 let wide = |d: usize| {
                     let (a, b) = bound(&placed, d);
@@ -737,43 +897,32 @@ fn at_cell(e: &Expr, cells: &CellBox) -> Expr {
 /// The references to stencil nodes `x`'s body reaches without passing
 /// another one, over `x`'s parameters, each once, in the code-point order of
 /// their canonical JSON.
-fn reached(
-    l: &RefLayer,
-    memo: &mut Reach,
-    nodes: &BTreeSet<String>,
-    x: &DefInfo,
-) -> R<Rc<Vec<Expr>>> {
-    fn look(
-        l: &RefLayer,
-        memo: &mut Reach,
-        nodes: &BTreeSet<String>,
-        e: &Expr,
-        found: &mut BTreeMap<String, Expr>,
-    ) -> R<()> {
+fn reached(w: &mut Defs, x: &DefInfo) -> R<Rc<Vec<Expr>>> {
+    fn look(w: &mut Defs, e: &Expr, found: &mut BTreeMap<String, Expr>) -> R<()> {
         let Expr::Operator(n) = e else { return Ok(()) };
         if is_ref(e) {
-            if nodes.contains(node_name(n)) {
+            if w.nodes.contains(node_name(n)) {
                 found.insert(skey(e), e.clone());
                 return Ok(());
             }
-            let y = l.def(node_name(n))?;
-            for o in reached(l, memo, nodes, &y)?.iter() {
+            let y = w.l.def(node_name(n))?;
+            for o in reached(w, &y)?.iter() {
                 let z = subst_names(o, n.bindings.as_ref().unwrap_or(&Bindings::new()));
                 found.insert(skey(&z), z);
             }
         }
         for c in children(n) {
-            look(l, memo, nodes, c, found)?;
+            look(w, c, found)?;
         }
         Ok(())
     }
-    if let Some(hit) = memo.get(&x.name) {
+    if let Some(hit) = w.reach.get(&x.name) {
         return Ok(hit.clone());
     }
     let mut found = BTreeMap::new();
-    look(l, memo, nodes, &x.body, &mut found)?;
+    look(w, &x.body, &mut found)?;
     let out = Rc::new(found.into_values().collect::<Vec<_>>());
-    memo.insert(x.name.clone(), out.clone());
+    w.reach.insert(x.name.clone(), out.clone());
     Ok(out)
 }
 
@@ -795,33 +944,22 @@ fn bound_ref(l: &RefLayer, z: &DefInfo, b: &Bindings) -> Expr {
 
 /// `X.on@<S…>` (§3.6): scalar definition `x` with each reference to a
 /// stencil node it reaches a parameter.
-fn on_nodes(
-    l: &RefLayer,
-    memo: &mut Reach,
-    nodes: &BTreeSet<String>,
-    x: &DefInfo,
-) -> R<Rc<DefInfo>> {
-    fn write(
-        l: &RefLayer,
-        memo: &mut Reach,
-        nodes: &BTreeSet<String>,
-        of: &HashMap<String, String>,
-        e: &Expr,
-    ) -> R<Expr> {
+fn on_nodes(w: &mut Defs, x: &DefInfo) -> R<Rc<DefInfo>> {
+    fn write(w: &mut Defs, of: &HashMap<String, String>, e: &Expr) -> R<Expr> {
         let Some(n) = ref_node(e) else {
-            return try_map(e, &mut |c| write(l, memo, nodes, of, c));
+            return try_map(e, &mut |c| write(w, of, c));
         };
-        if nodes.contains(node_name(n)) {
+        if w.nodes.contains(node_name(n)) {
             return Ok(Expr::Variable(of[&skey(e)].clone()));
         }
-        let y = l.def(node_name(n))?;
-        let inner = reached(l, memo, nodes, &y)?;
-        let out = try_map(e, &mut |c| write(l, memo, nodes, of, c))?;
+        let y = w.l.def(node_name(n))?;
+        let inner = reached(w, &y)?;
+        let out = try_map(e, &mut |c| write(w, of, c))?;
         if inner.is_empty() {
             return Ok(out);
         }
         let empty = Bindings::new();
-        let z = on_nodes(l, memo, nodes, &y)?;
+        let z = on_nodes(w, &y)?;
         let mut b = ref_node(&out)
             .and_then(|m| m.bindings.clone())
             .unwrap_or_default();
@@ -832,9 +970,10 @@ fn on_nodes(
             let o = subst_names(o, n.bindings.as_ref().unwrap_or(&empty));
             b.insert(q, Expr::Variable(of[&skey(&o)].clone()));
         }
-        Ok(bound_ref(l, &z, &b))
+        Ok(bound_ref(w.l, &z, &b))
     }
-    let occ = reached(l, memo, nodes, x)?;
+    let l = w.l;
+    let occ = reached(w, x)?;
     let names: BTreeSet<&str> = occ.iter().filter_map(ref_node).map(node_name).collect();
     let names: Vec<&str> = names.into_iter().collect();
     let name = format!("{}.on@{}", x.name, names.join(","));
@@ -843,7 +982,7 @@ fn on_nodes(
     }
     let ps = node_params(&x.params, occ.len());
     let of: HashMap<String, String> = occ.iter().map(skey).zip(ps.iter().cloned()).collect();
-    let body = write(l, memo, nodes, &of, &x.body)?;
+    let body = write(w, &of, &x.body)?;
     let all: Vec<String> = x.params.iter().chain(&ps).cloned().collect();
     let what = format!("{} at given {}", x.name, names.join(", "));
     l.register_derived(&name, used_params(&body, &all), body, &what)?;
@@ -877,7 +1016,7 @@ fn build_sweep_def(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Swept>>
         n: d.rank,
         axis: HashMap::new(),
         met: HashMap::new(),
-        nodes: BTreeSet::new(),
+        defs: Defs::new(l, BTreeSet::new()),
         classes: HashMap::new(),
     };
     for r in regs.iter().flatten() {
@@ -916,7 +1055,11 @@ fn build_sweep_def(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Swept>>
             continue;
         }
         let mut rs = Vec::new();
-        all_refs(&l.def(&n)?.body, &mut rs);
+        let x = l.def(&n)?;
+        all_refs(&x.body, &mut rs);
+        if x.rank == 0 {
+            all_refs(&w.defs.split(&n)?.body, &mut rs);
+        }
         work.extend(rs.iter().cloned());
         deps.insert(n, rs.into_iter().collect());
     }
@@ -937,11 +1080,15 @@ fn build_sweep_def(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Swept>>
         let s = l.def(&n)?;
         if !met.iter().any(|o| o.bad) {
             let (classes, shared) = w.classes(&met);
-            if shared
+            // a value a stencil node reads more than once is one too
+            let part = part_of(&n).is_some() && !l.is_source(&n);
+            if (shared || part)
                 && classes
                     .values()
                     .any(|ks| ks[0].at.iter().any(Option::is_none))
             {
+                w.defs.nodes.insert(n.clone());
+                let s = w.defs.read(&n)?;
                 for (key, ks) in &classes {
                     for (i, k) in ks.iter().enumerate() {
                         let env = ref_node(&k.r)
@@ -951,7 +1098,6 @@ fn build_sweep_def(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Swept>>
                         w.meet(&s.body, &env, &k.cells, (&n, &rkey), false)?;
                     }
                 }
-                w.nodes.insert(n.clone());
                 w.classes.insert(n, classes);
                 continue;
             }
@@ -963,7 +1109,7 @@ fn build_sweep_def(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Swept>>
             w.meet(&s.body, &env, &o.boxes, (&o.reader, &o.rkey), o.bad)?;
         }
     }
-    if w.nodes.is_empty() {
+    if w.defs.nodes.is_empty() {
         return Ok(None);
     }
     write_sweep(w, sk, &regs, &envs).map(Some)
@@ -975,7 +1121,6 @@ struct Writer<'a> {
     w: Walk<'a>,
     par: HashMap<String, String>,
     dims: HashMap<String, Vec<usize>>,
-    reach: Reach,
 }
 
 /// A reader of stencil nodes: its index names, each `coordinate = index - s`,
@@ -995,7 +1140,7 @@ impl Writer<'_> {
         let Some(n) = ref_node(e) else {
             return try_map(e, &mut |c| self.put(c, r));
         };
-        if self.w.nodes.contains(node_name(n)) {
+        if self.w.defs.nodes.contains(node_name(n)) {
             let (base, z) = self.w.based(e);
             let k = self.w.classes[node_name(n)][&skey(&z)]
                 .iter()
@@ -1025,12 +1170,12 @@ impl Writer<'_> {
     /// arguments `args`: to its form at given stencil nodes when it reaches any.
     fn put_ref(&mut self, e: &Expr, x: &DefInfo, args: &Bindings, r: &Reader) -> R<Expr> {
         let l = self.w.l;
-        let inner = reached(l, &mut self.reach, &self.w.nodes, x)?;
+        let inner = reached(&mut self.w.defs, x)?;
         let out = try_map(e, &mut |c| self.put(c, r))?;
         if inner.is_empty() {
             return Ok(out);
         }
-        let z = on_nodes(l, &mut self.reach, &self.w.nodes, x)?;
+        let z = on_nodes(&mut self.w.defs, x)?;
         let mut b = ref_node(&out)
             .and_then(|m| m.bindings.clone())
             .unwrap_or_default();
@@ -1054,8 +1199,8 @@ impl Writer<'_> {
         if let Some(n) = ref_node(e) {
             let x = l.def(node_name(n))?;
             if x.rank == 0
-                && (self.w.nodes.contains(&x.name)
-                    || !reached(l, &mut self.reach, &self.w.nodes, &x)?.is_empty())
+                && (self.w.defs.nodes.contains(&x.name)
+                    || !reached(&mut self.w.defs, &x)?.is_empty())
             {
                 *changed = true;
                 let zero = vec![0; self.w.n];
@@ -1100,7 +1245,7 @@ fn interval_faq(idx: Vec<String>, cells: &[(i64, i64)], v: Expr) -> Expr {
 fn write_sweep(mut w: Walk, sk: &ShapeKey, regs: &[Option<Region>], envs: &[Bindings]) -> R<Swept> {
     let (l, d, rank) = (w.l, w.d, w.n);
     let tag = shape_tag(sk);
-    let names: Vec<String> = w.nodes.iter().cloned().collect();
+    let names: Vec<String> = w.defs.nodes.iter().cloned().collect();
     let params = node_params(&d.params, names.len());
     let par: HashMap<String, String> = names.iter().cloned().zip(params.iter().cloned()).collect();
     let mut dims = HashMap::new();
@@ -1115,15 +1260,10 @@ fn write_sweep(mut w: Walk, sk: &ShapeKey, regs: &[Option<Region>], envs: &[Bind
     let idx: Vec<String> = (1..=rank)
         .map(|k| fresh(&mut taken, &format!("_i{k}"), "_"))
         .collect();
-    let mut wr = Writer {
-        w,
-        par,
-        dims,
-        reach: Reach::new(),
-    };
+    let mut wr = Writer { w, par, dims };
     let mut nodes = Vec::new();
     for n in &names {
-        let s = l.def(n)?;
+        let s = wr.w.defs.read(n)?;
         let ds = wr.dims[n].clone();
         // the cells of each value, equal values together
         let mut vals: IndexMap<String, (Expr, Vec<CellBox>)> = IndexMap::new();
@@ -1224,7 +1364,7 @@ fn write_sweep(mut w: Walk, sk: &ShapeKey, regs: &[Option<Region>], envs: &[Bind
         };
         out.push(if !changed {
             v
-        } else if is_ref(&v) {
+        } else if r.is_faq() && is_ref(&v) {
             let name = format!("{}.swept{}@{tag}", d.name, k + 1);
             let ps = used_params(&y, &allp);
             let what = format!("region {} of {} with its stencil nodes read", k + 1, d.name);
@@ -1251,9 +1391,9 @@ fn write_sweep(mut w: Walk, sk: &ShapeKey, regs: &[Option<Region>], envs: &[Bind
 // ── names ───────────────────────────────────────────────────────────────────
 
 /// `<D>.swept@<shape>`, `<D>.swept<k>@<shape>` or `<D>.node_<S>@<shape>`:
-/// (D, whether it is a stencil node's, shape), as stencil_nodes.jl's
+/// (D, shape), as stencil_nodes.jl's
 /// `_SWEEP_NAME` regex reads it (the rightmost that parses).
-fn sweep_name(name: &str) -> Option<(&str, bool, &str)> {
+fn sweep_name(name: &str) -> Option<(&str, &str)> {
     let mut end = name.len();
     while let Some(i) = name[..end].rfind('.') {
         end = i;
@@ -1264,20 +1404,21 @@ fn sweep_name(name: &str) -> Option<(&str, bool, &str)> {
         if let Some(t) = rest.strip_prefix("swept") {
             let t = t.trim_start_matches(|c: char| c.is_ascii_digit());
             if let Some(tag) = t.strip_prefix('@') {
-                return Some((&name[..i], false, tag));
+                return Some((&name[..i], tag));
             }
         }
         if let Some(t) = rest.strip_prefix("node_") {
             if let Some(at) = t.rfind('@').filter(|&a| a > 0) {
-                return Some((&name[..i], true, &t[at + 1..]));
+                return Some((&name[..i], &t[at + 1..]));
             }
         }
     }
     None
 }
 
-pub(crate) fn is_stencil_node(name: &str) -> bool {
-    matches!(sweep_name(name), Some((_, true, _)))
+/// Whether `name` is a stencil node's array or an array read through them.
+pub(crate) fn is_stored_node(name: &str) -> bool {
+    sweep_name(name).is_some()
 }
 
 /// The definition a use node is named after (§9.1): D for `D.swept@<shape>`.
@@ -1292,11 +1433,21 @@ pub(crate) fn written_name(name: &str) -> &str {
 /// alone; whether `name` is one.
 pub(crate) fn stencil_def(l: &RefLayer, name: &str) -> R<bool> {
     if let Some(i) = name.rfind(".on@").filter(|&i| i > 0 && i + 4 < name.len()) {
-        let nodes = name[i + 4..].split(',').map(String::from).collect();
-        on_nodes(l, &mut Reach::new(), &nodes, &*l.def(&name[..i])?)?;
+        let nodes: BTreeSet<String> = name[i + 4..].split(',').map(String::from).collect();
+        let x = &name[..i];
+        let split = nodes
+            .iter()
+            .any(|n| n.starts_with(x) && n[x.len()..].starts_with(".part"));
+        let mut w = Defs::new(l, nodes);
+        let x = if split { w.split(x)? } else { l.def(x)? };
+        on_nodes(&mut w, &x)?;
         return Ok(true);
     }
-    let Some((base, _, tag)) = sweep_name(name) else {
+    if let Some(s) = part_of(name) {
+        name_parts(l, l.def(s)?)?;
+        return Ok(l.written(name).is_some());
+    }
+    let Some((base, tag)) = sweep_name(name) else {
         return Ok(false);
     };
     let d = l.def(base)?;
@@ -1322,8 +1473,10 @@ fn is_ic(eq: &Equation) -> bool {
 
 /// `sv` with each array reference that has stencil nodes (§3.6) and may be a
 /// use node (§9.1) written through them: one observed per stencil node, and
-/// the reference that of the swept definition reading them. `None` when there
-/// is none.
+/// the reference that of the swept definition reading them, itself one more
+/// observed when an equation reads it cell by cell (so that an equation
+/// reading several is not cut at the boundary pieces of all of them
+/// together). `None` when there is none.
 pub(crate) fn stencil_view<'a>(
     sv: &SysView<'a>,
     wrt: Wrt,
@@ -1380,6 +1533,10 @@ pub(crate) fn stencil_view<'a>(
         let mut index_sets = sv.index_sets.clone();
         let mut taken: HashSet<String> = variables.keys().cloned().collect();
         taken.extend(index_sets.keys().cloned());
+        let mut celled = HashSet::new();
+        for eq in sv.equations.iter().filter(|eq| !is_ic(eq)) {
+            read_by_cell(&eq.rhs, &mut celled);
+        }
         let mut repl = HashMap::new();
         let mut count: HashMap<String, usize> = HashMap::new();
         let mut extra = Vec::new();
@@ -1392,27 +1549,29 @@ pub(crate) fn stencil_view<'a>(
             for x in &w.nodes {
                 let local = format!("{dn}_node{c}_{}", x.s).replace('.', "_");
                 let nm = fresh(&mut taken, &format!("{scope}{local}"), "_");
-                let mut shape = Vec::new();
-                for &n in &x.ext {
-                    let ax = jcax_name(|a| index_sets.get(a).is_some_and(|s| s.size != Some(n)), n);
-                    if !index_sets.contains_key(&ax) {
-                        let set = serde_json::from_value(json!({"kind": "interval", "size": n}));
-                        index_sets.insert(ax.clone(), set.map_err(undeclared)?);
-                    }
-                    shape.push(ax);
-                }
-                let var = serde_json::from_value(json!({"type": "unknown", "shape": shape}));
-                variables.insert(nm.clone(), Cow::Owned(var.map_err(undeclared)?));
+                variables.insert(nm.clone(), declared(&mut index_sets, &x.ext)?);
                 b.insert(x.param.clone(), Expr::Variable(nm));
             }
-            for x in &w.nodes {
+            let mut store = |lhs: Expr, rhs: Expr| {
                 let mut eq: Equation = sv.equations[0].clone();
-                eq.lhs = b[&x.param].clone();
-                eq.rhs = bound_ref(l, &*l.def(&x.def)?, &b);
-                eq.comment = None;
+                (eq.lhs, eq.rhs, eq.comment) = (lhs, rhs, None);
                 extra.push(eq);
+            };
+            for x in &w.nodes {
+                store(b[&x.param].clone(), bound_ref(l, &*l.def(&x.def)?, &b));
             }
-            repl.insert(key, bound_ref(l, &*l.def(&w.def)?, &b));
+            let mut at = bound_ref(l, &*l.def(&w.def)?, &b);
+            if celled.contains(&key) {
+                let local = format!("{dn}_value{c}").replace('.', "_");
+                let nm = fresh(&mut taken, &format!("{scope}{local}"), "_");
+                let empty = Bindings::new();
+                let bs = ref_node(&r).and_then(|m| m.bindings.as_ref());
+                let (ext, _) = l.ref_extents(&*l.def(&dn)?, bs.unwrap_or(&empty), ctx)?;
+                variables.insert(nm.clone(), declared(&mut index_sets, &ext)?);
+                let read = Expr::Variable(nm);
+                store(read.clone(), std::mem::replace(&mut at, read));
+            }
+            repl.insert(key, at);
         }
         let mut equations: Vec<Equation> = sv.equations.to_vec();
         for eq in equations.iter_mut().filter(|eq| !is_ic(eq)) {
@@ -1429,6 +1588,39 @@ pub(crate) fn stencil_view<'a>(
             parameters: sv.parameters.clone(),
         }))
     })
+}
+
+/// The references `e` reads cell by cell, outside every reference's bindings.
+fn read_by_cell(e: &Expr, out: &mut HashSet<String>) {
+    let Expr::Operator(n) = e else { return };
+    if is_ref(e) {
+        return;
+    }
+    if let Some(a) = n.args.first().filter(|a| n.op == "index" && is_ref(a)) {
+        out.insert(skey(a));
+    }
+    for c in children(n) {
+        read_by_cell(c, out);
+    }
+}
+
+/// The declaration of an observed of extents `ext`, its axes' index sets
+/// added to `index_sets`.
+fn declared<'a>(
+    index_sets: &mut IndexMap<String, IndexSet>,
+    ext: &[i64],
+) -> R<Cow<'a, ModelVariable>> {
+    let mut shape = Vec::new();
+    for &n in ext {
+        let ax = jcax_name(|a| index_sets.get(a).is_some_and(|s| s.size != Some(n)), n);
+        if !index_sets.contains_key(&ax) {
+            let set = serde_json::from_value(json!({"kind": "interval", "size": n}));
+            index_sets.insert(ax.clone(), set.map_err(undeclared)?);
+        }
+        shape.push(ax);
+    }
+    let var = serde_json::from_value(json!({"type": "unknown", "shape": shape}));
+    Ok(Cow::Owned(var.map_err(undeclared)?))
 }
 
 fn undeclared(e: serde_json::Error) -> BandError {

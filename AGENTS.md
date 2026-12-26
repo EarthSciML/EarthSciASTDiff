@@ -96,7 +96,9 @@ Julia source map (`pkg/EarthSciASTDiff.jl/src/`):
   document is written, a scalar definition that an array definition's cells
   share becomes an array of its own (`D.node_<S>@<shape>`, read by
   `D.swept@<shape>`), so the reverse sweep has one cotangent per value
-  instead of one composed band per path. Selection is by the references
+  instead of one composed band per path. A value such a definition's own
+  body computes at several places is one more (`S.part<k>`), so its partials
+  share it. Selection is by the references and the authored body's structure
   alone; never add a case for a named operator (Rust `stencil_nodes.rs`;
   Python's loader expands references, so it has none)
 - `products.jl`    — product documents (spec §9): `Jv`, `Jᵀλ` and the
