@@ -1,0 +1,38 @@
+{
+  "esm": "2.0.0",
+  "metadata": {"name": "WholeArrayReadRefs"},
+  "index_sets": {"step": {"kind": "interval", "size": 3}},
+  "models": {
+    "M": {
+      "expression_templates": {
+        "gain": {"params": ["x", "w"],
+                 "body": {"op": "*", "args": ["x", "x", {"op": "index", "args": ["w", 2]}]}}
+      },
+      "variables": {
+        "h": {"type": "unknown", "default": 0.7},
+        "B": {"type": "unknown", "shape": ["step"], "default": [1.0, 2.5, -3.0]},
+        "W": {"type": "parameter", "shape": ["step"], "default": [4.0, 1.5, 0.5]},
+        "q": {"type": "unknown", "shape": ["step"], "default": 0.0},
+        "p": {"type": "unknown", "shape": ["step"], "default": 0.0},
+        "x": {"type": "unknown", "shape": ["step"], "default": 0.0},
+        "y": {"type": "unknown", "shape": ["step"], "default": 0.0}
+      },
+      "equations": [
+        {"lhs": "q",
+         "rhs": {"op": "apply_expression_template", "args": [], "name": "gain", "bindings": {"x": "h", "w": "B"}}},
+        {"lhs": "p",
+         "rhs": {"op": "+", "args": ["h",
+           {"op": "apply_expression_template", "args": [], "name": "gain",
+            "bindings": {"x": {"op": "*", "args": ["B", "h"]}, "w": "W"}}]}},
+        {"lhs": {"op": "D", "args": ["h"], "wrt": "t"}, "rhs": 0.0},
+        {"lhs": {"op": "D", "args": ["B"], "wrt": "t"}, "rhs": 0.0},
+        {"lhs": {"op": "D", "args": ["x"], "wrt": "t"},
+         "rhs": {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "step"}},
+                 "expr": {"op": "*", "args": [{"op": "index", "args": ["q", "i"]}, {"op": "index", "args": ["B", "i"]}]}}},
+        {"lhs": {"op": "D", "args": ["y"], "wrt": "t"},
+         "rhs": {"op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "step"}},
+                 "expr": {"op": "index", "args": ["p", "i"]}}}
+      ]
+    }
+  }
+}

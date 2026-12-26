@@ -58,6 +58,7 @@ end
             "structure_only_test.jl",
             "time_test.jl",
             "elementwise_aligned_test.jl",
+            "whole_array_read_test.jl",
             "forcing_test.jl",
             "second_order_test.jl",
             "products_test.jl",

@@ -306,6 +306,16 @@ Cross-language test surface for EarthSciASTDiff (mirrors EarthSciAST's
     a scalar `faq` per cell, the column-reading site a contracted
     dimension) and a `faq` under `exp` (`E`). Goldens as for
     `elementwise_quotient`; Julia checks the values against ForwardDiff
+  - `whole_array_read.esm`, `whole_array_read_refs.esm` — a whole-array
+    expression read at a cell, `index(A, i…)` with the site in `A` (spec
+    §3.2, EarthSciASTDiff#141): an observed defined by a reference to a
+    scalar definition of a scalar state (`q = double(x = h)`, `D(x) = q[i]`,
+    coefficient `2`), and elementwise expressions written in place whose
+    operands are scalars and arrays of different ranks and axis orders; and
+    references that read an array argument whole, or an array argument by
+    value, whose coefficients are named intermediates. Goldens: bands and
+    structure-only bands. Python and Rust check the values against the closed
+    form, Julia against ForwardDiff
   - `recurrence_sweep.esm` — causal recurrences (spec §4.5, §9.7): a Thomas
     solve per column (forward elimination, forward substitution, back
     substitution on the REVERSED axis: dense lines), a lag-2 recurrence with
