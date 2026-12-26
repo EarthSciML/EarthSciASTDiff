@@ -27,8 +27,7 @@ use crate::inline::{all_names, binders};
 use crate::jacobian::{inline_row, JacEntry, Wrt};
 use crate::operator_refs::{
     abstract_refs, adjoint_param_tag, holds_guard, is_ref, key_text, ref_bands_skip, ref_node,
-    restore_band,
-    shape_tag, used_params, with_layer, DefInfo, RefLayer, ShapeKey,
+    restore_band, shape_tag, used_params, with_layer, DefInfo, RefLayer, ShapeKey,
 };
 use crate::products::{
     covers_column, guard_fold, kahn, rho, row_names, sfold, shift_of, sop, sread, ssubst,
@@ -643,8 +642,7 @@ pub(crate) fn uses_direct_row(
 ) -> R<Vec<JacEntry>> {
     let ctx = &st.ctx;
     let mut obs_names = None;
-    let rhs =
-        inline_row(rhs, row, inl, &mut obs_names, ctx, &st.obs, &st.scalars)?;
+    let rhs = inline_row(rhs, row, inl, &mut obs_names, ctx, &st.obs, &st.scalars)?;
     let mut found: Vec<UseNode> = Vec::new();
     if let Some(l) = &ctx.refs {
         with_layer(&Some(l.clone()), || -> R<()> {

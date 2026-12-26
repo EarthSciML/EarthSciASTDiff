@@ -35,6 +35,9 @@ type R<T> = Result<T, BandError>;
 /// A box of integer ranges, one per row dimension.
 type CellBox = Vec<(i64, i64)>;
 type Bindings = HashMap<String, Expr>;
+/// One evaluation of a definition: its reader, that reader's reference and
+/// the cell offsets it reads at.
+type ReadId<'a> = (&'a str, &'a str, &'a Vec<Option<i64>>);
 
 /// One reference to a scalar definition as the walk meets it: who evaluates
 /// it (`reader`, `rkey`), over which cells, its arguments over the
@@ -171,9 +174,7 @@ fn disjoint(boxes: &[CellBox]) -> Vec<CellBox> {
     }
     let mut cur: Vec<CellBox> = out.into_iter().collect();
     for d in (0..n).rev() {
-        cur.sort_by(|a, b| {
-            (&a[..d], &a[d + 1..], a[d]).cmp(&(&b[..d], &b[d + 1..], b[d]))
-        });
+        cur.sort_by(|a, b| (&a[..d], &a[d + 1..], a[d]).cmp(&(&b[..d], &b[d + 1..], b[d])));
         let mut merged: Vec<CellBox> = Vec::new();
         for b in cur {
             if let Some(a) = merged.last_mut() {
@@ -202,7 +203,10 @@ fn meets(a: &CellBox, b: &CellBox) -> bool {
 }
 
 fn moved(b: &CellBox, s: &[i64]) -> CellBox {
-    b.iter().zip(s).map(|((lo, hi), s)| (lo + s, hi + s)).collect()
+    b.iter()
+        .zip(s)
+        .map(|((lo, hi), s)| (lo + s, hi + s))
+        .collect()
 }
 
 /// The parts of `boxes` no two of which touch (share a face, an edge or a
@@ -291,10 +295,16 @@ fn sweep_regions(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Vec<Optio
             let a = l.def(n.name.as_deref().unwrap_or(""))?;
             let empty = Bindings::new();
             let bs = n.bindings.as_ref().unwrap_or(&empty);
-            if !bs.values().all(|b| matches!(b, Expr::Variable(_) | Expr::Integer(_))) {
+            if !bs
+                .values()
+                .all(|b| matches!(b, Expr::Variable(_) | Expr::Integer(_)))
+            {
                 return Ok(None);
             }
-            let env2: Bindings = bs.iter().map(|(p, b)| (p.clone(), subst_names(b, &env))).collect();
+            let env2: Bindings = bs
+                .iter()
+                .map(|(p, b)| (p.clone(), subst_names(b, &env)))
+                .collect();
             let mut lits = ShapeKey::new();
             for p in &a.params {
                 if a.structural.contains(p) {
@@ -569,7 +579,7 @@ impl Walk<'_> {
             k.at = (0..self.n)
                 .map(|d| reads[0].1[d].is_none().then(|| k.low[d]))
                 .collect();
-            let mut seen: Vec<((&str, &str, &Vec<Option<i64>>), Vec<CellBox>)> = Vec::new();
+            let mut seen: Vec<(ReadId, Vec<CellBox>)> = Vec::new();
             for (o, base) in &reads {
                 let boxes: Vec<CellBox> = o
                     .boxes
@@ -664,7 +674,11 @@ impl Walk<'_> {
                     .iter()
                     .min_by_key(|&&d| {
                         (hi[d] - lo[d] + 1)
-                            * dims.iter().filter(|&&e| e != d).map(|&e| wide(e)).product::<i64>()
+                            * dims
+                                .iter()
+                                .filter(|&&e| e != d)
+                                .map(|&e| wide(e))
+                                .product::<i64>()
                     })
                     .expect("a dimension");
                 let (a, b) = bound(&placed, d);
@@ -808,8 +822,13 @@ fn on_nodes(
         }
         let empty = Bindings::new();
         let z = on_nodes(l, memo, nodes, &y)?;
-        let mut b = ref_node(&out).and_then(|m| m.bindings.clone()).unwrap_or_default();
-        for (q, o) in node_params(&y.params, inner.len()).into_iter().zip(inner.iter()) {
+        let mut b = ref_node(&out)
+            .and_then(|m| m.bindings.clone())
+            .unwrap_or_default();
+        for (q, o) in node_params(&y.params, inner.len())
+            .into_iter()
+            .zip(inner.iter())
+        {
             let o = subst_names(o, n.bindings.as_ref().unwrap_or(&empty));
             b.insert(q, Expr::Variable(of[&skey(&o)].clone()));
         }
@@ -905,7 +924,10 @@ fn build_sweep_def(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Swept>>
         deps.keys().map(|n| (n.clone(), HashSet::new())).collect();
     for (n, ds) in &deps {
         for x in ds {
-            callers.get_mut(x).expect("closed over references").insert(n.clone());
+            callers
+                .get_mut(x)
+                .expect("closed over references")
+                .insert(n.clone());
         }
     }
     for n in kahn(&callers, &deps)? {
@@ -915,10 +937,16 @@ fn build_sweep_def(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Swept>>
         let s = l.def(&n)?;
         if !met.iter().any(|o| o.bad) {
             let (classes, shared) = w.classes(&met);
-            if shared && classes.values().any(|ks| ks[0].at.iter().any(Option::is_none)) {
+            if shared
+                && classes
+                    .values()
+                    .any(|ks| ks[0].at.iter().any(Option::is_none))
+            {
                 for (key, ks) in &classes {
                     for (i, k) in ks.iter().enumerate() {
-                        let env = ref_node(&k.r).and_then(|m| m.bindings.clone()).unwrap_or_default();
+                        let env = ref_node(&k.r)
+                            .and_then(|m| m.bindings.clone())
+                            .unwrap_or_default();
                         let rkey = format!("{} {key}", i + 1);
                         w.meet(&s.body, &env, &k.cells, (&n, &rkey), false)?;
                     }
@@ -929,7 +957,9 @@ fn build_sweep_def(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Swept>>
             }
         }
         for o in met {
-            let env = ref_node(&o.r).and_then(|m| m.bindings.clone()).unwrap_or_default();
+            let env = ref_node(&o.r)
+                .and_then(|m| m.bindings.clone())
+                .unwrap_or_default();
             w.meet(&s.body, &env, &o.boxes, (&o.reader, &o.rkey), o.bad)?;
         }
     }
@@ -1001,8 +1031,13 @@ impl Writer<'_> {
             return Ok(out);
         }
         let z = on_nodes(l, &mut self.reach, &self.w.nodes, x)?;
-        let mut b = ref_node(&out).and_then(|m| m.bindings.clone()).unwrap_or_default();
-        for (q, o) in node_params(&x.params, inner.len()).into_iter().zip(inner.iter()) {
+        let mut b = ref_node(&out)
+            .and_then(|m| m.bindings.clone())
+            .unwrap_or_default();
+        for (q, o) in node_params(&x.params, inner.len())
+            .into_iter()
+            .zip(inner.iter())
+        {
             let o = self
                 .w
                 .coords(&subst_names(o, args), None)
@@ -1014,13 +1049,7 @@ impl Writer<'_> {
 
     /// Region expression `e` (over the region's names, `env` its reading over
     /// the coordinates) with its stencil nodes read; whether it reads any.
-    fn region(
-        &mut self,
-        e: &Expr,
-        reg: &Region,
-        env: &Bindings,
-        changed: &mut bool,
-    ) -> R<Expr> {
+    fn region(&mut self, e: &Expr, reg: &Region, env: &Bindings, changed: &mut bool) -> R<Expr> {
         let l = self.w.l;
         if let Some(n) = ref_node(e) {
             let x = l.def(node_name(n))?;
@@ -1042,7 +1071,11 @@ impl Writer<'_> {
                     .coords(&subst_names(e, env), Some(&reg.cells))
                     .expect("a stencil node's reference has placeable arguments");
                 let y = self.put(&y, &r)?;
-                return Ok(if reg.is_faq() { y } else { at_cell(&y, &reg.cells) });
+                return Ok(if reg.is_faq() {
+                    y
+                } else {
+                    at_cell(&y, &reg.cells)
+                });
             }
         }
         try_map(e, &mut |c| self.region(c, reg, env, changed))
@@ -1064,12 +1097,7 @@ fn interval_faq(idx: Vec<String>, cells: &[(i64, i64)], v: Expr) -> Expr {
     })
 }
 
-fn write_sweep(
-    mut w: Walk,
-    sk: &ShapeKey,
-    regs: &[Option<Region>],
-    envs: &[Bindings],
-) -> R<Swept> {
+fn write_sweep(mut w: Walk, sk: &ShapeKey, regs: &[Option<Region>], envs: &[Bindings]) -> R<Swept> {
     let (l, d, rank) = (w.l, w.d, w.n);
     let tag = shape_tag(sk);
     let names: Vec<String> = w.nodes.iter().cloned().collect();
@@ -1108,13 +1136,18 @@ fn write_sweep(
                 name: &name,
                 at: k.cells[0].iter().map(|c| c.0).collect(),
             };
-            let args = ref_node(&k.r).and_then(|m| m.bindings.clone()).unwrap_or_default();
+            let args = ref_node(&k.r)
+                .and_then(|m| m.bindings.clone())
+                .unwrap_or_default();
             let v = wr.put_ref(&k.r, &s, &args, &r)?;
             let cells = k.cells.iter().map(|c| {
                 let c = moved(c, &k.shift);
                 ds.iter().map(|&d| c[d]).collect::<CellBox>()
             });
-            vals.entry(skey(&v)).or_insert_with(|| (v, Vec::new())).1.extend(cells);
+            vals.entry(skey(&v))
+                .or_insert_with(|| (v, Vec::new()))
+                .1
+                .extend(cells);
         }
         let mut cut: Vec<(CellBox, &Expr)> = vals
             .values()
@@ -1353,16 +1386,15 @@ pub(crate) fn stencil_view<'a>(
         for ((dn, key), (r, w, scope)) in found {
             let c = count.entry(dn.clone()).or_insert(0);
             *c += 1;
-            let mut b = ref_node(&r).and_then(|m| m.bindings.clone()).unwrap_or_default();
+            let mut b = ref_node(&r)
+                .and_then(|m| m.bindings.clone())
+                .unwrap_or_default();
             for x in &w.nodes {
                 let local = format!("{dn}_node{c}_{}", x.s).replace('.', "_");
                 let nm = fresh(&mut taken, &format!("{scope}{local}"), "_");
                 let mut shape = Vec::new();
                 for &n in &x.ext {
-                    let ax = jcax_name(
-                        |a| index_sets.get(a).is_some_and(|s| s.size != Some(n)),
-                        n,
-                    );
+                    let ax = jcax_name(|a| index_sets.get(a).is_some_and(|s| s.size != Some(n)), n);
                     if !index_sets.contains_key(&ax) {
                         let set = serde_json::from_value(json!({"kind": "interval", "size": n}));
                         index_sets.insert(ax.clone(), set.map_err(undeclared)?);
@@ -1422,7 +1454,10 @@ fn stencil_use(
     let mut some = false;
     for p in &d.params {
         let Some(b) = bs.get(p) else { continue };
-        if !free_variables(b).iter().any(|x| active.contains(x.as_str())) {
+        if !free_variables(b)
+            .iter()
+            .any(|x| active.contains(x.as_str()))
+        {
             continue;
         }
         let Expr::Variable(c) = b else {

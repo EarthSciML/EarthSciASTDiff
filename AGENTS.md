@@ -92,6 +92,13 @@ Julia source map (`pkg/EarthSciASTDiff.jl/src/`):
 - `assemble.jl`     — the structural pattern over the source's state layout
 - `structure.jl`    — structure classification from column-index expressions
 - `factorization.jl`— FactorizationPlan interface + block-diagonal LU plan
+- `stencil_nodes.jl` — stencil nodes (spec §3.6, §9.3): before a `Jᵀλ`
+  document is written, a scalar definition that an array definition's cells
+  share becomes an array of its own (`D.node_<S>@<shape>`, read by
+  `D.swept@<shape>`), so the reverse sweep has one cotangent per value
+  instead of one composed band per path. Selection is by the references
+  alone; never add a case for a named operator (Rust `stencil_nodes.rs`;
+  Python's loader expands references, so it has none)
 - `products.jl`    — product documents (spec §9): `Jv`, `Jᵀλ` and the
   second-order contraction as derived ESM documents EarthSciAST evaluates,
   built from the direct bands of a pass with a tangent / cotangent per

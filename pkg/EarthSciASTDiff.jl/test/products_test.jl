@@ -596,6 +596,94 @@ end
     end
 end
 
+# The `Jᵀλ` document written without stencil nodes: every use composed over
+# D's own bands (§9.1), the oracle of the sweep through them.
+function _unswept_vjp(file, wrt)
+    sv, _ = EarthSciASTDiff._sv_src(file, nothing)
+    pp = EarthSciASTDiff._product_pass(sv, wrt, nothing, EarthSciASTDiff._rec_info(sv); uses = true)
+    return EarthSciASTDiff._vjp_document(sv, pp, nothing)
+end
+
+@testset "the reverse sweep through stencil nodes" begin
+    for (name, nodes) in (
+                "shared_stencil" => ["face", "slope"], "indexed_stencil" => ["rec", "wt"],
+            ), wrt in (:states, :parameters)
+        file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "$name.esm"))
+        doc, io = vjp_document(file; wrt)
+        tag = wrt == :states ? "" : ".$wrt"
+        @test stable_json(doc) == read(joinpath(_PRODUCT_DIR, "$name$tag.vjp.evaldoc.json"), String)
+        vars = keys(doc["models"][io.model]["variables"])
+        # one cotangent per cell of each shared definition, nothing composed
+        for S in nodes
+            @test any(v -> startswith(v, "_vbar_") && endswith(v, "_node1_$S"), vars)
+        end
+        plain, pio = _unswept_vjp(file, wrt)
+        @test !any(contains(".node_"), keys(plain["models"][pio.model]["operators"]))
+        cells(d, names) = begin
+            _, _, _, _, vm = tw_build(EarthSciASTDiff.JSON3.read(stable_json(d)); model_name = "VjpEval", compiler = :interpreter)
+            sort!([String(k) for k in keys(vm) if any(n -> k == n || startswith(k, n * "["), values(names))])
+        end
+        lam, out = cells(doc, io.lam), cells(doc, io.vjp)
+        src = _doc_source(file, first(keys(file.models)), NamedTuple())
+        near = Dict(r => 1.1 * src.u0[k] + 0.013 * k for (k, r) in enumerate(src.rownames))
+        hot = src.rownames[6]
+        # the defaults hold ties of the limiter's guard; a cell not finite and
+        # zero cotangents: the same cells are not finite either way
+        for (u, l) in (
+                (Dict(), k -> 1.0 + 0.1k), (near, k -> isodd(k) ? 1.0 : -0.5), (near, k -> 0.0),
+                (merge(near, Dict(hot => NaN)), k -> Float64(k % 2)),
+                (merge(near, Dict(hot => Inf)), k -> Float64(k % 3 == 0)),
+            )
+            inputs = Dict(n => l(k) for (k, n) in enumerate(lam))
+            a = _eval_product(doc, io.model, u, inputs, 0.0)
+            b = _eval_product(plain, pio.model, u, inputs, 0.0)
+            for n in out
+                @test isfinite(a(n)) == isfinite(b(n))
+                isfinite(a(n)) && isfinite(b(n)) && @test a(n) ≈ b(n) rtol = 1.0e-11 atol = 1.0e-12
+            end
+        end
+    end
+end
+
+@testset "stencil nodes: which definitions, and where" begin
+    path = joinpath(_PRODUCT_DIR, "..", "valid", "indexed_stencil.esm")
+    source() = EarthSciASTDiff.JSON3.read(read(path, String), Dict{String, Any})
+    function swept(src, tag = "12,,")
+        sv = sysview(EarthSciAST.load_string(stable_json(src)), "M")
+        EarthSciASTDiff._with_layer(sv.refs) do
+            D = EarthSciASTDiff._def!(sv.refs, "weno")
+            EarthSciASTDiff._sweep_def!(sv.refs, D, EarthSciASTDiff._parse_shape_tag(D, tag, "weno")), sv.refs
+        end
+    end
+    w, L = swept(source())
+    # `beta` is evaluated once per cell of `wt`: composed. The boundary
+    # region's `rec` at the literal cell 2 is a reference of its own: one cell
+    # past the 10 of the interior, and two past the 11 of `wt`
+    @test [(x.S, x.ext) for x in w.nodes] == [("rec", [11]), ("wt", [13])]
+    # a definition written again from its name alone
+    sv = sysview(EarthSciAST.load_path(path), "M")
+    EarthSciASTDiff._with_layer(sv.refs) do
+        for n in ("weno.node_rec@12,,", "weno.swept@12,,", "rec.on@wt")
+            @test stable_json(EarthSciASTDiff._def!(sv.refs, n).entry) == stable_json(L.derived[n])
+        end
+    end
+    # under a branch of an `ifelse` a definition is evaluated only there
+    src = source()
+    ops = src["models"]["M"]["operators"]
+    ops["rec"]["body"] = Dict("op" => "ifelse", "args" => Any[Dict("op" => ">", "args" => Any["eps", 1]), 0.0, ops["rec"]["body"]])
+    @test [x.S for x in first(swept(src)).nodes] == ["rec"]
+    # one evaluation per cell: nothing is shared
+    src = source()
+    src["models"]["M"]["operators"]["weno"]["body"] = Dict(
+        "op" => "faq", "args" => Any[], "output_idx" => Any["i"], "ranges" => Dict("i" => Any[1, 12]),
+        "expr" => Dict(
+            "op" => "apply_operator", "args" => Any[], "name" => "beta",
+            "bindings" => Dict("q" => "q", "i" => "i")
+        )
+    )
+    @test first(swept(src, "12")) === nothing
+end
+
 @testset "adjoint support omits normalized zero bands" begin
     path = joinpath(_PRODUCT_DIR, "..", "valid", "adjoint_zero_band.esm")
     source = EarthSciASTDiff.JSON3.read(read(path, String), Dict{String, Any})
