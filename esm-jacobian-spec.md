@@ -857,6 +857,103 @@ trailing parameters, sorted; each reference binds them to their own names).
   index of another form; otherwise a use of D is composed (§9.1, use
   nodes). Like every derived definition, a document that names one can be
   read again: the definition is regenerated from its name.
+- **Stencil nodes.** A stencil written with scalar definitions evaluates
+  some of them at several of its cells: a flux-form operator evaluates each
+  face's flux in the two cells it separates. A `Jᵀλ` document (§9.3) reads
+  an array definition D at binding shape `<shape>` through its **stencil
+  nodes**: the scalar definitions D's cells share, each held as an array.
+
+  *Regions.* D's body, its structural parameters replaced by their literals,
+  is one region (over its whole extent) or a `makearray`'s. Each region's
+  value is a literal, a `faq` whose output indices are names, each with a
+  range, an array definition's reference with bare-name or literal bindings
+  whose body is (in turn) such a `faq`, or any other expression but a
+  `makearray` or a `const` (one value for the region's cells). A `faq`'s
+  region is its output indices' ranges. With a region of another form D has
+  no stencil nodes. Row dimension `d` of a cell is written `§d` below.
+
+  *References met.* From each region's expression, each reference to a scalar
+  definition S is met with its arguments, over D's parameters and the row
+  dimensions: a reference inside S's body is met with S's parameters
+  replaced by S's arguments. Arguments only are composed, never a body. The
+  regions are read in order, a `faq`'s expression before its `filter`, an
+  expression depth first in argument order, and a reference's arguments
+  (parameters in code-point order) before the reference. In
+  the arguments, `§d + c` (`c` the sum of integer literals `+` and `-` add)
+  is an offset `c` along `d`. A constant index of axis `a` of an array
+  parameter `p` is, in a region one cell thick along `d` (at `r`), the offset
+  `c - r` along `d`, when every index of axis `a` of `p` of the form
+  `row name + literal` in D's region expressions reads row dimension `d`;
+  otherwise it is a literal.
+
+  A reference is **unplaceable** when it is under the second or third
+  argument of an `ifelse`, in a `filter`, in the expression of a `faq` with
+  a contracted name, inside a `faq`, a `makearray`, a whole array read at an
+  index or an array reference's binding, when S has a structural parameter,
+  or when an argument holds a `faq`, a `makearray`, a `const` or an `index`
+  of anything but an array parameter of D; so is every reference met inside
+  an unplaceable one.
+
+  *Classes.* References to S whose arguments are equal once each dimension's
+  offsets are shifted by their least are one class. A reference evaluated at
+  the cells `B` with least offsets `b` evaluates its class at the
+  coordinates `B + b`; along a dimension its arguments do not read, at the
+  class's one coordinate: the least row index at which it is met.
+
+  *Selection.* The definitions met are decided in order, each after every
+  definition whose body references it (code-point least first). S is a
+  stencil node when none of its references is unplaceable, some class reads a
+  row dimension, and a coordinate of a class is evaluated by two different
+  references: from different readers, from different regions of D or parts
+  (below) of a reader's classes, or with different `b`. The reader of a reference is D, or the nearest stencil
+  node it is met inside. The references inside a stencil node's body are met
+  once per class part (below), at the part's coordinates; those inside any
+  other definition once per reference to it, with its reader. A definition
+  evaluated once per cell is not a stencil node.
+
+  *Placement.* A class's coordinates are cut into **parts**: disjoint boxes
+  (the cells of the grid the boxes' bounds cut, neighbours merged along the
+  last dimension, then along each earlier one), two in one part when a chain
+  of boxes joins them, each touching the next at a face, an edge or a corner.
+  Parts are listed by class in the order met, then by first box. The part
+  with the most cells (the first such) is placed at its coordinates. Each
+  other part in turn is shifted, along each dimension, by the difference of
+  offsets (its own less the largest's) most of its indices show, over the
+  parameters of S whose two arguments are an `index` of one array parameter,
+  index by index where both read the dimension (ties: the least absolute
+  difference, then the least), and by 0 where none does. When a cell of it is
+  then taken, it is shifted instead, along the dimension along which its
+  bounds, times the array's present bounds along the others, hold the fewest
+  cells (the first such), to end just before the array when the least row
+  index its class is met at is less than the largest part's class's, else to
+  start just after it. The array's dimensions are the row dimensions some
+  class reads, its extents the bounds of the parts, and its cells start at 1.
+
+  *Definitions.* With the stencil nodes in code-point order, the `k`-th is
+  read through the parameter `_n<k>` (`_` appended until clear of D's
+  parameters, as every name here is):
+
+  - `D.node_<S>@<shape>`: the array of S. Its body is a `makearray`: one
+    region per box, in lexicographic order, equal values' boxes merged as
+    above; first `0.0` over the whole extents when a cell holds no part. A
+    value is a `faq` with output indices `_i<d>` whose expression is S's
+    reference, its arguments read at `_i<d>` less the part's shift. A single
+    region over the whole extents is the `faq` alone.
+  - `D.swept@<shape>`: D's body with the stencil nodes read. A region that is
+    a reference becomes `D.swept<k>@<shape>` (`k` the region's position), the
+    region's `faq` over D's parameters; a region reading none is unchanged.
+  - `X.on@<S…>`: a scalar definition X that reaches stencil nodes, which are
+    named in code-point order separated by `,`. Its parameters are X's, then
+    `_n<k>`, the value of the `k`-th reference to a stencil node X reaches
+    without passing another, in the code-point order of the references'
+    canonical JSON over X's parameters. A reference inside X to a definition
+    that reaches stencil nodes is to that definition's own `.on@` form.
+
+  Parameters a body does not read are dropped (as for every derived
+  definition), and a reference to a stencil node is `index(_n<k>, …)` at its
+  cell. Each such definition is differentiated as D is, so the
+  adjoint definitions above are those of the parts. An array definition
+  whose cells share no scalar definition has none of these.
 - **A reference whose bindings read an index bound around it** (an enclosing
   `faq`'s output or contracted name, as `D(k = k)` inside a row's `faq`
   over `k`) is an intermediate array over those indices, followed by its
@@ -2700,8 +2797,11 @@ in place of composing its bands into each band that reads it:
   a coefficient guard (§4.5), the reference stays composed so the sweep
   uses the bound coefficient's support. At least one argument reads a column.
   One reference is one use node wherever it is read (the same array).
+  An observed that holds a stencil node (§9.3) is itself the use node of
+  its definition, named as the observed, when that is eligible: it has no
+  bands, and its adjoint terms read its own cotangent.
   The use nodes a band of the pass reaches are named `D_use<n>` (D the
-  definition), `n` counting D's use nodes in the code-point order of their
+  definition; for `D.swept@<shape>` (§3.6), D), `n` counting D's use nodes in the code-point order of their
   references' canonical JSON, each with `_` appended until clear of the
   system's variable and index-set names and of every use-node name made
   before it (definitions in code-point order).
@@ -2893,6 +2993,29 @@ term is the filtered sum over the entry's points (on `wrt: "time"`,
 `_lam_R_k` is `_vbar_<o>` when `R_k` is a node `o` (§9.1); the intermediates
 are each node's `_vbar_<o>`, in reverse node order, so each reads only
 cotangents already defined: the reverse sweep through the observed graph.
+
+**Stencil nodes.** The document is that of the system with every shared
+scalar definition of its array references stored. Before the pass, each
+candidate (§9.1, use nodes) of a source equation other than an `ic` one
+that has stencil nodes (§3.6), whose arguments that depend on a column of the
+axis are bare names (none a target of the `forcing` axis), at least one of
+them, and whose cells start at 1, is written through them: for each stencil
+node S, in code-point order, an observed `<P>.<D>_node<n>_<S>` with the
+`jcax<size>` index sets (§8.1) of S's array as its shape, defined by
+`D.node_<S>@<shape>` at the reference's arguments and the other nodes'
+observed; and the reference itself, wherever the equations read it outside
+the bindings of a reference, by `D.swept@<shape>` at the same. `n` counts D's
+references so written in the code-point order of their canonical JSON; `<P>.`
+is the component (§8.1) of the first equation reading the reference, absent
+in an unscoped source; a `.` in the rest of the name is written `_`; and `_`
+is appended until the name is clear of the system's. The new equations follow
+the source's, references in that order. Everything else in this section and
+§9.1 is then of that system: the new observed are nodes, each evaluated once,
+and a coefficient or an equation that needs a forward value reads the array
+that holds it. A guard, a zero cotangent and a NaN are treated exactly as
+between any two nodes. A system with no such reference is unchanged, and so
+is its document. The documents of §9.2, §9.4 and §9.7 do not use stencil
+nodes.
 
 **Adjoint terms.** A use node (§9.1) `x`, a reference to D with bindings
 `B`, lands on each column its arguments name: after the terms of the bands

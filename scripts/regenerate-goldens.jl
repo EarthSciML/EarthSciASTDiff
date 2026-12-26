@@ -129,6 +129,17 @@ let name = "two_shape_stencil"
     write(evpath, stable_json(first(EarthSciASTDiff._evaluation_document(sv, entries))))
     println("wrote ", path, ", ", evpath)
 end
+# `Jᵀλ` documents through stencil nodes (spec §3.6, §9.3): a limited flux-form
+# operator over [x, y] with boundary regions, a ghost line and clamped cells,
+# used by two states; and a WENO operator whose scalar definitions read the
+# array at the cell index bound to them
+for name in ("shared_stencil", "indexed_stencil"), wrt in (:states, :parameters)
+    file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
+    tag = wrt == :states ? "" : ".$wrt"
+    path = joinpath(root, "tests", "goldens", "$name$tag.vjp.evaldoc.json")
+    write(path, stable_json(first(vjp_document(file; wrt = wrt))))
+    println("wrote ", path)
+end
 # gathers at a level found by a search over the state (one-hot, §3.5), an
 # array observed defined by a reference to an alias definition whose body is
 # itself a reference, and a definition whose makearray regions are faqs with a

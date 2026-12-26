@@ -36,6 +36,7 @@ use crate::recurrence::{
     active, adjoint_sweep, forward_sweep, recurrences, reversed_read, ExtendedBands, Recurrence,
 };
 use crate::second_order::{axis_pair, check_closed_col2, coef_bands, JacEntry2};
+use crate::stencil_nodes::stencil_view;
 use crate::steps::{steps_direct, steps_direct_row, steps_setup, Steps};
 use crate::system::{ctx_of, is_derivative, lhs_state, observed_defs, view_states, SysView};
 
@@ -1404,7 +1405,12 @@ fn uses_pass(sv: &SysView, mut st: Steps, wrt: Wrt) -> R<ProductPass> {
             )?);
         }
         let mut node_rows = uses_closure(&st, &mut u, &rows)?;
-        let (uses, ren) = use_names(&u, &names, rows.iter().chain(node_rows.values().flatten()));
+        let (uses, ren) = use_names(
+            &u,
+            &names,
+            rows.iter().chain(node_rows.values().flatten()),
+            &node_rows,
+        );
         rename_uses(&mut rows, &ren);
         for es in node_rows.values_mut() {
             rename_uses(es, &ren);
@@ -2051,11 +2057,18 @@ pub fn vjp_document(
 /// It builds the direct bands and sweeps the observed graph in reverse order.
 /// For a recurrence it builds the extended system and runs the adjoint sweep.
 pub fn vjp_document_view(sv: &SysView, wrt: Wrt, opts: &ProductOptions) -> R<(Value, VjpIo)> {
-    let info = rec_info(sv)?;
-    if through_recurrence(&info, &targets(sv, wrt, opts.forcing, &info.obs)?) {
+    let mut info = rec_info(sv)?;
+    let ts = targets(sv, wrt, opts.forcing, &info.obs)?;
+    if through_recurrence(&info, &ts) {
         let ext = extended_for(sv, wrt, opts.forcing)?;
         return vjp_sweeps(sv, &ext, &ext.rows, wrt, opts);
     }
+    // each array definition with stencil nodes read through them (§9.3)
+    let sw = stencil_view(sv, wrt, &ts, &info.obs, &info.ctx)?;
+    if let Some(sw) = &sw {
+        info = rec_info(sw)?;
+    }
+    let sv = sw.as_ref().unwrap_or(sv);
     let pp = product_pass(sv, wrt, opts.forcing, &info, true)?;
     vjp_pass(sv, &pp, opts)
 }

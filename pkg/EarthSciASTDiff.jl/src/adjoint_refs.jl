@@ -194,20 +194,21 @@ _Uses(wrt::Symbol, exclude::Set{String}) = _Uses(
 # canonical JSON, `_` appended until clear of `taken` (the system's
 # variable and index-set names) and of the names made before it (all of
 # one definition's, definitions in code-point order); the bands with their
-# columns renamed.
-function _use_names(U::_Uses, taken::Set{String}, bandsets)
-    reached = Set{String}()
+# columns renamed. `nodes`: the pass's column observed.
+function _use_names(U::_Uses, taken::Set{String}, bandsets, nodes)
+    reached = Set{String}(n for n in nodes if haskey(U.byname, n))
     for es in bandsets, en in es
         haskey(U.byname, en.v) && push!(reached, en.v)
     end
     byD = Dict{String, Vector{_UseNode}}()
-    for n in reached
-        x = U.byname[n]
-        push!(get!(byD, x.D.name, _UseNode[]), x)
-    end
     taken = copy(taken)
     ren = Dict{String, String}()
     uses = OrderedDict{String, Any}()
+    for n in sort!(collect(reached))
+        x = U.byname[n]
+        # a stencil node's observed is its own use node
+        n in nodes ? (uses[n] = x) : push!(get!(byD, _written_name(x.D), _UseNode[]), x)
+    end
     for D in sort!(collect(keys(byD)))
         for (k, x) in enumerate(sort!(byD[D]; by = x -> x.key))
             nm = _fresh!(taken, D * "_use" * string(k), "_")
@@ -276,17 +277,17 @@ end
 # forcing buffer, and the definition has an adjoint definition there. The
 # use stays composed when binding a bare coefficient parameter gives a
 # literal zero or a guard. At least one argument reads a column.
-function _use_node!(U::_Uses, st::_Steps, L::RefLayer, r::OpExpr)
+function _use_node!(U::_Uses, st::_Steps, L::RefLayer, r::OpExpr, name = nothing)
     k = skey(r)
     hit = get(U.bykey, k, nothing)
     hit === nothing || return hit == "" ? nothing : U.byname[hit]
-    x = _make_use(U, st, L, r, k)
+    x = _make_use(U, st, L, r, k, name)
     U.bykey[k] = x === nothing ? "" : x.name
     x === nothing || (U.byname[x.name] = x)
     return x
 end
 
-function _make_use(U::_Uses, st::_Steps, L::RefLayer, r::OpExpr, k::String)
+function _make_use(U::_Uses, st::_Steps, L::RefLayer, r::OpExpr, k::String, name = nothing)
     k in U.exclude && return nothing
     ctx = st.ctx
     D = _def!(L, r.name)
@@ -327,7 +328,7 @@ function _make_use(U::_Uses, st::_Steps, L::RefLayer, r::OpExpr, k::String)
     end
     # a provisional name (`§` occurs in no ESM name); `_use_names` names
     # the use nodes the pass reaches
-    name = "§use" * string(length(U.byname) + 1)
+    name = something(name, "§use" * string(length(U.byname) + 1))
     return _UseNode(name, r, k, D, sk, ext, args)
 end
 
@@ -385,8 +386,21 @@ function _uses_direct!(st::_Steps, U::_Uses, o::String)
     hit = get(U.direct, o, nothing)
     hit === nothing || return hit
     rhs, inl, shape = lock(() -> _steps_obs_row(st, o), st.lock)
+    # The observed holding a stencil node (§9.3) is the use node of its
+    # definition: the adjoint terms read its own cotangent.
+    if _is_ref(st.obs[o]) && _is_stencil_node(st.obs[o].name)
+        x = lock(st.lock) do
+            r = _whole_ref(_inline_row(rhs, o, inl, st.ctx; rank_obs = st.obs, scalars = st.scalars))
+            _with_layer(() -> _use_node!(U, st, st.ctx.refs, r, o), st.ctx.refs)
+        end
+        x === nothing || return U.direct[o] = JacEntry[]
+    end
     return U.direct[o] = _uses_direct_row(st, U, o, rhs, inl, shape)
 end
+
+# The array reference the row `faq{ index(ref, r…) }` over its shape (§4.6)
+# reads whole.
+_whole_ref(row::OpExpr) = row.expr_body.args[1]
 
 # `_node_closure` with use nodes: a use node's argument columns that are
 # column observed are nodes too.
@@ -413,6 +427,11 @@ function _uses_closure(st::_Steps, U::_Uses, bands)
         out[o] = es
         for en in es
             reach!(en, false)
+        end
+        if haskey(U.byname, o)
+            for (_, c, _) in U.byname[o].args
+                c in st.cols && !haskey(out, c) && push!(work, c)
+            end
         end
     end
     return out

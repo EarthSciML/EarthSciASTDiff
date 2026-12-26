@@ -88,6 +88,7 @@ mutable struct RefLayer
     extents::Dict{Any, Tuple{Vector{Int}, Vector{Int}}}
     index_sets::Dict{String, Int}
     adjoint::Dict{Any, Any}                       # (D, shape key, p, strong) → adjoint name or nothing
+    sweep::Dict{Any, Any}                         # (D, shape key) → its stencil nodes (`_Swept`) or nothing
 end
 
 function RefLayer(registry::AbstractDict, index_sets::Dict{String, Int}; refop = nothing)
@@ -99,7 +100,7 @@ function RefLayer(registry::AbstractDict, index_sets::Dict{String, Int}; refop =
         reg, Dict{String, _DefInfo}(), OrderedDict{String, Any}(), op, Dict{Tuple{String, Tuple}, Bool}(),
         Dict{Tuple{String, String}, ASTExpr}(), Dict{Any, Vector{Band}}(),
         Dict{String, Any}(), Dict{Any, Tuple{Vector{Int}, Vector{Int}}}(), index_sets,
-        Dict{Any, Any}()
+        Dict{Any, Any}(), Dict{Any, Any}()
     )
 end
 
@@ -160,6 +161,13 @@ const _DERIVED_NAME = r"^(.+)\.d_([^.@]+)(?:\.([bs])(\d+)@(.*))?$"
 # `_adjoint_def!`).
 const _ADJOINT_NAME = r"^(.+)\.vjp_([^.@]+)(\.strong)?@(.*)$"
 
+# `<D>.swept@<shape>`, `<D>.swept<k>@<shape>` and `<D>.node_<S>@<shape>`:
+# array definition D written through its stencil nodes; `<X>.on@<S…>`: a
+# scalar definition with the stencil nodes it reaches read (§3.6,
+# stencil_nodes.jl).
+const _SWEEP_NAME = r"^(.+)\.(?:swept\d*|node_.+)@(.*)$"
+const _ON_NODES_NAME = r"^(.+)\.on@(.+)$"
+
 # Keep a scoped parameter clear of the separators in the adjoint name.
 _adjoint_param_tag(p::String) = replace(p, "%" => "%25", "." => "%2E", "@" => "%40")
 
@@ -200,6 +208,7 @@ function _def!(L::RefLayer, name::AbstractString)::_DefInfo
         return d
     end
     m = match(_DERIVED_NAME, name)
+    m === nothing && (d = _stencil_def!(L, name)) !== nothing && return d
     m === nothing && throw(
         BandError("operator reference to `$name`, which the system does not define")
     )

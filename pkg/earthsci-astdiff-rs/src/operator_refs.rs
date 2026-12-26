@@ -79,6 +79,8 @@ struct State {
     extents: HashMap<String, (Vec<i64>, Vec<i64>)>,
     /// (D, shape key, p, strong) → the adjoint definition's name, or `None`
     adjoint: HashMap<String, Option<String>>,
+    /// (D, shape key) → D through its stencil nodes, or `None`
+    sweep: HashMap<String, Option<crate::stencil_nodes::Swept>>,
 }
 
 /// The reference-aware analysis state of one view: the registry its
@@ -118,6 +120,20 @@ impl RefLayer {
 
     pub(crate) fn set_adjoint_memo(&self, key: String, v: Option<String>) {
         self.st.borrow_mut().adjoint.insert(key, v);
+    }
+
+    /// The memoized stencil nodes of `key` (stencil_nodes.rs).
+    pub(crate) fn sweep_memo(&self, key: &str) -> Option<Option<crate::stencil_nodes::Swept>> {
+        self.st.borrow().sweep.get(key).cloned()
+    }
+
+    pub(crate) fn set_sweep_memo(&self, key: String, v: Option<crate::stencil_nodes::Swept>) {
+        self.st.borrow_mut().sweep.insert(key, v);
+    }
+
+    /// The definition `name` when it has been read or written.
+    pub(crate) fn written(&self, name: &str) -> Option<Rc<DefInfo>> {
+        self.st.borrow().defs.get(name).cloned()
     }
 
     /// The derived definitions written so far, in creation order.
@@ -242,7 +258,7 @@ pub(crate) fn adjoint_param_tag(p: &str) -> String {
 
 /// The shape key a derived band name's `<shape>` tag denotes ([`shape_tag`]
 /// read back): one part per array parameter of `d`, in parameter order.
-fn parse_shape_tag(d: &DefInfo, tag: &str, name: &str) -> R<ShapeKey> {
+pub(crate) fn parse_shape_tag(d: &DefInfo, tag: &str, name: &str) -> R<ShapeKey> {
     let bad = || {
         BandError(format!(
             "derived definition `{name}`: `{tag}` is not a binding shape of `{}`",
@@ -348,7 +364,13 @@ impl RefLayer {
                 ))
             });
         }
-        let (base, p, k) = derived_name(name).ok_or_else(|| {
+        let derived = derived_name(name);
+        if derived.is_none() && crate::stencil_nodes::stencil_def(self, name)? {
+            if let Some(d) = self.written(name) {
+                return Ok(d);
+            }
+        }
+        let (base, p, k) = derived.ok_or_else(|| {
             BandError(format!(
                 "operator reference to `{name}`, which the system does not define"
             ))
@@ -676,7 +698,7 @@ pub(crate) fn bind(t: &Expr, b: &HashMap<String, Expr>) -> Expr {
     }
 }
 
-fn subst_names(e: &Expr, b: &HashMap<String, Expr>) -> Expr {
+pub(crate) fn subst_names(e: &Expr, b: &HashMap<String, Expr>) -> Expr {
     if b.is_empty() {
         e.clone()
     } else {
@@ -960,7 +982,7 @@ impl RefLayer {
         Ok(key)
     }
 
-    fn def_ctx(&self, sk: &ShapeKey) -> Ctx {
+    pub(crate) fn def_ctx(&self, sk: &ShapeKey) -> Ctx {
         let mut shapes = HashMap::new();
         for (p, v) in sk.iter().filter(|(_, v)| !v.starts_with('#')) {
             let dims: Vec<i64> = v
@@ -1116,7 +1138,7 @@ fn bound_names(r: &RangeSpec) -> Vec<String> {
 
 /// The literal a structural parameter is bound to: an integer (an integral
 /// number) or a name (an index-set name, an axis name).
-fn structural_literal(e: &Expr) -> Option<String> {
+pub(crate) fn structural_literal(e: &Expr) -> Option<String> {
     match e {
         Expr::Integer(i) => Some(i.to_string()),
         Expr::Number(x) if x.fract() == 0.0 && x.abs() < 9.0e15 => Some((*x as i64).to_string()),
@@ -1132,7 +1154,7 @@ fn structural_literal(e: &Expr) -> Option<String> {
 /// itself is unchanged. The substitution is made on the wire form, where
 /// each of those is a string equal to the parameter's name; a closed body
 /// binds no loop symbol of a parameter's name.
-fn specialized(d: &DefInfo, sk: &ShapeKey) -> R<Expr> {
+pub(crate) fn specialized(d: &DefInfo, sk: &ShapeKey) -> R<Expr> {
     let lits: HashMap<&str, Value> = sk
         .iter()
         .filter_map(|(p, v)| {

@@ -667,7 +667,7 @@ function _uses_pass(sv::SysView, st::_Steps, wrt::Symbol)
             append!(rows, _uses_direct_row(st, U, u, eq.rhs, st.inline, get(st.ctx.shapes, u, Int[])))
         end
         node_rows = _uses_closure(st, U, rows)
-        uses, rn = _use_names(U, names, Iterators.flatten(((rows,), values(node_rows))))
+        uses, rn = _use_names(U, names, Iterators.flatten(((rows,), values(node_rows))), keys(node_rows))
         rows = rn(rows)
         for o in collect(keys(node_rows))
             node_rows[o] = rn(node_rows[o])
@@ -1755,6 +1755,9 @@ end
     info = _rec_info(sv)
     _through_recurrence(info, _targets(sv, wrt, forcing, info.obs)) &&
         return _vjp_sweeps(sv, _first_pass(sv, wrt, forcing), wrt, forcing, cse, cse_min_nodes)
+    # each array definition with stencil nodes read through them (§9.3)
+    sw = _stencil_view(sv, wrt, forcing, info)
+    sw === sv || ((sv, info) = (sw, _rec_info(sw)))
     return _vjp_document(sv, _product_pass(sv, wrt, forcing, info; uses = true), forcing; cse = cse, cse_min_nodes = cse_min_nodes)
 end
 

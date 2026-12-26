@@ -343,3 +343,31 @@ fn array_observed_through_an_alias_definition() {
         golden(&format!("{name}.bands.json"))
     );
 }
+
+/// `Jᵀλ` documents through stencil nodes (spec §3.6, §9.3): each scalar
+/// definition a stencil's cells share is one array with one cotangent. A
+/// limited flux-form operator with boundary regions, a ghost line and clamped
+/// cells, used by two states; and a WENO operator whose scalar definitions
+/// read the array at a cell index bound to them. Both axes match the
+/// reference's goldens byte for byte.
+#[test]
+fn reverse_sweep_through_stencil_nodes() {
+    for (name, node) in [
+        ("shared_stencil", "fluxdiv.node_face@8x3,9x3,3"),
+        ("indexed_stencil", "weno.node_wt@12"),
+    ] {
+        let file = load(name);
+        let sv = earthsci_astdiff::sysview(&file, None).unwrap();
+        for (wrt, tag) in [(Wrt::States, ""), (Wrt::Parameters, ".parameters")] {
+            let (doc, _) =
+                earthsci_astdiff::vjp_document_view(&sv, wrt, &Default::default()).unwrap();
+            let ops = doc["models"]["VjpEval"]["operators"].as_object().unwrap();
+            assert!(ops.contains_key(node), "{name}: {:?}", ops.keys());
+            assert_eq!(
+                stable_json(&doc),
+                golden(&format!("{name}{tag}.vjp.evaldoc.json")),
+                "{name}{tag}"
+            );
+        }
+    }
+}

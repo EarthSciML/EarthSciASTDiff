@@ -2440,7 +2440,7 @@ fn domain_field(domain: &earthsci_ast::Domain) -> Option<Value> {
 /// The variable an equation is about, from its serialized left-hand side:
 /// the `D` or `ic` argument, a bare name, or the variable an `index` (inside
 /// a lifted `faq`) writes.
-fn lhs_subject(lhs: &Value) -> Option<&str> {
+pub(crate) fn lhs_subject(lhs: &Value) -> Option<&str> {
     match lhs {
         Value::String(s) => Some(s),
         Value::Object(m) => match m.get("op").and_then(Value::as_str) {
