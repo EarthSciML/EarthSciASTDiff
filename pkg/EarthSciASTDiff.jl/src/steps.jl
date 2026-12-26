@@ -216,8 +216,8 @@ end
 # Bands of one column with the same structure (rows, row names, column
 # indices, contracted dimensions and `where`), reached by different paths
 # through the observed graph, combined into the first of them: their
-# coefficients summed (an n-ary `+`, in order), or, structure-only, kept
-# once. This is what keeps a row's bands linear in the observed rather than
+# coefficients summed (an n-ary `+`, in order) and the terms on one condition
+# merged (`_merge_conditions`), or, structure-only, kept once. This is what keeps a row's bands linear in the observed rather than
 # in the paths.
 function _steps_combine(bs::Vector{Band}, co::Bool)
     keys_ = Any[]
@@ -234,10 +234,41 @@ function _steps_combine(bs::Vector{Band}, co::Bool)
     for k in keys_
         idx = groups[k]
         b = bs[idx[1]]
-        (length(idx) == 1 || !co) && (push!(out, b); continue)
-        push!(out, _rebuild(b; coef = op("+", ASTExpr[bs[i].coef for i in idx]...)))
+        co || (push!(out, b); continue)
+        coef = length(idx) == 1 ? b.coef : op("+", ASTExpr[bs[i].coef for i in idx]...)
+        push!(out, _rebuild(b; coef = _merge_conditions(coef)))
     end
     return out
+end
+
+# `e` with the terms of each sum that are an `ifelse` on one condition
+# written as one `ifelse` (§4.6): at the place of the first, each branch the
+# sum of the terms' branches in order, itself merged. A sum no two terms of
+# which share a condition is kept as it is written.
+_merge_conditions(e::ASTExpr) = _merge_conditions(e, StructIndex())
+function _merge_conditions(e::ASTExpr, ix::StructIndex)::ASTExpr
+    e isa OpExpr || return e
+    r = map_children(x -> _merge_conditions(x, ix), e)
+    return r.op == "+" && length(r.args) > 1 ? _merge_sum(r, ix) : r
+end
+
+function _merge_sum(e::OpExpr, ix::StructIndex)::ASTExpr
+    terms = ASTExpr[]
+    for a in e.args
+        a isa OpExpr && a.op == "+" ? append!(terms, a.args) : push!(terms, a)
+    end
+    at = Dict{Int, Int}()                   # condition → its place in `groups`
+    groups = Vector{ASTExpr}[]
+    for x in terms
+        k = x isa OpExpr && x.op == "ifelse" ? get!(at, sid(ix, x.args[1]), length(groups) + 1) : length(groups) + 1
+        k > length(groups) ? push!(groups, ASTExpr[x]) : push!(groups[k], x)
+    end
+    length(groups) == length(terms) && return e
+    function branch(g, i)
+        s = add(ASTExpr[x.args[i] for x in g]...)
+        return s isa OpExpr && s.op == "+" ? _merge_sum(s, ix) : s
+    end
+    return add(ASTExpr[length(g) == 1 ? g[1] : op("ifelse", g[1].args[1], branch(g, 2), branch(g, 3)) for g in groups]...)
 end
 
 # The composed bands of observed `o` onto the targets, computed once: the
@@ -385,10 +416,11 @@ end
 # ── direct partials named once (full mode) ───────────────────────────────────
 
 # The direct bands `bs` of observed `o`'s row (shape `shape`) onto column
-# observed `v`, each coefficient written over named direct partials:
-# eligible sub-terms are replaced by reads of an intermediate
-# `_dd<letter>_<o>_<k>` over the band's names that the sub-term reads
-# (§4.6). The coefficient keeps its guards, so each composite keeps the
+# observed `v`, each coefficient written over named direct partials: its
+# maximal sub-terms that hold no guard are replaced by reads of an
+# intermediate `_dd<letter>_<o>_<k>` over the band's names that the partial
+# reads (§4.6), a sub-term under guards named together with them. The
+# coefficient keeps its guards, so each composite keeps the
 # guarded form of §4.6's composition, and the partial is computed once, over
 # its own names, however many composites read it and whatever dimensions
 # the inner bands add. A band carrying a join or a `where` keeps its coefficient.
@@ -400,23 +432,53 @@ function _steps_partials!(st::_Steps, o::String, v::String, bs::Vector{Band}, sh
             continue
         end
         pos = Ref(0)
-        namer(x) = _partial_read!(st, o, (o, v, j, (pos[] += 1)), x, b, shape)
-        push!(out, _rebuild(b; coef = _name_guard_free(b.coef, namer)))
+        names = Set{String}(r for r in b.ridx if r isa String)
+        union!(names, String[n for (n, _, _) in b.contracted])
+        function namer(x, held)
+            _plain_term(x) && return x
+            return _partial_read!(st, o, (o, v, j, (pos[] += 1)), x, _under(held, x, names), b, shape)
+        end
+        push!(out, _rebuild(b; coef = _name_partials(b.coef, namer, ())))
     end
     return out
 end
 
-# Name the maximal sub-terms that hold no guard and are evaluated
-# unconditionally. A guarded `ifelse` evaluates only the selected branch.
-# A product with a guard factor moves its other factors into those branches
-# during composition, so keep the entire product inline too.
-function _name_guard_free(e::ASTExpr, namer)
-    _holds_guard(e) || return namer(e)
-    (e.op == "ifelse" || (e.op == "*" && any(_is_guard, e.args))) && return e
-    if e.op == "/"
-        return op("/", _name_guard_free(e.args[1], namer), namer(e.args[2]))
+# `e` with its maximal sub-terms that hold no guard replaced by `namer(x,
+# held)`, `held` the conditions `x` stands under, innermost first, each with
+# the branch it is in. A product with a guard factor is written with its
+# other factors in the guard's branches first, as `guarded_mul` composes it.
+function _name_partials(e::ASTExpr, namer, held)
+    _holds_guard(e) || return namer(e, held)
+    if e.op == "ifelse"
+        c = e.args[1]
+        return op(
+            "ifelse", c, _name_partials(e.args[2], namer, ((c, true), held...)),
+            _name_partials(e.args[3], namer, ((c, false), held...))
+        )
+    elseif e.op == "*" && any(_is_guard, e.args)
+        k = findfirst(_is_guard, e.args)
+        g = e.args[k]
+        branch(x) = mul(e.args[1:(k - 1)]..., x, e.args[(k + 1):end]...)
+        return _name_partials(op("ifelse", g.args[1], branch(g.args[2]), branch(g.args[3])), namer, held)
+    elseif e.op == "/"
+        num = _name_partials(e.args[1], namer, held)
+        return op("/", num, namer(e.args[2], held))
     end
-    return op(e.op, ASTExpr[_name_guard_free(a, namer) for a in e.args]...)
+    return op(e.op, ASTExpr[_name_partials(a, namer, held) for a in e.args]...)
+end
+
+# The sub-term `x` gated by the conditions it stands under (`held`, innermost
+# first): zero where it is not selected, so that naming it evaluates nothing
+# new. A condition that reads only the band's names (`names`), none of them
+# read by what it gates, holds or fails for whole rows of the reader and not
+# for a value of the partial: it is left to the reader.
+function _under(held, x::ASTExpr, names::Set{String})
+    for (c, taken) in held
+        fv = free_variables(c)
+        issubset(fv, names) && isdisjoint(fv, free_variables(x)) && continue
+        x = taken ? op("ifelse", c, x, lit(0)) : op("ifelse", c, lit(0), x)
+    end
+    return x
 end
 
 # Whether `x` is a literal, a name or a read of a variable at names and
@@ -427,13 +489,13 @@ _plain_term(x) = x isa IntExpr || x isa NumExpr || x isa VarExpr ||
         all(a -> a isa VarExpr || a isa IntExpr, x.args[2:end])
 )
 
-# The read of the direct partial `x` of band `b` of observed `o`, named once
-# at `key` (observed, column, band, position): a plain term is its own read.
-function _partial_read!(st::_Steps, o::String, key, x::ASTExpr, b::Band, shape::Vector{Int})
-    _plain_term(x) && return x
+# The read of the direct partial of sub-term `x` of band `b` of observed `o`,
+# defined as `gated` (`x` under its conditions) and named once at `key`
+# (observed, column, band, position).
+function _partial_read!(st::_Steps, o::String, key, x::ASTExpr, gated::ASTExpr, b::Band, shape::Vector{Int})
     hit = get(st.partials, key, nothing)
     hit === nothing || return hit
-    pb = Band(b.rows, b.ridx, b.cidx, x, b.contracted, nothing, nothing)
+    pb = Band(b.rows, b.ridx, b.cidx, gated, b.contracted, nothing, nothing)
     dims = _inter_dims(pb, shape)
     # A partial that varies over a contracted name would materialize the
     # padded row or contraction box before composition can sum it out.

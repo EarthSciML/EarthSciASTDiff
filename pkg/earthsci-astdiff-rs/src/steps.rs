@@ -15,8 +15,9 @@ use crate::bands::{merge_bands, normalize_band, placeholder, Band, BandError, Ct
 use crate::clip::{canon_index, exact_index_magnitude, index_box, RIdx};
 use crate::companions::{faq_over, index_of, obs_extents, region_array, row_names_of};
 use crate::emit::serialize_band;
+use crate::hashcons::{map_children_shared, StructIndex};
 use crate::helpers::stable_json;
-use crate::helpers::{op, skey};
+use crate::helpers::{add, mul, op, skey};
 use crate::jacobian::JacEntry;
 use crate::jacobian::Wrt;
 use crate::operator_refs::{compose, holds_guard, is_guard, ref_bands};
@@ -511,10 +512,11 @@ fn inter_definition(b: &Band, dims: &[Dim], sets: Option<&[Option<String>]>) -> 
 // ── direct partials named once (full mode) ──────────────────────────────────
 
 /// The direct bands `bs` of observed `o`'s row (shape `shape`) onto column
-/// observed `v`, each coefficient written over named direct partials:
-/// eligible sub-terms are replaced by reads of an intermediate
-/// `_dd<letter>_<o>_<k>` over the band's names that the sub-term reads
-/// (§4.6). The coefficient keeps its guards, so each composite keeps the
+/// observed `v`, each coefficient written over named direct partials: its
+/// maximal sub-terms that hold no guard are replaced by reads of an
+/// intermediate `_dd<letter>_<o>_<k>` over the band's names that the partial
+/// reads (§4.6), a sub-term under guards named together with them. The
+/// coefficient keeps its guards, so each composite keeps the
 /// guarded form of §4.6's composition, and the partial is computed once,
 /// over its own names, however many composites read it and whatever
 /// dimensions the inner bands add. A band carrying a join or a `where` keeps its
@@ -526,17 +528,19 @@ fn steps_partials(st: &mut Steps, o: &str, v: &str, bs: Vec<Band>, shape: &[i64]
             out.push(b);
             continue;
         }
+        let mut names: HashSet<String> = b.contracted.iter().map(|c| c.0.clone()).collect();
+        names.extend(b.ridx.iter().filter_map(|r| match r {
+            RIdx::Name(n) => Some(n.clone()),
+            _ => None,
+        }));
         let mut pos = 0usize;
-        let coef = name_guard_free(&b.coef, &mut |x: &Expr| {
+        let coef = name_partials(&b.coef, &mut Vec::new(), &mut |x: &Expr, held: &[Held]| {
+            if plain_term(x) {
+                return x.clone();
+            }
             pos += 1;
-            partial_read(
-                st,
-                o,
-                (o.to_string(), v.to_string(), j + 1, pos),
-                x,
-                &b,
-                shape,
-            )
+            let key = (o.to_string(), v.to_string(), j + 1, pos);
+            partial_read(st, o, key, x, under(held, x, &names), &b, shape)
         });
         let mut nb = b;
         nb.coef = coef;
@@ -545,28 +549,75 @@ fn steps_partials(st: &mut Steps, o: &str, v: &str, bs: Vec<Band>, shape: &[i64]
     out
 }
 
-/// Name the maximal unconditionally evaluated sub-terms that hold no guard.
-/// Composition moves sibling factors of a guard into its branches
-/// (steps.jl `_name_guard_free`).
-fn name_guard_free(e: &Expr, namer: &mut dyn FnMut(&Expr) -> Expr) -> Expr {
-    let Expr::Operator(n) = e else {
-        return namer(e);
+/// A condition a sub-term stands under, and the branch it is in.
+type Held = (Expr, bool);
+
+/// `e` with its maximal sub-terms that hold no guard replaced by `namer(x,
+/// held)`, `held` the conditions `x` stands under, outermost first. A product
+/// with a guard factor is written with its other factors in the guard's
+/// branches first, as [`guarded_mul`] composes it (steps.jl
+/// `_name_partials`).
+///
+/// [`guarded_mul`]: crate::operator_refs::guarded_mul
+fn name_partials(
+    e: &Expr,
+    held: &mut Vec<Held>,
+    namer: &mut dyn FnMut(&Expr, &[Held]) -> Expr,
+) -> Expr {
+    let n = match e {
+        Expr::Operator(n) if holds_guard(e) => n,
+        _ => return namer(e, held),
     };
-    if !holds_guard(e) {
-        return namer(e);
-    }
     match n.op.as_str() {
-        "ifelse" => e.clone(),
-        "*" if n.args.iter().any(is_guard) => e.clone(),
-        "/" => {
-            let num = name_guard_free(&n.args[0], namer);
-            op("/", vec![num, namer(&n.args[1])])
+        "ifelse" => {
+            let mut args = vec![n.args[0].clone()];
+            for (k, taken) in [(1, true), (2, false)] {
+                held.push((n.args[0].clone(), taken));
+                args.push(name_partials(&n.args[k], held, namer));
+                held.pop();
+            }
+            op("ifelse", args)
         }
-        _ => op(
-            &n.op,
-            n.args.iter().map(|a| name_guard_free(a, namer)).collect(),
-        ),
+        "/" => {
+            let num = name_partials(&n.args[0], held, namer);
+            op("/", vec![num, namer(&n.args[1], held)])
+        }
+        _ => {
+            if let (true, Some(k)) = (n.op == "*", n.args.iter().position(is_guard)) {
+                let Expr::Operator(g) = &n.args[k] else {
+                    unreachable!("a guard is an operator")
+                };
+                let branch = |x: &Expr| {
+                    let mut f = n.args.clone();
+                    f[k] = x.clone();
+                    mul(f)
+                };
+                let moved = vec![g.args[0].clone(), branch(&g.args[1]), branch(&g.args[2])];
+                return name_partials(&op("ifelse", moved), held, namer);
+            }
+            let args = n.args.iter().map(|a| name_partials(a, held, namer));
+            op(&n.op, args.collect())
+        }
     }
+}
+
+/// The sub-term `x` gated by the conditions it stands under: zero where it is
+/// not selected, so that naming it evaluates nothing new. A condition that
+/// reads only the band's names (`names`), none of them read by what it gates,
+/// holds or fails for whole rows of the reader and not for a value of the
+/// partial: it is left to the reader (steps.jl `_under`).
+fn under(held: &[Held], x: &Expr, names: &HashSet<String>) -> Expr {
+    let mut x = x.clone();
+    for (c, taken) in held.iter().rev() {
+        let (fc, fx) = (free_variables(c), free_variables(&x));
+        if fc.iter().all(|n| names.contains(n) && !fx.contains(n)) {
+            continue;
+        }
+        let zero = Expr::Integer(0);
+        let (a, b) = if *taken { (x, zero) } else { (zero, x) };
+        x = op("ifelse", vec![c.clone(), a, b]);
+    }
+    x
 }
 
 /// Whether `x` is a literal, a name or a read of a variable at names and
@@ -584,20 +635,18 @@ fn plain_term(x: &Expr) -> bool {
     }
 }
 
-/// The read of the direct partial `x` of band `b` of observed `o`, named
-/// once at `key` (observed, column, band, position): a plain term is its own
-/// read (steps.jl `_partial_read!`).
+/// The read of the direct partial of sub-term `x` of band `b` of observed
+/// `o`, defined as `gated` (`x` under its conditions) and named once at `key`
+/// (observed, column, band, position) (steps.jl `_partial_read!`).
 fn partial_read(
     st: &mut Steps,
     o: &str,
     key: (String, String, usize, usize),
     x: &Expr,
+    gated: Expr,
     b: &Band,
     shape: &[i64],
 ) -> Expr {
-    if plain_term(x) {
-        return x.clone();
-    }
     if let Some(hit) = st.partials.get(&key) {
         return hit.clone();
     }
@@ -605,7 +654,7 @@ fn partial_read(
         rows: b.rows.clone(),
         ridx: b.ridx.clone(),
         cidx: b.cidx.clone(),
-        coef: x.clone(),
+        coef: gated,
         contracted: b.contracted.clone(),
         guard: None,
         join: None,
@@ -932,8 +981,8 @@ pub(crate) fn steps_sum_free(b: &Band, co: bool) -> Band {
 /// Bands of one column with the same structure (rows, row names, column
 /// indices, contracted dimensions and `where`), reached by different paths
 /// through the observed graph, combined into the first of them: their
-/// coefficients summed (an n-ary `+`, in order), or, structure-only, kept
-/// once (steps.jl `_steps_combine`).
+/// coefficients summed (an n-ary `+`, in order) and the terms on one
+/// condition merged ([`merge_conditions`]), or, structure-only, kept once (steps.jl `_steps_combine`).
 pub(crate) fn steps_combine(bs: Vec<Band>, co: bool) -> Vec<Band> {
     type Key = (
         Vec<(i64, i64)>,
@@ -963,10 +1012,75 @@ pub(crate) fn steps_combine(bs: Vec<Band>, co: bool) -> Vec<Band> {
     for k in order {
         let idx = &groups[&k];
         let mut b = bs[idx[0]].clone();
-        if idx.len() > 1 && co {
-            b.coef = op("+", idx.iter().map(|&i| bs[i].coef.clone()).collect());
+        if co {
+            if idx.len() > 1 {
+                b.coef = op("+", idx.iter().map(|&i| bs[i].coef.clone()).collect());
+            }
+            b.coef = merge_conditions(&b.coef, &mut StructIndex::new());
         }
         out.push(b);
     }
     out
+}
+
+/// `e` with the terms of each sum that are an `ifelse` on one condition
+/// written as one `ifelse` (§4.6): at the place of the first, each branch the
+/// sum of the terms' branches in order, itself merged. A sum no two terms of
+/// which share a condition is kept as it is written (steps.jl
+/// `_merge_conditions`).
+fn merge_conditions(e: &Expr, ix: &mut StructIndex) -> Expr {
+    let r = map_children_shared(e, &mut |x| merge_conditions(x, ix));
+    match &r {
+        Expr::Operator(n) if n.op == "+" && n.args.len() > 1 => merge_sum(&r, ix),
+        _ => r,
+    }
+}
+
+fn merge_sum(e: &Expr, ix: &mut StructIndex) -> Expr {
+    let Expr::Operator(n) = e else {
+        return e.clone();
+    };
+    let mut terms: Vec<&Expr> = Vec::new();
+    for a in &n.args {
+        match a {
+            Expr::Operator(s) if s.op == "+" => terms.extend(&s.args),
+            _ => terms.push(a),
+        }
+    }
+    let mut at: HashMap<usize, usize> = HashMap::new(); // condition → its place in `groups`
+    let mut groups: Vec<Vec<&Expr>> = Vec::new();
+    for &x in &terms {
+        let k = match x {
+            Expr::Operator(s) if s.op == "ifelse" => {
+                *at.entry(ix.sid(&s.args[0])).or_insert(groups.len())
+            }
+            _ => groups.len(),
+        };
+        match groups.get_mut(k) {
+            Some(g) => g.push(x),
+            None => groups.push(vec![x]),
+        }
+    }
+    if groups.len() == terms.len() {
+        return e.clone();
+    }
+    let arg = |x: &Expr, i: usize| match x {
+        Expr::Operator(s) => s.args[i].clone(),
+        _ => unreachable!("a merged term is an `ifelse`"),
+    };
+    let merged = groups.iter().map(|g| {
+        if g.len() == 1 {
+            return g[0].clone();
+        }
+        let mut branch = |i| {
+            let s = add(g.iter().map(|x| arg(x, i)).collect());
+            match &s {
+                Expr::Operator(m) if m.op == "+" => merge_sum(&s, ix),
+                _ => s,
+            }
+        };
+        let (a, b) = (branch(1), branch(2));
+        op("ifelse", vec![arg(g[0], 0), a, b])
+    });
+    add(merged.collect())
 }

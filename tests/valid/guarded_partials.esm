@@ -1,0 +1,34 @@
+{
+  "esm": "2.0.0",
+  "metadata": {"name": "GuardedPartials"},
+  "index_sets": {"cell": {"kind": "interval", "size": 2}, "sec": {"kind": "interval", "size": 3}},
+  "models": {
+    "M": {
+      "variables": {
+        "x": {"type": "unknown", "shape": ["cell", "sec"], "default": 0.5},
+        "y": {"type": "unknown", "shape": ["cell"], "default": 0.1},
+        "w": {"type": "parameter", "shape": ["sec", "sec"], "default": [[1.0, 2.0, 3.0], [0.5, 0.25, 4.0], [2.0, 1.5, 0.75]]},
+        "thr": {"type": "parameter", "default": 0.8},
+        "k": {"type": "parameter", "default": 0.3},
+        "v": {"type": "unknown", "shape": ["cell", "sec"]},
+        "tot": {"type": "unknown", "shape": ["cell"]},
+        "o": {"type": "unknown", "shape": ["cell", "sec"]},
+        "p": {"type": "unknown", "shape": ["cell", "sec"]}
+      },
+      "equations": [
+        {"lhs": "v",
+         "rhs": {"op": "faq", "args": [], "output_idx": ["c", "a"], "ranges": {"c": {"from": "cell"}, "a": {"from": "sec"}}, "expr": {"op": "+", "args": [{"op": "*", "args": [{"op": "index", "args": ["x", "c", "a"]}, {"op": "index", "args": ["x", "c", "a"]}]}, {"op": "index", "args": ["y", "c"]}]}}},
+        {"lhs": "tot",
+         "rhs": {"op": "faq", "args": [], "output_idx": ["c"], "ranges": {"c": {"from": "cell"}, "a": {"from": "sec"}}, "expr": {"op": "index", "args": ["v", "c", "a"]}, "reduce": "+"}},
+        {"lhs": "o",
+         "rhs": {"op": "faq", "args": [], "output_idx": ["c", "a"], "ranges": {"c": {"from": "cell"}, "a": {"from": "sec"}}, "expr": {"op": "+", "args": [{"op": "faq", "args": [], "output_idx": [], "ranges": {"s": {"from": "sec"}}, "reduce": "+", "expr": {"op": "*", "args": [{"op": "index", "args": ["w", "a", "s"]}, {"op": "ifelse", "args": [{"op": ">", "args": [{"op": "index", "args": ["tot", "c"]}, "thr"]}, {"op": "/", "args": [{"op": "index", "args": ["v", "c", "s"]}, {"op": "index", "args": ["tot", "c"]}]}, 0]}]}}, {"op": "ifelse", "args": [{"op": ">", "args": [{"op": "index", "args": ["tot", "c"]}, "thr"]}, {"op": "*", "args": [{"op": "log", "args": [{"op": "index", "args": ["tot", "c"]}]}, {"op": "index", "args": ["v", "c", "a"]}]}, 0]}]}}},
+        {"lhs": "p",
+         "rhs": {"op": "faq", "args": [], "output_idx": ["c", "a"], "ranges": {"c": {"from": "cell"}, "a": {"from": "sec"}}, "expr": {"op": "ifelse", "args": [{"op": "==", "args": ["a", 1]}, {"op": "*", "args": [{"op": "index", "args": ["v", "c", 2]}, {"op": "sqrt", "args": [{"op": "index", "args": ["tot", "c"]}]}]}, {"op": "ifelse", "args": [{"op": ">", "args": [{"op": "index", "args": ["tot", "c"]}, 0.9]}, {"op": "/", "args": [{"op": "index", "args": ["o", "c", "a"]}, {"op": "index", "args": ["tot", "c"]}]}, 0]}]}}},
+        {"lhs": {"op": "D", "args": ["x"], "wrt": "t"},
+         "rhs": {"op": "faq", "args": [], "output_idx": ["c", "a"], "ranges": {"c": {"from": "cell"}, "a": {"from": "sec"}}, "expr": {"op": "-", "args": [{"op": "index", "args": ["p", "c", "a"]}, {"op": "*", "args": ["k", {"op": "index", "args": ["x", "c", "a"]}]}]}}},
+        {"lhs": {"op": "D", "args": ["y"], "wrt": "t"},
+         "rhs": {"op": "faq", "args": [], "output_idx": ["c"], "ranges": {"c": {"from": "cell"}}, "expr": {"op": "+", "args": [{"op": "index", "args": ["o", "c", 1]}, {"op": "index", "args": ["p", "c", 3]}]}}}
+      ]
+    }
+  }
+}

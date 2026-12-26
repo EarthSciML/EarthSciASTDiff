@@ -140,10 +140,41 @@ end
     flat = EarthSciAST.flatten(file)
     sv = sysview(flat)
     inters = EarthSciASTDiff._intermediates(sv, jacobian_bands(sv))
-    @test all(it -> !startswith(it[1], "M._ddu_o_"), inters)
+    # the partial is named once, with the condition it stands under
+    partial = only(it for it in inters if startswith(it[1], "M._ddu_o_"))
+    body = partial[3].expr_body
+    @test body.op == "ifelse" && body.args[1].op == ">" && EarthSciASTDiff.iszero_lit(body.args[3])
     J, _ = flat_band_jacobian(flat; u = Dict("M.x[1]" => -1.0, "M.x[2]" => 2.0))
     @test J[("M.x[1]", "M.x[1]")] == 0.0
     @test J[("M.x[2]", "M.x[2]")] == 0.5
+end
+
+@testset "named steps: partials under conditions named once, conditions of a sum merged" begin
+    file = fixture("guarded_partials.esm")
+    sv = sysview(file, "M")
+    defs = Dict(it[1] => it[3] for it in EarthSciASTDiff._intermediates(sv, jacobian_bands(sv)))
+    outputs(n) = String[string(i) for i in defs[n].output_idx]
+    # `a != 1` selects rows of `p`: a partial that does not read `a` leaves it out
+    @test outputs("_ddu_p_1") == ["c"]
+    @test outputs("_ddu_p_3") == ["c", "a"]
+    # two terms of one sum under `tot > thr` are one `ifelse` over their sum
+    coef = defs["_du_o_4"].expr_body
+    guards = [x for x in coef.args if x isa OpExpr && x.op == "ifelse"]
+    @test coef.op == "+" && length(guards) == 1 && only(guards).args[2].op == "+"
+    # values with each condition true and false: `tot` above both thresholds,
+    # between them, and below both
+    bkw = (compiler = :interpreter,)
+    f!, u, p, _, vm = tw_build(file; bkw...)
+    for (x, y) in ((0.6, 0.1), (0.5, 0.03), (0.2, 0.1))
+        for s in 1:3
+            u[vm["x[1,$s]"]] = 0.7 + 0.05s
+            u[vm["x[2,$s]"]] = x
+        end
+        u[vm["y[1]"]] = 0.2
+        u[vm["y[2]"]] = y
+        res = doc_jacobian(file; u = u, p = p, build_kwargs = bkw)
+        @test Matrix(res.J) ≈ Matrix(ad_jacobian(f!, u, p, 0.0)) rtol = 1.0e-12
+    end
 end
 
 @testset "named steps: direct partials avoid padding $region" for (region, row_lo, j_lo) in (
