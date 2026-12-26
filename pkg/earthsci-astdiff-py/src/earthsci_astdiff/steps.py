@@ -12,9 +12,11 @@ threshold.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import replace
 
 from earthsci_ast.esm_types import ExprNode
+from earthsci_ast.expr_walk import map_children
 from earthsci_ast.expression import free_variables
 
 from .bands import (
@@ -31,7 +33,7 @@ from .bands import (
 )
 from .clip import _exact_index_magnitude, _index_box, canon_index
 from .companions import _faq_over, _obs_extents, _row_names_of, region_array
-from .expr_helpers import is_zero, mul, op, skey, stable_json
+from .expr_helpers import add, is_zero, mul, op, skey, stable_json
 from .inline import InlineError, all_names, subst_free
 from .reductions import conj, conj_list, conjuncts, fresh, split_guard
 from .simplify_branches import canon_lits, simp
@@ -228,7 +230,8 @@ def _steps_combine(bs: list, co: bool) -> list:
     """Bands of one column with the same structure (rows, row names, column
     indices, contracted dimensions and ``where``), reached by different paths
     through the observed graph, combined into the first of them: their
-    coefficients summed (an n-ary ``+``, in order), or, structure-only, kept
+    coefficients summed (an n-ary ``+``, in order) and the terms on one
+    condition merged (:func:`_merge_conditions`), or, structure-only, kept
     once (steps.jl ``_steps_combine``)."""
     order: list = []
     groups: dict = {}
@@ -249,10 +252,49 @@ def _steps_combine(bs: list, co: bool) -> list:
     for k in order:
         idx = groups[k]
         b = bs[idx[0]]
-        if len(idx) > 1 and co:
-            b = replace(b, coef=op("+", *(bs[i].coef for i in idx)))
+        if co:
+            coef = b.coef if len(idx) == 1 else op("+", *(bs[i].coef for i in idx))
+            b = replace(b, coef=_merge_conditions(coef))
         out.append(b)
     return out
+
+
+def _merge_conditions(e):
+    """``e`` with the terms of each sum that are an ``ifelse`` on one
+    condition written as one ``ifelse`` (§4.6): at the place of the first,
+    each branch the sum of the terms' branches in order, itself merged. A sum
+    no two terms of which share a condition is kept as it is written
+    (steps.jl ``_merge_conditions``)."""
+    if not isinstance(e, ExprNode):
+        return e
+    r = map_children(e, _merge_conditions)
+    return _merge_sum(r) if r.op == "+" and len(r.args) > 1 else r
+
+
+def _merge_sum(e):
+    terms: list = []
+    for a in e.args:
+        if isinstance(a, ExprNode) and a.op == "+":
+            terms.extend(a.args)
+        else:
+            terms.append(a)
+    groups: dict = {}  # by condition, any other term by its place
+    for i, x in enumerate(terms):
+        cond = isinstance(x, ExprNode) and x.op == "ifelse"
+        groups.setdefault(skey(x.args[0]) if cond else i, []).append(x)
+    if len(groups) == len(terms):
+        return e
+
+    def branch(g, i):
+        s = add(*(x.args[i] for x in g))
+        return _merge_sum(s) if isinstance(s, ExprNode) and s.op == "+" else s
+
+    return add(
+        *(
+            g[0] if len(g) == 1 else op("ifelse", g[0].args[0], branch(g, 1), branch(g, 2))
+            for g in groups.values()
+        )
+    )
 
 
 def _check_cell_read(bs: list, v: str, ctx: Ctx) -> None:
@@ -446,39 +488,75 @@ def _inter_definition(b: Band, dims: list, sets=None):
 def _steps_partials(st: Steps, o: str, v: str, bs: list, shape: list) -> list:
     """The direct bands ``bs`` of observed ``o``'s row (shape ``shape``) onto
     column observed ``v``, each coefficient written over named direct
-    partials: eligible sub-terms are replaced by reads of an intermediate
-    ``_dd<letter>_<o>_<k>`` over the band's names that the sub-term reads
-    (§4.6). The coefficient keeps its guards, so each composite keeps the
-    guarded form of §4.6's composition, and the partial is computed once,
-    over its own names, however many composites read it and whatever
-    dimensions the inner bands add. A band carrying a join or a ``where``
-    keeps its coefficient (steps.jl ``_steps_partials!``)."""
+    partials: its maximal sub-terms that hold no guard are replaced by reads
+    of an intermediate ``_dd<letter>_<o>_<k>`` over the band's names that the
+    partial reads (§4.6), a sub-term under guards named together with them.
+    The coefficient keeps its guards, so each composite keeps the guarded
+    form of §4.6's composition, and the partial is computed once, over its
+    own names, however many composites read it and whatever dimensions the
+    inner bands add. A band carrying a join or a ``where`` keeps its
+    coefficient (steps.jl ``_steps_partials!``)."""
     out = []
     for j, b in enumerate(bs, start=1):
         if b.coef is None or b.join is not None or b.guard is not None:
             out.append(b)
             continue
         pos = [0]
+        names = {r for r in b.ridx if isinstance(r, str)} | {c[0] for c in b.contracted}
 
-        def namer(x, j=j, b=b, pos=pos):
+        def namer(x, held, j=j, b=b, pos=pos, names=names):
+            if _plain_term(x):
+                return x
             pos[0] += 1
-            return _partial_read(st, o, (o, v, j, pos[0]), x, b, shape)
+            return _partial_read(st, o, (o, v, j, pos[0]), x, _under(held, x, names), b, shape)
 
-        out.append(replace(b, coef=_name_guard_free(b.coef, namer)))
+        out.append(replace(b, coef=_name_partials(b.coef, namer, ())))
     return out
 
 
-def _name_guard_free(e, namer):
-    """Name the maximal unconditionally evaluated sub-terms that hold no
-    guard. Composition moves sibling factors of a guard into its branches
-    (steps.jl ``_name_guard_free``)."""
+def _name_partials(e, namer, held):
+    """``e`` with its maximal sub-terms that hold no guard replaced by
+    ``namer(x, held)``, ``held`` the conditions ``x`` stands under, innermost
+    first, each with the branch it is in. A product with a guard factor is
+    written with its other factors in the guard's branches first, as
+    ``guarded_mul`` composes it (steps.jl ``_name_partials``)."""
     if not _holds_guard(e):
-        return namer(e)
-    if e.op == "ifelse" or (e.op == "*" and any(_is_guard(a) for a in e.args)):
-        return e
+        return namer(e, held)
+    if e.op == "ifelse":
+        c, a, b = e.args
+        return op(
+            "ifelse",
+            c,
+            _name_partials(a, namer, ((c, True), *held)),
+            _name_partials(b, namer, ((c, False), *held)),
+        )
+    if e.op == "*":
+        k = next((i for i, a in enumerate(e.args) if _is_guard(a)), None)
+        if k is not None:
+            c, a, b = e.args[k].args
+            moved = [mul(*e.args[:k], x, *e.args[k + 1 :]) for x in (a, b)]
+            return _name_partials(op("ifelse", c, *moved), namer, held)
     if e.op == "/":
-        return op("/", _name_guard_free(e.args[0], namer), namer(e.args[1]))
-    return op(e.op, *[_name_guard_free(a, namer) for a in e.args])
+        return op("/", _name_partials(e.args[0], namer, held), namer(e.args[1], held))
+    return op(e.op, *[_name_partials(a, namer, held) for a in e.args])
+
+
+def _under(held, x, names: set):
+    """The sub-term ``x`` gated by the conditions it stands under (``held``,
+    innermost first): zero where it is not selected, so that naming it
+    evaluates nothing new. Leave an index-only condition to the reader only
+    if neither the leaf nor any other condition reads its names."""
+    if not held:
+        return x
+    guards = [free_variables(c) for c, _ in held]
+    uses = Counter(free_variables(x))
+    for fv in guards:
+        uses.update(fv)
+    for (c, taken), fv in zip(held, guards):
+        if all(n in names and uses[n] == 1 for n in fv):
+            continue
+        x = op("ifelse", c, x, 0) if taken else op("ifelse", c, 0, x)
+    return x
 
 
 def _plain_term(x) -> bool:
@@ -498,16 +576,15 @@ def _plain_term(x) -> bool:
     )
 
 
-def _partial_read(st: Steps, o: str, key, x, b: Band, shape: list):
-    """The read of the direct partial ``x`` of band ``b`` of observed ``o``,
-    named once at ``key`` (observed, column, band, position): a plain term
-    is its own read (steps.jl ``_partial_read!``)."""
-    if _plain_term(x):
-        return x
+def _partial_read(st: Steps, o: str, key, x, gated, b: Band, shape: list):
+    """The read of the direct partial of sub-term ``x`` of band ``b`` of
+    observed ``o``, defined as ``gated`` (``x`` under its conditions) and
+    named once at ``key`` (observed, column, band, position) (steps.jl
+    ``_partial_read!``)."""
     hit = st.partials.get(key)
     if hit is not None:
         return hit
-    pb = replace(b, coef=x, guard=None, join=None)
+    pb = replace(b, coef=gated, guard=None, join=None)
     dims = _inter_dims(pb, shape)
     if any(box != (1, extent) for _, box, extent in dims) and any(
         any(d[0] == n for d in dims) for n, _, _ in b.contracted

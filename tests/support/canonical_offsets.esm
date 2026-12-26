@@ -10,15 +10,21 @@
       },
       "equations": [
         {"lhs": "a", "rhs": {
-          "op": "faq", "output_idx": ["j"], "args": [], "ranges": {"j": [1, 9]},
-          "expr": {"op": "index", "args": ["u", {"op": "+", "args": ["j", 1]}]}
+          "op": "makearray", "args": [], "regions": [[[1, 10]], [[1, 9]]],
+          "values": [0, {
+            "op": "faq", "output_idx": ["j"], "args": [], "ranges": {"j": [1, 9]},
+            "expr": {"op": "index", "args": ["u", {"op": "+", "args": ["j", 1]}]}
+          }]
         }},
         {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": {
-          "op": "faq", "output_idx": ["i"], "args": [], "ranges": {"i": [2, 6]},
-          "expr": {"op": "+", "args": [
-            {"op": "index", "args": ["a", {"op": "+", "args": ["i", 1]}]},
-            {"op": "index", "args": ["u", {"op": "+", "args": [{"op": "+", "args": ["i", 1]}, 1]}]}
-          ]}
+          "op": "makearray", "args": [], "regions": [[[1, 10]], [[2, 6]]],
+          "values": [0, {
+            "op": "faq", "output_idx": ["i"], "args": [], "ranges": {"i": [2, 6]},
+            "expr": {"op": "+", "args": [
+              {"op": "index", "args": ["a", {"op": "+", "args": ["i", 1]}]},
+              {"op": "index", "args": ["u", {"op": "+", "args": [{"op": "+", "args": ["i", 1]}, 1]}]}
+            ]}
+          }]
         }}
       ]
     },
@@ -29,14 +35,20 @@
       },
       "equations": [
         {"lhs": "a", "rhs": {
-          "op": "faq", "output_idx": ["j"], "args": [], "ranges": {"j": [2, 4]},
-          "expr": {"op": "index", "args": ["u", {
-            "op": "-", "args": [{"op": "+", "args": ["j", 9007199254740992]}, 9007199254740992]
-          }]}
+          "op": "makearray", "args": [], "regions": [[[1, 10]], [[2, 4]]],
+          "values": [0, {
+            "op": "faq", "output_idx": ["j"], "args": [], "ranges": {"j": [2, 4]},
+            "expr": {"op": "index", "args": ["u", {
+              "op": "-", "args": [{"op": "+", "args": ["j", 9007199254740992]}, 9007199254740992]
+            }]}
+          }]
         }},
         {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": {
-          "op": "faq", "output_idx": ["i"], "args": [], "ranges": {"i": [2, 4]},
-          "expr": {"op": "index", "args": ["a", "i"]}
+          "op": "makearray", "args": [], "regions": [[[1, 10]], [[2, 4]]],
+          "values": [0, {
+            "op": "faq", "output_idx": ["i"], "args": [], "ranges": {"i": [2, 4]},
+            "expr": {"op": "index", "args": ["a", "i"]}
+          }]
         }}
       ]
     },
@@ -51,8 +63,11 @@
           "expr": {"op": "index", "args": ["u", {"op": "-", "args": [{"op": "+", "args": ["j", 1]}, 1]}]}
         }},
         {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": {
-          "op": "faq", "output_idx": ["i"], "args": [], "ranges": {"i": [1, 4]},
-          "expr": {"op": "index", "args": ["a", {"op": "+", "args": ["i", 0.4999999999999998]}]}
+          "op": "makearray", "args": [], "regions": [[[1, 10]], [[1, 4]]],
+          "values": [0, {
+            "op": "faq", "output_idx": ["i"], "args": [], "ranges": {"i": [1, 4]},
+            "expr": {"op": "index", "args": ["a", {"op": "+", "args": ["i", 0.4999999999999998]}]}
+          }]
         }}
       ]
     },
@@ -79,10 +94,13 @@
       "variables": {"u": {"type": "unknown", "shape": ["x"], "default": 0.5}},
       "equations": [
         {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": {
-          "op": "faq", "output_idx": ["k"], "args": [], "ranges": {"k": [2, 6]},
-          "expr": {"op": "index", "args": [
-            {"op": "apply_operator", "name": "twice", "args": [], "bindings": {"a": "u"}}, "k"
-          ]}
+          "op": "makearray", "args": [], "regions": [[[1, 10]], [[2, 6]]],
+          "values": [0, {
+            "op": "faq", "output_idx": ["k"], "args": [], "ranges": {"k": [2, 6]},
+            "expr": {"op": "index", "args": [
+              {"op": "apply_operator", "name": "twice", "args": [], "bindings": {"a": "u"}}, "k"
+            ]}
+          }]
         }}
       ]
     }

@@ -27,6 +27,7 @@ const STATE_NAMES = (
     "array_ifelse_cells",
     "elementwise_quotient",
     "faq_elementwise",
+    "guarded_partials",
     "faq_elementwise_alignment",
     "param_chain",
     "gated_column",
@@ -37,7 +38,7 @@ const STATE_NAMES = (
 # The native compiler declines a derived model whose coefficients carry a sum,
 # a filter or a non-`+` reduction (`compiler_refused_rule`); the interpreter
 # evaluates them.
-const INTERPRETED = ("contracted_ops", "contracting_observed", "filtered_scan", "semiring_reduce", "product_reduction_scan")
+const INTERPRETED = ("contracted_ops", "contracting_observed", "filtered_scan", "semiring_reduce", "product_reduction_scan", "guarded_partials")
 for (name, wrt, t, tag) in Iterators.flatten(
         (
             ((n, :states, 0.7, "") for n in STATE_NAMES),

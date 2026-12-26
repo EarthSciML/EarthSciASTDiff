@@ -53,6 +53,7 @@ end
             "pre_operator", "array_ifelse", "array_ifelse_cells",
             "elementwise_quotient",
             "faq_elementwise",
+            "guarded_partials",
         )
         file = fixture("$name.esm")
         entries = jacobian_bands(file, first(keys(file.models)))

@@ -16,7 +16,7 @@ use common::docvals::doc_jacobian;
 use common::{load, root};
 
 /// Every fixture with a band golden (the reference writes them all).
-const NAMES: [&str; 19] = [
+const NAMES: [&str; 20] = [
     "bd_chem",
     "adv_interior",
     "contracted_ops",
@@ -35,6 +35,7 @@ const NAMES: [&str; 19] = [
     "array_ifelse_cells",
     "elementwise_quotient",
     "faq_elementwise",
+    "guarded_partials",
     "product_reduction_scan",
 ];
 /// Per-(fixture, axis) goldens beyond the states axis: `<name>.<axis>.*`

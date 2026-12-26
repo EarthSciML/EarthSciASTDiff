@@ -1875,6 +1875,21 @@ band (their coefficients summed, an n-ary `+` in the order reached); the
 list is then re-merged and normalized as any band list. This keeps the work
 linear in the number of observed, whatever the number of paths.
 
+**Conditions of one sum.** In full mode the coefficient of each band so
+combined has the conditions of its sums merged before the list is re-merged,
+bottom up, in every `+` node with two or more arguments. The terms of a sum
+are its arguments, an argument that is itself a `+` replaced by its own.
+When two or more terms are an `ifelse` on structurally equal conditions,
+they become one `ifelse` on that condition at the place of the first: each
+branch is the sum of those terms' branches in the order of the terms,
+literal zeros dropped, and is merged by the same rule. Every other term
+keeps its place. A sum in which no two terms share a condition is kept as it
+is written, nested sums included. Each term is evaluated under the
+conditions it had, so no term is evaluated that was not; but the terms of a
+sum may be added in another order, which can change the last bits of the
+result. The value is exactly the same when at each point at most one term
+of the sum is not zero.
+
 **Coefficients: named intermediates.** In full mode each observed's
 composed bands are written once, as named intermediate observed, and every
 reader reads them. The bands of `o` (after combination) are put in their
@@ -1906,15 +1921,25 @@ before they are composed, so that a partial is computed once over its own
 names and not inline in every composite that multiplies it (one per band of
 `o′`, each over the band's row and contracted names, which may be more than
 the partial reads). In each such direct band's coefficient, each maximal
-unconditionally evaluated sub-term that holds no guard (§4.5's guarded
-product: an `ifelse` with a literal-zero branch, or a sum, difference,
-negation, product, quotient numerator or `ifelse` branch that holds one)
-is replaced by the read of a named direct partial. The traversal visits
-each term of a sum or difference, a negation's operand, each factor of a
-product and a quotient's numerator. It considers a quotient's denominator
-as a whole. It leaves a guarded `ifelse` and a product with
-a guard factor inline, since §4.5 may evaluate those sub-terms only in
-the selected branch. A band that carries a join (§3.5) or a `where` keeps
+sub-term that holds no guard (§4.5's guarded product: an `ifelse` with a
+literal-zero branch, or a sum, difference, negation, product, quotient
+numerator or `ifelse` branch that holds one) is replaced by the read of a
+named direct partial. The traversal visits each term of a sum or
+difference, a negation's operand, each factor of a product, a quotient's
+numerator, and each branch of an `ifelse` that holds a guard, whose
+condition stays inline. It considers a quotient's denominator as a whole.
+A product one of whose factors is a guard (the first such) is first written
+as §4.5 composes it, with the other factors inside that guard's branches.
+The coefficient keeps every `ifelse` the traversal passed. A sub-term found
+under conditions is defined with them: from the innermost condition `c`
+outward, the partial's definition `x` becomes `ifelse(c, x, 0)` when the
+sub-term is in the true branch and `ifelse(c, 0, x)` when it is in the false
+one, so a partial evaluates nothing that the coefficient would not have
+evaluated. A condition that reads only row and contracted names of the
+band, none of which the sub-term or any other condition on its path reads,
+is left out of the definition: it selects
+rows of the reader, not values of the partial, and would only give the
+partial a dimension more. A band that carries a join (§3.5) or a `where` keeps
 its coefficient. Literals, names and reads `index(v, …)` of a variable at
 names and integer literals stay inline. A sub-term that reads a contracted
 name also stays inline if any dimension it reads would require padding.

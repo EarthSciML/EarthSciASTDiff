@@ -306,6 +306,14 @@ Cross-language test surface for EarthSciASTDiff (mirrors EarthSciAST's
     a scalar `faq` per cell, the column-reading site a contracted
     dimension) and a `faq` under `exp` (`E`). Goldens as for
     `elementwise_quotient`; Julia checks the values against ForwardDiff
+  - `guarded_partials.esm` — named direct partials and conditions (spec
+    §4.6): an observed `o` whose sum multiplies a guard by a weight and adds
+    a second term under the same condition, and an observed `p` that selects
+    rows by name (`a == 1`) and values by a second condition. Pins the
+    partials named with their conditions, the row condition left out of a
+    partial that does not read `a`, and the merged terms of one sum. Goldens
+    as for `elementwise_quotient`; Julia checks the values against
+    ForwardDiff with each condition true and false
   - `whole_array_read.esm`, `whole_array_read_refs.esm` — a whole-array
     expression read at a cell, `index(A, i…)` with the site in `A` (spec
     §3.2, EarthSciASTDiff#141): an observed defined by a reference to a
