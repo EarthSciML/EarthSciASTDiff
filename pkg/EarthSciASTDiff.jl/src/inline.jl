@@ -313,6 +313,8 @@ function _value_rank(val, fresh::_Fresh, scope)
             length(oidx),
             Int[haskey(vr, n) ? _range_origin(vr[n]) : 1 for n in oidx],
         )
+    elseif _is_ref(val)
+        return _ones_rank(_def!(_layer(), val.name).rank)
     elseif val isa OpExpr && val.op == "makearray"
         (val.regions === nothing || isempty(val.regions)) && return nothing
         return _ones_rank(length(val.regions[1]))
@@ -421,13 +423,22 @@ function _index_makearray(ma::OpExpr, idx::Vector{ASTExpr}, obs, fresh, scope)::
             push!(wrappers, (val, k))
             val = val.args[k]
         end
-        _is_ref(val) && _def!(_layer(), val.name).rank > 0 && throw(
-            InlineError(
-                "a makearray region value that is an array-valued operator reference " *
-                    "(`$(val.name)`) read through an observed is not supported"
-            )
-        )
-        v = if val isa VarExpr ||
+        if _is_ref(val)
+            L = _layer()
+            D = _def!(L, val.name)
+            if D.rank > 0
+                ctx = Ctx(L.index_sets, fresh.shapes, Set{String}(), L)
+                _, origins = _ref_extents(L, D, val.bindings, ctx)
+                # A materialized reference is indexed by position, but the
+                # band calculus indexes its faq by range value. Read an
+                # offset faq directly so both use the same coordinates.
+                if any(!=(1), origins)
+                    body = _specialized(D, _shapekey(L, D, val.bindings, ctx))
+                    val = _subst_names(body, val.bindings)
+                end
+            end
+        end
+        v = if val isa VarExpr || _is_ref(val) ||
                 (val isa OpExpr && val.op in ("faq", "makearray", "index"))
             # TWO legal value shapes, the pair `_bands_makearray!` tells apart
             # with `val_fullrank` (bands.jl): a FULL-RANK value spans every

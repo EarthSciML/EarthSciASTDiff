@@ -240,9 +240,11 @@ function _roles!(L::RefLayer, d::_DefInfo)
         x isa EarthSciAST.IndexSetRef && scal!(x.from)
         return
     end
+    reads_makearray = false
+    subscripts = Set{String}()
     function walk(e, pos::Symbol)
         if e isa VarExpr
-            e.name in ps && push!(pos == :array ? d.array : d.value, e.name)
+            e.name in ps && push!(pos == :array ? d.array : pos == :subscript ? subscripts : d.value, e.name)
             return
         end
         e isa OpExpr || return
@@ -268,10 +270,11 @@ function _roles!(L::RefLayer, d::_DefInfo)
             walk(a, :array)
             # Even scalar reads inside a region faq need the region's bands.
             if a isa OpExpr && a.op == "makearray"
+                reads_makearray = true
                 union!(d.array, intersect(free_variables(a), d.value))
             end
             for x in e.args[2:end]
-                walk(x, :value)
+                walk(x, :subscript)
             end
             return
         elseif e.op == "faq"
@@ -292,6 +295,10 @@ function _roles!(L::RefLayer, d::_DefInfo)
     end
     walk(d.body, :value)
     d.rank = _body_rank(L, d.body)
+    # A scalar multiplier's partial can retain the read too. Use site bands
+    # so it is lowered with the binding shape, unlike a generic D.d_p.
+    reads_makearray && d.rank == 0 && union!(d.array, d.value)
+    union!(d.value, subscripts)
     return d
 end
 
@@ -835,7 +842,7 @@ _pseudo_name(k::Int) = "§ref$k"
 # as an intermediate when it is array-valued, or when it is scalar and binds
 # an array parameter to an argument that reads `v` (§3.6; with `v ===
 # nothing`, array-valued ones only). So is a `makearray` written in place that
-# is read at a cell and holds `v` (`_makearray_read`). A placeholder's cells
+# is read at a cell (`_makearray_read`). A placeholder's cells
 # are, first, the
 # values of the indices bound around the reference that its bindings read
 # (its scope dimensions, in the order they are bound: outer `faq` first,
@@ -895,15 +902,15 @@ end
 _reads_through_array(D::_DefInfo, B, v) = v !== nothing &&
     any(p -> p in D.array && v in free_variables(B[p]), D.params)
 
-# Whether `e`, an `index`, reads at a cell a `makearray` that holds `v`: a
+# Whether `e`, an `index`, reads a `makearray` at a cell: a
 # definition's body may read one it writes in place (the element of an array
 # expression, esm-spec §9.6.11). One that reads an index bound around it is
-# not read this way.
+# not read this way. Even a read independent of `v` can survive in a partial.
 function _makearray_read(e::OpExpr, scope, v)
     m = e.args[1]
     v !== nothing && m isa OpExpr && m.op == "makearray" || return false
     fv = free_variables(m)
-    return v in fv && !any(x -> first(x) in fv, scope)
+    return !any(x -> first(x) in fv, scope)
 end
 
 function _abstract!(L, e::ASTExpr, ctx, found, scope::Vector{Pair{String, Any}}, v)

@@ -55,11 +55,17 @@ end
 
     check_makearray_products(f, 18)
 
-    # Square a read whose first region alone depends on the scalar g.
     d = EarthSciASTDiff.JSON3.read(
         read(joinpath(FIXTURES, "$name.esm"), String), Dict{String, Any}
     )
     model = d["models"]["M"]
+    # The interior reference spans FAQ indices 2:3.
+    frame = model["operators"]["frame_at"]
+    original = frame["body"]
+    frame["body"] = Dict("op" => "^", "args" => Any[original, 2])
+    check_makearray_products(EarthSciAST.load_string(EarthSciASTDiff.JSON3.write(d)), 18)
+    frame["body"] = original
+
     patch = model["operators"]["patch_at"]
     push!(patch["params"], "g")
     model["equations"][2]["rhs"]["expr"]["bindings"]["g"] = "g"
@@ -69,6 +75,15 @@ end
             "expr" => Dict("op" => "+", "args" => Any[Dict("op" => "index", "args" => ["u", "k"]), "g"])),
         0,
     ]
+    # Only the multiplier depends on g. Its partial retains the cell read.
+    region = cell["args"][1]["values"][1]
+    with_g = region["expr"]
+    region["expr"] = with_g["args"][1]
+    patch["body"] = Dict("op" => "*", "args" => Any["g", cell])
+    check_makearray_products(EarthSciAST.load_string(EarthSciASTDiff.JSON3.write(d)), 16)
+
+    # Square a read whose first region alone depends on the scalar g.
+    region["expr"] = with_g
     patch["body"] = Dict("op" => "^", "args" => Any[cell, 2])
     squared = EarthSciAST.load_string(EarthSciASTDiff.JSON3.write(d))
     for co in (true, false)
