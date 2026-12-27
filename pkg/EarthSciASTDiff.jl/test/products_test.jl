@@ -766,6 +766,26 @@ end
     @test allocated(256) < 8 * allocated(64)
 end
 
+@testset "stencil nodes: many references through one scalar definition" begin
+    path = joinpath(_PRODUCT_DIR, "..", "valid", "indexed_stencil.esm")
+    function allocated(n)
+        L = sysview(EarthSciAST.load_path(path), "M").refs
+        E = EarthSciASTDiff
+        E._with_layer(L) do
+            W = E._SweepWalk(L, E._def!(L, "weno"), Set(["beta"]))
+            wt = E._def!(L, "wt")
+            wt.body = OpExpr("+", ASTExpr[
+                E._ref_node(L, "beta", Dict{String, ASTExpr}("q" => VarExpr("q"), "i" => IntExpr(i)))
+                for i in 1:n
+            ])
+            rec = E._def!(L, "rec")
+            return @allocated E._on_nodes!(W, rec)
+        end
+    end
+    allocated(8)
+    @test allocated(256) < 8 * allocated(64)
+end
+
 @testset "stencil nodes: which definitions, and where" begin
     path = joinpath(_PRODUCT_DIR, "..", "valid", "indexed_stencil.esm")
     source() = EarthSciASTDiff.JSON3.read(read(path, String), Dict{String, Any})

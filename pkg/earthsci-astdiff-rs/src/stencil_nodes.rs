@@ -367,15 +367,18 @@ fn sweep_regions(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Vec<Optio
 
 /// The index names of `e` and of every array or reduction inside it.
 fn index_names(e: &Expr) -> HashSet<String> {
-    let mut out = HashSet::new();
-    if let Expr::Operator(n) = e {
-        if n.op == "faq" {
-            out.extend(binders(n));
-        }
-        for c in children(n) {
-            out.extend(index_names(c));
+    fn collect(e: &Expr, out: &mut HashSet<String>) {
+        if let Expr::Operator(n) = e {
+            if n.op == "faq" {
+                out.extend(binders(n));
+            }
+            for c in children(n) {
+                collect(c, out);
+            }
         }
     }
+    let mut out = HashSet::new();
+    collect(e, &mut out);
     out
 }
 
@@ -1149,9 +1152,11 @@ fn build_sweep_def(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Swept>>
                 .insert(n.clone());
         }
     }
-    // the definitions the arguments of each stencil node's references hold
-    let mut held: HashMap<String, HashSet<String>> = HashMap::new();
+    // Only argument edges can point back in Kahn order. Record accepted
+    // ones in deps. No unprocessed definition can reach the current one.
+    let mut processed = HashSet::new();
     for n in kahn(&callers, &deps)? {
+        processed.insert(n.clone());
         let Some(met) = w.met.get(&n).cloned() else {
             continue;
         };
@@ -1166,13 +1171,13 @@ fn build_sweep_def(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Swept>>
                     all_refs(b, &mut rs);
                 }
             }
-            held.insert(n.clone(), rs.into_iter().collect());
             if (shared || part)
                 && classes
                     .values()
                     .any(|ks| ks[0].at.iter().any(Option::is_none))
-                && !loops(&n, &w.defs.nodes, &deps, &held)
+                && !loops(&n, &processed, &deps, &rs)
             {
+                deps.get_mut(&n).unwrap().extend(rs);
                 w.defs.nodes.insert(n.clone());
                 let s = w.defs.read(&n)?;
                 for (key, ks) in &classes {
@@ -1201,26 +1206,21 @@ fn build_sweep_def(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Swept>>
     write_sweep(w, sk, &regs, &row_envs).map(Some)
 }
 
-/// Whether the array of `n` would read itself: through its arguments, or
-/// through another stencil node's body or arguments (`held`: the definitions
-/// the arguments of a stencil node's references hold).
+/// Can an argument of this candidate reach the candidate itself?
 fn loops(
     n: &str,
-    nodes: &BTreeSet<String>,
+    processed: &HashSet<String>,
     deps: &HashMap<String, HashSet<String>>,
-    held: &HashMap<String, HashSet<String>>,
+    held: &[String],
 ) -> bool {
-    let mut seen: HashSet<&str> = HashSet::new();
-    let mut todo: Vec<&str> = deps[n].iter().chain(&held[n]).map(String::as_str).collect();
+    let mut seen = HashSet::new();
+    let mut todo: Vec<_> = held.iter().collect();
     while let Some(x) = todo.pop() {
         if x == n {
             return true;
         }
-        if seen.insert(x) {
-            todo.extend(deps[x].iter().map(String::as_str));
-            if nodes.contains(x) {
-                todo.extend(held[x].iter().map(String::as_str));
-            }
+        if processed.contains(x) && seen.insert(x) {
+            todo.extend(&deps[x]);
         }
     }
     false
@@ -1799,4 +1799,36 @@ fn stencil_use(
         return Ok(None);
     }
     sweep_def(l, &d, &sk)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cycles_only_need_the_processed_prefix() {
+        // Leave the suffix out of deps so following it fails the test.
+        let deps = HashMap::from([
+            ("a".into(), HashSet::from(["b".into()])),
+            ("b".into(), HashSet::from(["c".into()])),
+        ]);
+        let processed = HashSet::from(["a".into(), "b".into()]);
+        assert!(!loops("b", &processed, &deps, &[]));
+        assert!(!loops("b", &processed, &deps, &["c".into()]));
+        assert!(loops("b", &processed, &deps, &["a".into()]));
+    }
+
+    #[test]
+    fn index_names_across_a_sum_of_arrays() {
+        let mut sum = Expr::Variable("v".into());
+        let mut names = HashSet::new();
+        for i in 0..64 {
+            let mut array = op("faq", vec![]);
+            let name = format!("i{i}");
+            array.node_mut().unwrap().output_idx = Some(vec![name.clone()]);
+            names.insert(name);
+            sum = op("+", vec![sum, array]);
+        }
+        assert_eq!(index_names(&sum), names);
+    }
 }

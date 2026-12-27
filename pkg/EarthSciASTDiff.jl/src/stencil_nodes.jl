@@ -536,8 +536,9 @@ function _on_nodes!(W::_SweepWalk, X::_DefInfo)
         b = Dict{String, ASTExpr}(p => f(x) for (p, x) in e.bindings)
         isempty(inner) && return EarthSciAST.reconstruct(e; bindings = b)
         Z = _on_nodes!(W, Y)
+        params = _node_params(Y, length(inner))
         for (k, o) in enumerate(inner)
-            b[_node_params(Y, length(inner))[k]] = VarExpr(of[skey(_subst_names(o, e.bindings))])
+            b[params[k]] = VarExpr(of[skey(_subst_names(o, e.bindings))])
         end
         return _ref_node(L, Z.name, Dict{String, ASTExpr}(p => b[p] for p in Z.params))
     end
@@ -613,23 +614,23 @@ function _build_sweep_def!(L::RefLayer, D::_DefInfo, sk)
     for (n, ds) in deps, d in ds
         push!(callers[d], n)
     end
-    # the definitions the arguments of each stencil node's references hold
-    held = Dict{String, Set{String}}()
-    # Whether the array of `n` would read itself: through its arguments, or
-    # through another stencil node's body or arguments
-    function loops(n)
-        seen, todo = Set{String}(), collect(union(deps[n], held[n]))
+    # Only argument edges can point back in Kahn order. Record accepted
+    # ones in deps. No unprocessed definition can reach the current one.
+    processed = Set{String}()
+    function loops(n, held)
+        isempty(held) && return false
+        seen, todo = Set{String}(), collect(held)
         while !isempty(todo)
             x = pop!(todo)
             x == n && return true
-            x in seen && continue
+            x in processed && !(x in seen) || continue
             push!(seen, x)
             append!(todo, deps[x])
-            x in W.nodes && append!(todo, held[x])
         end
         return false
     end
     for n in _kahn(callers, deps)
+        push!(processed, n)
         occs = get(W.occ, n, nothing)
         occs === nothing && continue
         S = _def!(L, n)
@@ -638,11 +639,12 @@ function _build_sweep_def!(L::RefLayer, D::_DefInfo, sk)
             cls, shared = _classes(W, occs)
             # a value a stencil node reads more than once is one too
             part = S.derived && occursin(_PART_NAME, n)
-            held[n] = Set{String}()
+            held = Set{String}()
             for o in occs, b in values(o.ref.bindings)
-                _foreach_ref(r -> push!(held[n], r.name), b)
+                _foreach_ref(r -> push!(held, r.name), b)
             end
-            if (shared || part) && any(Ks -> any(isnothing, Ks[1].at), values(cls)) && !loops(n)
+            if (shared || part) && any(Ks -> any(isnothing, Ks[1].at), values(cls)) && !loops(n, held)
+                union!(deps[n], held)
                 push!(W.nodes, n)
                 W.classes[n] = cls
                 for (k, Ks) in cls, (i, K) in enumerate(Ks)
