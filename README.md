@@ -131,7 +131,7 @@ CI tests what those ranges promise:
   them, and a binding whose two ends coincide runs once. The Python binding
   runs each end on both its `requires-python` floor and the newest Python. A
   registration run also requires the latest leg for each binding to meet
-  the minimum version set in the release workflow (0.23 for 0.9.6). A
+  the minimum version set in the release workflow (0.23 for 0.9.7). A
   failed weekly run opens an issue: it is the run that sees a new
   EarthSciAST release inside a range, which fresh installs already get.
 - **[Upstream (EarthSciAST main)](.github/workflows/upstream-main.yml)** — an
