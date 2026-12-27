@@ -14,6 +14,7 @@ using EarthSciASTDiff: _evaluation_document, lhs_state
             "pre_operator", "array_ifelse", "array_ifelse_cells",
             "elementwise_quotient",
             "faq_elementwise",
+            "guarded_partials",
             "product_reduction_scan",
         )
         file = fixture("$name.esm")
