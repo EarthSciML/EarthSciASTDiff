@@ -243,6 +243,10 @@ function _sweep_regions(L::RefLayer, D::_DefInfo, sk)
         all(o -> o isa AbstractString, oidx) && !any(_singleton_dims(oidx)) && length(oidx) == D.rank || return nothing
         ranges = something(x.ranges, Dict{String, Any}())
         all(o -> haskey(ranges, String(o)), oidx) || return nothing
+        # An FAQ index would capture the enclosing name in the body or filter.
+        for (p, b) in env
+            !haskey(ranges, p) && b isa VarExpr && haskey(ranges, b.name) && return nothing
+        end
         box = _Box([_range_of(ranges[String(o)], ctx) for o in oidx])
         push!(out, (box, x, env))
     end

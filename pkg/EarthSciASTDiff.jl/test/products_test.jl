@@ -684,6 +684,15 @@ end
         @test row.filter.args[1] == VarExpr("wet")
         @test row.expr_body.args[1].args[2] == VarExpr("i")
     end
+
+    # The enclosing mask parameter now shares the row index's name.
+    src = replace(read(path, String), "wet" => "i")
+    sv = sysview(EarthSciAST.load_string(src), "M")
+    EarthSciASTDiff._with_layer(sv.refs) do
+        D = EarthSciASTDiff._def!(sv.refs, "grid")
+        sk = EarthSciASTDiff._parse_shape_tag(D, "4,4", "grid")
+        @test EarthSciASTDiff._sweep_def!(sv.refs, D, sk) === nothing
+    end
 end
 
 @testset "stencil nodes: discovery on long chains" begin

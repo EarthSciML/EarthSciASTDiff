@@ -341,6 +341,16 @@ fn sweep_regions(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Vec<Optio
         if singleton_dims(&oidx)?.contains(&true) || oidx.len() != d.rank {
             return Ok(None);
         }
+        // An FAQ index would capture the enclosing name in the body or filter.
+        if let Some(ranges) = &n.ranges {
+            for (p, b) in &env {
+                if !ranges.contains_key(p)
+                    && matches!(b, Expr::Variable(v) if ranges.contains_key(v))
+                {
+                    return Ok(None);
+                }
+            }
+        }
         let mut cells = CellBox::new();
         for o in &oidx {
             let Some(r) = n.ranges.as_ref().and_then(|r| r.get(o)) else {

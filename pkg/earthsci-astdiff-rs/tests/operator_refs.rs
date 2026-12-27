@@ -389,3 +389,15 @@ fn reverse_sweep_projected_regions() {
         json!([[[1, 4]], [[5, 7]]])
     );
 }
+
+#[test]
+fn reverse_sweep_projected_filter_capture() {
+    let src = fs::read_to_string(root().join("tests/support/projected_stencil.esm")).unwrap();
+    let file = earthsci_ast::load_string(&src.replace("wet", "i")).unwrap();
+    let sv = earthsci_astdiff::sysview(&file, None).unwrap();
+    let (doc, _) =
+        earthsci_astdiff::vjp_document_view(&sv, Wrt::Parameters, &Default::default()).unwrap();
+    let ops = doc["models"]["VjpEval"]["operators"].as_object().unwrap();
+    assert!(ops.contains_key("grid"));
+    assert!(!ops.contains_key("grid.swept1@4,4"));
+}
