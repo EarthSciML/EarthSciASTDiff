@@ -774,10 +774,12 @@ end
         E._with_layer(L) do
             W = E._SweepWalk(L, E._def!(L, "weno"), Set(["beta"]))
             wt = E._def!(L, "wt")
-            wt.body = OpExpr("+", ASTExpr[
-                E._ref_node(L, "beta", Dict{String, ASTExpr}("q" => VarExpr("q"), "i" => IntExpr(i)))
-                for i in 1:n
-            ])
+            wt.body = OpExpr(
+                "+", ASTExpr[
+                    E._ref_node(L, "beta", Dict{String, ASTExpr}("q" => VarExpr("q"), "i" => IntExpr(i)))
+                        for i in 1:n
+                ]
+            )
             rec = E._def!(L, "rec")
             return @allocated E._on_nodes!(W, rec)
         end
