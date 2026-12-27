@@ -412,7 +412,8 @@ function _register_derived!(L::RefLayer, name::String, params::Vector{String}, b
     end
     entry = OrderedDict{String, Any}(
         "params" => Any[params...],
-        "body" => EarthSciAST.serialize_expression(body),
+        # numbers in the canonical form the other bindings write (esm-spec §5.5.3.1)
+        "body" => _canon_numbers(EarthSciAST.serialize_expression(body)),
         "description" => what,
         "reference_only" => true,
     )

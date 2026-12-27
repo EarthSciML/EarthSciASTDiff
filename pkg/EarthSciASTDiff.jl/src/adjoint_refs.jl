@@ -388,13 +388,14 @@ function _uses_direct!(st::_Steps, U::_Uses, o::String)
     rhs, inl, shape = lock(() -> _steps_obs_row(st, o), st.lock)
     # The observed holding a stencil node, or the array read through them
     # (§9.3), is the use node of its definition: the adjoint terms read its own
-    # cotangent.
+    # cotangent. Of two observed holding the same reference the first met is; the
+    # other reads it.
     if _is_ref(st.obs[o]) && occursin(_SWEEP_NAME, st.obs[o].name)
         x = lock(st.lock) do
             r = _whole_ref(_inline_row(rhs, o, inl, st.ctx; rank_obs = st.obs, scalars = st.scalars))
             _with_layer(() -> _use_node!(U, st, st.ctx.refs, r, o), st.ctx.refs)
         end
-        x === nothing || return U.direct[o] = JacEntry[]
+        x === nothing || x.name != o || return U.direct[o] = JacEntry[]
     end
     return U.direct[o] = _uses_direct_row(st, U, o, rhs, inl, shape)
 end

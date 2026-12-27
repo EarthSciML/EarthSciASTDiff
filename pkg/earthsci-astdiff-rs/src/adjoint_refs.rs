@@ -717,7 +717,8 @@ fn uses_direct(st: &Steps, u: &mut Uses, o: &str) -> R<Vec<JacEntry>> {
     let (rhs, inl, shape) = steps_obs_row(st, o);
     // The observed holding a stencil node, or the array read through them
     // (§9.3), is the use node of its definition: the adjoint terms read its
-    // own cotangent.
+    // own cotangent. Of two observed holding the same reference the first met
+    // is; the other reads it.
     let node = match st.obs.get(o).and_then(ref_node) {
         Some(n) if is_stored_node(n.name.as_deref().unwrap_or("")) => {
             let mut names = None;
@@ -731,9 +732,8 @@ fn uses_direct(st: &Steps, u: &mut Uses, o: &str) -> R<Vec<JacEntry>> {
                 _ => None,
             };
             match (r, &st.ctx.refs) {
-                (Some(r), Some(l)) => {
-                    with_layer(&st.ctx.refs, || use_node(u, st, l, &r, Some(o)))?.is_some()
-                }
+                (Some(r), Some(l)) => with_layer(&st.ctx.refs, || use_node(u, st, l, &r, Some(o)))?
+                    .is_some_and(|x| x.name == o),
                 _ => false,
             }
         }

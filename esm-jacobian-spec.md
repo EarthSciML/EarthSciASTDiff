@@ -869,7 +869,9 @@ trailing parameters, sorted; each reference binds them to their own names).
   range, an array definition's reference with bare-name or literal bindings
   whose body is (in turn) such a `faq`, or any other expression but a
   `makearray` or a `const` (one value for the region's cells). A `faq`'s
-  region is its output indices' ranges. With a region of another form D has
+  region is its output indices' ranges. With a region of another form, or one
+  whose `faq` reads a parameter bound to a name of D that is also an index of
+  the `faq` or of one inside it (it cannot be written over D's names), D has
   no stencil nodes. Row dimension `d` of a cell is written `§d` below.
 
   *References met.* From each region's expression, each reference to a scalar
@@ -888,7 +890,9 @@ trailing parameters, sorted; each reference binds them to their own names).
 
   A reference is **unplaceable** when it is under the second or third
   argument of an `ifelse`, in a `filter`, in the expression of a `faq` with
-  a contracted name, inside a `faq`, a `makearray`, a whole array read at an
+  a contracted name or with a `filter` that reads one of its index names (the
+  cells it leaves out may be ones the expression cannot be evaluated at),
+  inside a `faq`, a `makearray`, a whole array read at an
   index or an array reference's binding, when S has a structural parameter,
   or when an argument holds a `faq`, a `makearray`, a `const` or an `index`
   of anything but an array parameter of D; so is every reference met inside
@@ -905,7 +909,13 @@ trailing parameters, sorted; each reference binds them to their own names).
   stencil node when none of its references is unplaceable, some class reads a
   row dimension, and a coordinate of a class is evaluated by two different
   references: from different readers, from different regions of D or parts
-  (below) of a reader's classes, or with different `b`. The reader of a reference is D, or the nearest stencil
+  (below) of a reader's classes, or with different `b`; but not when its array
+  would read itself: S is reached from the definitions its references'
+  arguments or its body hold, going from each definition to those its body
+  references and, from a stencil node, to those its references' arguments
+  hold too (a limiter applied to its own value). A reference to an array
+  definition is evaluated as written, and stencil nodes are never read inside
+  it. The reader of a reference is D, or the nearest stencil
   node it is met inside. The references inside a stencil node's body are met
   once per class part (below), at the part's coordinates; those inside any
   other definition once per reference to it, with its reader. A definition
@@ -955,7 +965,7 @@ trailing parameters, sorted; each reference binds them to their own names).
 
   *Definitions.* With the stencil nodes in code-point order, the `k`-th is
   read through the parameter `_n<k>` (`_` appended until clear of D's
-  parameters, as every name here is):
+  parameters, as every name here is, and of every index name of D's regions):
 
   - `D.node_<S>@<shape>`: the array of S. Its body is a `makearray`: one
     region per box, in lexicographic order, equal values' boxes merged as
@@ -970,10 +980,11 @@ trailing parameters, sorted; each reference binds them to their own names).
     `D.node_<S>.part<k>@<shape>`.
   - `X.on@<S…>`: a scalar definition X that reaches stencil nodes, which are
     named in code-point order separated by `,`. Its parameters are X's, then
-    `_n<k>`, the value of the `k`-th reference to a stencil node X reaches
-    without passing another, in the code-point order of the references'
-    canonical JSON over X's parameters. A reference inside X to a definition
-    that reaches stencil nodes is to that definition's own `.on@` form.
+    `_n<k>` (clear also of every index name in X's body), the value of the
+    `k`-th reference to a stencil node X reaches without passing another, in
+    the code-point order of the references' canonical JSON over X's
+    parameters. A reference inside X to a definition that reaches stencil
+    nodes is to that definition's own `.on@` form.
 
   Parameters a body does not read are dropped (as for every derived
   definition), and a reference to a stencil node is `index(_n<k>, …)` at its
@@ -2851,8 +2862,9 @@ in place of composing its bands into each band that reads it:
   One reference is one use node wherever it is read (the same array).
   An observed that holds a stencil node or an array read through them (§9.3)
   is itself the use node of its definition, named as the observed, when that
-  is eligible: it has no
-  bands, and its adjoint terms read its own cotangent.
+  is eligible and the pass has not met the same reference before: it has no
+  bands, and its adjoint terms read its own cotangent. Otherwise it reads that
+  use node, as any other row does.
   The use nodes a band of the pass reaches are named `D_use<n>` (D the
   definition; for `D.swept@<shape>` (§3.6), D), `n` counting D's use nodes in the code-point order of their
   references' canonical JSON, each with `_` appended until clear of the
@@ -3060,7 +3072,8 @@ observed; and the reference itself, wherever the equations read it outside
 the bindings of a reference, by `D.swept@<shape>` at the same. A reference
 that some source equation reads at an index (`index(D(…), …)`, not whole) is
 stored too: an observed `<P>.<D>_value<n>` of the reference's extents, defined
-by the `D.swept@<shape>` reference and read in its place. An equation that
+by the `D.swept@<shape>` reference and read in its place wherever it is read at
+an index; where an equation reads it whole, it stays the reference. An equation that
 reads several such references at its cells then reads arrays, where it would
 otherwise evaluate every one of them at each combination of their boundary
 regions. `n` counts D's

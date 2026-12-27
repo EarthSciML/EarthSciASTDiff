@@ -613,6 +613,7 @@ end
     for (name, nodes) in (
                 "shared_stencil" => ["face", "slope"], "indexed_stencil" => ["rec", "wt"],
                 "repeated_values" => ["weno5", "weno5_part1", "weno5_part3"],
+                "scoped_stencils" => ["mid"],
             ), wrt in (:states, :parameters)
         file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "$name.esm"))
         doc, io = vjp_document(file; wrt)
@@ -623,10 +624,10 @@ end
         for S in nodes
             @test any(v -> occursin(Regex("^_vbar_.*_node\\d_$S\$"), v), vars)
         end
-        # its composed parameter products hold a scalar sum over an array
-        # definition's cells, which EarthSciAST's pointwise lift refuses: the
-        # forward product below is their oracle
-        name == "repeated_values" && wrt == :parameters && continue
+        # the composed parameter products of these hold a scalar sum over an
+        # array definition's cells, which EarthSciAST's pointwise lift
+        # refuses: the forward product below is their oracle
+        name in ("repeated_values", "scoped_stencils") && wrt == :parameters && continue
         plain, pio = _unswept_vjp(file, wrt)
         @test !any(contains(".node_"), keys(plain["models"][pio.model]["operators"]))
         cells(d, names) = begin
@@ -656,19 +657,69 @@ end
 end
 
 @testset "stencil nodes: scalar parameters against the forward product" begin
-    file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "repeated_values.esm"))
-    rev, vio = vjp_document(file; wrt = :parameters)
-    fwd, jio = jvp_document(file; wrt = :parameters)
-    for (l, scale) in ((i -> 1.0 + 0.1i, 1.0), (i -> isodd(i) ? 1.0 : -0.5, 1.07), (i -> 0.0, 1.0))
-        u = Dict("$v[$i]" => scale * (1.3 + sin(1.7i + length(v) + (v == "m"))) for v in ("u", "m") for i in 1:12)
-        lam(v, i) = l(i + 12 * (v == "m"))
-        g = _eval_product(rev, vio.model, u, Dict("$(vio.lam[v])[$i]" => lam(v, i) for v in ("u", "m") for i in 1:12), 0.0; compiler = :native)
-        for p in ("c", "uin", "eps", "dx")
-            f = _eval_product(fwd, jio.model, u, Dict(n => Float64(q == p) for (q, n) in jio.v), 0.0)
-            want = sum(lam(v, i) * f("$(jio.jvp[v])[$i]") for v in ("u", "m") for i in 1:12)
-            @test g(vio.vjp[p]) ≈ want rtol = 1.0e-11 atol = 1.0e-13
+    for (name, states, n, ps) in (
+            ("repeated_values", ("u", "m"), 12, ("c", "uin", "eps", "dx")),
+            ("scoped_stencils", ("u", "v", "w", "m", "n", "r"), 8, ("c",)),
+        )
+        file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "$name.esm"))
+        rev, vio = vjp_document(file; wrt = :parameters)
+        fwd, jio = jvp_document(file; wrt = :parameters)
+        cells = [(v, i) for v in states for i in 1:n]
+        for (l, scale) in ((i -> 1.0 + 0.1i, 1.0), (i -> isodd(i) ? 1.0 : -0.5, 1.07), (i -> 0.0, 1.0))
+            u = Dict("$v[$i]" => scale * (1.3 + sin(1.7i + length(v) + (v == "m"))) for (v, i) in cells)
+            lam = Dict(c => l(k) for (k, c) in enumerate(cells))
+            g = _eval_product(rev, vio.model, u, Dict("$(vio.lam[v])[$i]" => lam[(v, i)] for (v, i) in cells), 0.0; compiler = :native)
+            for p in ps
+                f = _eval_product(fwd, jio.model, u, Dict(n => Float64(q == p) for (q, n) in jio.v), 0.0)
+                want = sum(lam[(v, i)] * f("$(jio.jvp[v])[$i]") for (v, i) in cells)
+                @test g(vio.vjp[p]) ≈ want rtol = 1.0e-11 atol = 1.0e-13
+            end
         end
     end
+end
+
+# Names and references a sweep must keep apart (`scoped_stencils` holds their
+# values against the composed product).
+@testset "stencil nodes: names and references" begin
+    layer(path) = sysview(EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", path)), "M")
+    swept(sv, name, tag) = begin
+        D = EarthSciASTDiff._def!(sv.refs, name)
+        EarthSciASTDiff._sweep_def!(sv.refs, D, EarthSciASTDiff._parse_shape_tag(D, tag, name))
+    end
+    sv = layer("valid/scoped_stencils.esm")
+    EarthSciASTDiff._with_layer(sv.refs) do
+        # `first` reads `mid` at two literal cells of a region one cell thick:
+        # the offsets 0 and 1 of the other cells' reference
+        w = swept(sv, "ends", "8")
+        @test [(x.S, x.ext) for x in w.nodes] == [("mid", [7])]
+        # `mid` at its own value cannot be read from an array of itself
+        @test swept(sv, "nested", "8") === nothing
+        # `row`'s sum has an index `k`, the name its parameter is given
+        @test swept(sv, "summed", "8") === nothing
+        # the region's index is `_n1`
+        @test only(swept(sv, "named", "8").nodes).param == "_n1_"
+        # and so is that of a sum in a scalar definition that reads one
+        @test only(swept(sv, "tallied", "8").nodes).param == "_n1"
+        @test EarthSciASTDiff._def!(sv.refs, "tally.on@mid").params == ["q", "_n1_"]
+    end
+    # A filter that reads an index may keep a body from the cells it cannot be
+    # evaluated at; one that does not leaves the region as it is.
+    src = read(joinpath(_PRODUCT_DIR, "..", "support", "projected_stencil.esm"), String)
+    for (f, n) in ("\"mask\"" => 1, "\"i\"" => 0)
+        x = sysview(EarthSciAST.load_string(replace(src, "\"args\": [\"mask\", 0]" => "\"args\": [$f, 1]")), "M")
+        EarthSciASTDiff._with_layer(x.refs) do
+            w = swept(x, "grid", "4,4")
+            @test (w === nothing ? 0 : length(w.nodes)) == n
+        end
+    end
+    # An array definition inside a definition is evaluated as written.
+    sv = layer("support/nested_array_stencil.esm")
+    EarthSciASTDiff._with_layer(sv.refs) do
+        @test [x.S for x in swept(sv, "through", "8").nodes] == ["scaled"]
+        @test EarthSciASTDiff._def!(sv.refs, "scaled.on@mid").params == ["q", "_n1"]
+    end
+    # no integer to read as an offset
+    @test EarthSciASTDiff._affine(OpExpr("-", ASTExpr[VarExpr("x"), NumExpr(1.0e30)])) === nothing
 end
 
 @testset "stencil nodes: projected regions" begin

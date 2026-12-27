@@ -21,6 +21,7 @@ use crate::bands::{range_of, region_bounds, singleton_dims, BandError, Ctx};
 use crate::emit::{jcax_name, lhs_subject};
 use crate::hashcons::{map_children_shared, StructIndex};
 use crate::helpers::{op, ser_expr, skey};
+use crate::inline::binders;
 use crate::jacobian::Wrt;
 use crate::operator_refs::{
     is_ref, key_text, parse_shape_tag, ref_node, shape_tag, specialized, structural_literal,
@@ -95,7 +96,9 @@ fn dim_of(n: &str) -> Option<usize> {
 fn affine(e: &Expr) -> Option<(String, i64)> {
     match e {
         Expr::Integer(i) => Some((String::new(), *i)),
-        Expr::Number(x) if x.fract() == 0.0 => Some((String::new(), *x as i64)),
+        Expr::Number(x) if x.fract() == 0.0 && x.abs() < 2f64.powi(53) => {
+            Some((String::new(), *x as i64))
+        }
         Expr::Variable(v) => Some((v.clone(), 0)),
         Expr::Operator(n) if (n.op == "+" || n.op == "-") && !n.args.is_empty() => {
             let (mut name, mut c) = (String::new(), 0);
@@ -341,15 +344,14 @@ fn sweep_regions(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Vec<Optio
         if singleton_dims(&oidx)?.contains(&true) || oidx.len() != d.rank {
             return Ok(None);
         }
-        // An FAQ index would capture the enclosing name in the body or filter.
-        if let Some(ranges) = &n.ranges {
-            for (p, b) in &env {
-                if !ranges.contains_key(p)
-                    && matches!(b, Expr::Variable(v) if ranges.contains_key(v))
-                {
-                    return Ok(None);
-                }
-            }
+        let inds = index_names(&x);
+        let mut reads = Vec::new();
+        reads_of(&x, &env, &[], &mut reads);
+        if reads
+            .iter()
+            .any(|b| matches!(b, Expr::Variable(v) if inds.contains(v)))
+        {
+            return Ok(None);
         }
         let mut cells = CellBox::new();
         for o in &oidx {
@@ -361,6 +363,49 @@ fn sweep_regions(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Vec<Optio
         out.push(Some(Region { cells, x, env }));
     }
     Ok(Some(out))
+}
+
+/// The index names of `e` and of every array or reduction inside it.
+fn index_names(e: &Expr) -> HashSet<String> {
+    let mut out = HashSet::new();
+    if let Expr::Operator(n) = e {
+        if n.op == "faq" {
+            out.extend(binders(n));
+        }
+        for c in children(n) {
+            out.extend(index_names(c));
+        }
+    }
+    out
+}
+
+/// The arguments `env` binds the parameters `e` reads to. One bound to a name
+/// that is also an index of `e` or inside it cannot be written there: the
+/// index would capture it, or stand beside a parameter of its own name.
+fn reads_of<'e>(e: &Expr, env: &'e Bindings, bound: &[String], out: &mut Vec<&'e Expr>) {
+    match e {
+        Expr::Variable(p) if !bound.contains(p) => out.extend(env.get(p)),
+        Expr::Operator(n) if n.op == "faq" => {
+            let bound = [bound, &binders(n)].concat();
+            for c in children(n) {
+                reads_of(c, env, &bound, out);
+            }
+        }
+        Expr::Operator(n) => {
+            for c in children(n) {
+                reads_of(c, env, bound, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The box of cells `boxes` is, when it is one.
+fn one_box(boxes: &[CellBox]) -> Option<&CellBox> {
+    match boxes {
+        [b] => Some(b),
+        _ => None,
+    }
 }
 
 type Reach = HashMap<String, Rc<Vec<Expr>>>;
@@ -643,8 +688,9 @@ impl Walk<'_> {
     }
 
     /// Meet the references of `e` (a body read under `env`, evaluated at the
-    /// cells `boxes` of `reader`). `bad`: under a branch of an `ifelse`, or
-    /// inside an array or a reduction of its own.
+    /// cells `boxes` of `reader`). `bad`: under a branch of an `ifelse`,
+    /// inside an array or a reduction of its own, or not evaluated at every
+    /// cell.
     fn meet(
         &mut self,
         e: &Expr,
@@ -666,7 +712,7 @@ impl Walk<'_> {
             let placed = if bad || !s.structural.is_empty() {
                 None
             } else {
-                self.coords(&r, (boxes.len() == 1).then(|| &boxes[0]))
+                self.coords(&r, one_box(boxes))
             };
             let bad = placed.is_none();
             self.met.entry(s.name.clone()).or_default().push(Met {
@@ -927,6 +973,9 @@ fn reached(w: &mut Defs, x: &DefInfo) -> R<Rc<Vec<Expr>>> {
         }
         Ok(())
     }
+    if x.rank > 0 {
+        return Ok(Rc::default()); // an array definition is evaluated as it is
+    }
     if let Some(hit) = w.reach.get(&x.name) {
         return Ok(hit.clone());
     }
@@ -943,6 +992,14 @@ fn node_params(params: &[String], n: usize) -> Vec<String> {
     (1..=n)
         .map(|k| fresh(&mut taken, &format!("_n{k}"), "_"))
         .collect()
+}
+
+/// The names of the stencil nodes scalar definition `x` reads: clear of its
+/// parameters and of the index names of its body, under which it may read one.
+fn on_params(x: &DefInfo, n: usize) -> Vec<String> {
+    let mut clear = x.params.clone();
+    clear.extend(index_names(&x.body));
+    node_params(&clear, n)
 }
 
 /// A reference to derived definition `z`, its parameters bound from `b`.
@@ -974,10 +1031,7 @@ fn on_nodes(w: &mut Defs, x: &DefInfo) -> R<Rc<DefInfo>> {
         let mut b = ref_node(&out)
             .and_then(|m| m.bindings.clone())
             .unwrap_or_default();
-        for (q, o) in node_params(&y.params, inner.len())
-            .into_iter()
-            .zip(inner.iter())
-        {
+        for (q, o) in on_params(&y, inner.len()).into_iter().zip(inner.iter()) {
             let o = subst_names(o, n.bindings.as_ref().unwrap_or(&empty));
             b.insert(q, Expr::Variable(of[&skey(&o)].clone()));
         }
@@ -991,7 +1045,7 @@ fn on_nodes(w: &mut Defs, x: &DefInfo) -> R<Rc<DefInfo>> {
     if let Some(d) = l.written(&name) {
         return Ok(d);
     }
-    let ps = node_params(&x.params, occ.len());
+    let ps = on_params(x, occ.len());
     let of: HashMap<String, String> = occ.iter().map(skey).zip(ps.iter().cloned()).collect();
     let body = write(w, &of, &x.body)?;
     let all: Vec<String> = x.params.iter().chain(&ps).cloned().collect();
@@ -1053,8 +1107,15 @@ fn build_sweep_def(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Swept>>
         if !r.is_empty() {
             let rkey = (k + 1).to_string();
             let cells = [r.cells.clone()];
-            let contracted = r.ranges().len() > r.out().len();
-            w.meet(r.value(), &env, &cells, ("", &rkey), contracted)?;
+            let ranges = r.ranges();
+            // a filter that reads an index may keep the body from cells it
+            // cannot be evaluated at
+            let some = ranges.len() > r.out().len()
+                || r.node().filter.as_ref().is_some_and(|f| {
+                    let reads = free_variables(f);
+                    ranges.iter().any(|n| reads.contains(n))
+                });
+            w.meet(r.value(), &env, &cells, ("", &rkey), some)?;
             if let Some(f) = &r.node().filter {
                 w.meet(f, &env, &cells, ("", &rkey), true)?;
             }
@@ -1088,6 +1149,8 @@ fn build_sweep_def(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Swept>>
                 .insert(n.clone());
         }
     }
+    // the definitions the arguments of each stencil node's references hold
+    let mut held: HashMap<String, HashSet<String>> = HashMap::new();
     for n in kahn(&callers, &deps)? {
         let Some(met) = w.met.get(&n).cloned() else {
             continue;
@@ -1097,10 +1160,18 @@ fn build_sweep_def(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Swept>>
             let (classes, shared) = w.classes(&met);
             // a value a stencil node reads more than once is one too
             let part = part_of(&n).is_some() && !l.is_source(&n);
+            let mut rs = Vec::new();
+            for o in &met {
+                for (_, b) in ref_node(&o.r).into_iter().flat_map(sorted_bindings) {
+                    all_refs(b, &mut rs);
+                }
+            }
+            held.insert(n.clone(), rs.into_iter().collect());
             if (shared || part)
                 && classes
                     .values()
                     .any(|ks| ks[0].at.iter().any(Option::is_none))
+                && !loops(&n, &w.defs.nodes, &deps, &held)
             {
                 w.defs.nodes.insert(n.clone());
                 let s = w.defs.read(&n)?;
@@ -1130,6 +1201,31 @@ fn build_sweep_def(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Swept>>
     write_sweep(w, sk, &regs, &row_envs).map(Some)
 }
 
+/// Whether the array of `n` would read itself: through its arguments, or
+/// through another stencil node's body or arguments (`held`: the definitions
+/// the arguments of a stencil node's references hold).
+fn loops(
+    n: &str,
+    nodes: &BTreeSet<String>,
+    deps: &HashMap<String, HashSet<String>>,
+    held: &HashMap<String, HashSet<String>>,
+) -> bool {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut todo: Vec<&str> = deps[n].iter().chain(&held[n]).map(String::as_str).collect();
+    while let Some(x) = todo.pop() {
+        if x == n {
+            return true;
+        }
+        if seen.insert(x) {
+            todo.extend(deps[x].iter().map(String::as_str));
+            if nodes.contains(x) {
+                todo.extend(held[x].iter().map(String::as_str));
+            }
+        }
+    }
+    false
+}
+
 /// What the definitions are written with: the walk, and per stencil node its
 /// parameter and its array's dimensions.
 struct Writer<'a> {
@@ -1139,11 +1235,11 @@ struct Writer<'a> {
 }
 
 /// A reader of stencil nodes: its index names, each `coordinate = index - s`,
-/// and a coordinate it reads at.
+/// and the cells it reads at.
 struct Reader<'r> {
     s: &'r [i64],
     name: &'r dyn Fn(usize) -> String,
-    at: Vec<i64>,
+    cells: &'r [CellBox],
 }
 
 impl Writer<'_> {
@@ -1157,12 +1253,13 @@ impl Writer<'_> {
         };
         if self.w.defs.nodes.contains(node_name(n)) {
             let (base, z) = self.w.based(e);
+            let at = &r.cells[0];
             let k = self.w.classes[node_name(n)][&skey(&z)]
                 .iter()
                 .find(|k| {
                     k.cells.iter().any(|c| {
                         (0..self.w.n).all(|d| {
-                            base[d].is_none_or(|b| c[d].0 <= r.at[d] + b && r.at[d] + b <= c[d].1)
+                            base[d].is_none_or(|b| c[d].0 <= at[d].0 + b && at[d].0 + b <= c[d].1)
                         })
                     })
                 })
@@ -1194,13 +1291,10 @@ impl Writer<'_> {
         let mut b = ref_node(&out)
             .and_then(|m| m.bindings.clone())
             .unwrap_or_default();
-        for (q, o) in node_params(&x.params, inner.len())
-            .into_iter()
-            .zip(inner.iter())
-        {
+        for (q, o) in on_params(x, inner.len()).into_iter().zip(inner.iter()) {
             let o = self
                 .w
-                .coords(&subst_names(o, args), None)
+                .coords(&subst_names(o, args), one_box(r.cells))
                 .expect("a stencil node's reference has placeable arguments");
             b.insert(q, self.put(&o, r)?);
         }
@@ -1224,7 +1318,7 @@ impl Writer<'_> {
                 let r = Reader {
                     s: &zero,
                     name: &name,
-                    at: reg.cells.iter().map(|c| c.0).collect(),
+                    cells: std::slice::from_ref(&reg.cells),
                 };
                 let y = self
                     .w
@@ -1266,7 +1360,10 @@ fn write_sweep(
     let (l, d, rank) = (w.l, w.d, w.n);
     let tag = shape_tag(sk);
     let names: Vec<String> = w.defs.nodes.iter().cloned().collect();
-    let params = node_params(&d.params, names.len());
+    // clear of the regions' index names too: a node is read under them
+    let mut clear = d.params.clone();
+    clear.extend(regs.iter().flatten().flat_map(|r| index_names(&r.x)));
+    let params = node_params(&clear, names.len());
     let par: HashMap<String, String> = names.iter().cloned().zip(params.iter().cloned()).collect();
     let mut dims = HashMap::new();
     let mut exts = HashMap::new();
@@ -1294,7 +1391,7 @@ fn write_sweep(
             let r = Reader {
                 s: &sh,
                 name: &name,
-                at: k.cells[0].iter().map(|c| c.0).collect(),
+                cells: &k.cells,
             };
             let args = ref_node(&k.r)
                 .and_then(|m| m.bindings.clone())
@@ -1387,7 +1484,9 @@ fn write_sweep(
             v
         } else if r.is_faq() && is_ref(&v) {
             let name = format!("{}.swept{}@{tag}", d.name, k + 1);
-            let ps = used_params(&y, &allp);
+            let inds = index_names(&y);
+            let mut ps = used_params(&y, &allp);
+            ps.retain(|p| !inds.contains(p));
             let what = format!("region {} of {} with its stencil nodes read", k + 1, d.name);
             l.register_derived(&name, ps.clone(), y, &what)?;
             l.ref_expr(&name, &ps)
@@ -1480,12 +1579,22 @@ pub(crate) fn stencil_def(l: &RefLayer, name: &str) -> R<bool> {
 // ── the system written through its stencil nodes (§9.3) ─────────────────────
 
 /// `e` with each reference of `map` (by canonical JSON) replaced, outside
-/// every reference's bindings.
-fn replace_refs(e: &Expr, map: &HashMap<String, Expr>) -> Expr {
+/// every reference's bindings; one read cell by cell as `cell` has it, when it
+/// does.
+fn replace_refs(e: &Expr, map: &HashMap<String, Expr>, cell: &HashMap<String, Expr>) -> Expr {
     if is_ref(e) {
         return map.get(&skey(e)).cloned().unwrap_or_else(|| e.clone());
     }
-    map_children_shared(e, &mut |c| replace_refs(c, map))
+    if let Expr::Operator(n) = e {
+        if let Some(a) = n.args.first().filter(|a| n.op == "index" && is_ref(a)) {
+            if let Some(v) = cell.get(&skey(a)) {
+                let mut ix = vec![v.clone()];
+                ix.extend(n.args[1..].iter().map(|c| replace_refs(c, map, cell)));
+                return op("index", ix);
+            }
+        }
+    }
+    map_children_shared(e, &mut |c| replace_refs(c, map, cell))
 }
 
 fn is_ic(eq: &Equation) -> bool {
@@ -1555,7 +1664,7 @@ pub(crate) fn stencil_view<'a>(
         for eq in sv.equations.iter().filter(|eq| !is_ic(eq)) {
             read_by_cell(&eq.rhs, &mut celled);
         }
-        let mut repl = HashMap::new();
+        let (mut repl, mut cell) = (HashMap::new(), HashMap::new());
         let mut count: HashMap<String, usize> = HashMap::new();
         let mut extra = Vec::new();
         for ((dn, key), (r, w, scope)) in found {
@@ -1578,7 +1687,7 @@ pub(crate) fn stencil_view<'a>(
             for x in &w.nodes {
                 store(b[&x.param].clone(), bound_ref(l, &*l.def(&x.def)?, &b));
             }
-            let mut at = bound_ref(l, &*l.def(&w.def)?, &b);
+            let at = bound_ref(l, &*l.def(&w.def)?, &b);
             if celled.contains(&key) {
                 let local = format!("{dn}_value{c}").replace('.', "_");
                 let nm = fresh(&mut taken, &format!("{scope}{local}"), "_");
@@ -1587,13 +1696,14 @@ pub(crate) fn stencil_view<'a>(
                 let (ext, _) = l.ref_extents(&*l.def(&dn)?, bs.unwrap_or(&empty), ctx)?;
                 variables.insert(nm.clone(), declared(&mut index_sets, &ext)?);
                 let read = Expr::Variable(nm);
-                store(read.clone(), std::mem::replace(&mut at, read));
+                store(read.clone(), at.clone());
+                cell.insert(key.clone(), read);
             }
             repl.insert(key, at);
         }
         let mut equations: Vec<Equation> = sv.equations.to_vec();
         for eq in equations.iter_mut().filter(|eq| !is_ic(eq)) {
-            eq.rhs = replace_refs(&eq.rhs, &repl);
+            eq.rhs = replace_refs(&eq.rhs, &repl, &cell);
         }
         equations.extend(extra);
         Ok(Some(SysView {

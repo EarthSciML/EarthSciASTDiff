@@ -134,8 +134,9 @@ end
 # operator over [x, y] with boundary regions, a ghost line and clamped cells,
 # used by two states; a WENO operator whose scalar definitions read the
 # array at the cell index bound to them; and one whose reconstruction is a flat
-# body that computes its smoothness indicators and weights many times
-for name in ("shared_stencil", "indexed_stencil", "repeated_values"), wrt in (:states, :parameters)
+# body that computes its smoothness indicators and weights many times; and
+# stencils whose names and references the sweep must keep apart
+for name in ("shared_stencil", "indexed_stencil", "repeated_values", "scoped_stencils"), wrt in (:states, :parameters)
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     tag = wrt == :states ? "" : ".$wrt"
     path = joinpath(root, "tests", "goldens", "$name$tag.vjp.evaldoc.json")

@@ -63,7 +63,7 @@ _dim_of(n::String) = parse(Int, chopprefix(n, "§"))
 # `e` as `name + c` (`("", c)` for an integer constant), or `nothing`.
 function _affine(e)
     e isa IntExpr && return ("", Int(e.value))
-    e isa NumExpr && return isinteger(e.value) ? ("", Int(e.value)) : nothing
+    e isa NumExpr && return isinteger(e.value) && abs(e.value) < 2.0^53 ? ("", Int(e.value)) : nothing
     e isa VarExpr && return (e.name, 0)
     e isa OpExpr && e.op in ("+", "-") && !isempty(e.args) || return nothing
     n, c = "", 0
@@ -243,12 +243,26 @@ function _sweep_regions(L::RefLayer, D::_DefInfo, sk)
         all(o -> o isa AbstractString, oidx) && !any(_singleton_dims(oidx)) && length(oidx) == D.rank || return nothing
         ranges = something(x.ranges, Dict{String, Any}())
         all(o -> haskey(ranges, String(o)), oidx) || return nothing
-        # An FAQ index would capture the enclosing name in the body or filter.
-        for (p, b) in env
-            !haskey(ranges, p) && b isa VarExpr && haskey(ranges, b.name) && return nothing
-        end
+        inds = _index_names(x)
+        any(b -> b isa VarExpr && b.name in inds, values(_reads(x, env))) && return nothing
         box = _Box([_range_of(ranges[String(o)], ctx) for o in oidx])
         push!(out, (box, x, env))
+    end
+    return out
+end
+
+# The index names of `e` and of every array or reduction inside it.
+_index_names(e::ASTExpr) = _bound_names!(Set{String}(), e)
+
+# The arguments `env` binds the parameters `e` reads to. One bound to a name
+# that is also an index of `e` or inside it cannot be written there: the index
+# would capture it, or stand beside a parameter of its own name.
+function _reads(e::ASTExpr, env::AbstractDict, bound::Vector{String} = String[], out = Dict{String, ASTExpr}())
+    if e isa VarExpr
+        e.name in bound || !haskey(env, e.name) || (out[e.name] = env[e.name])
+    elseif e isa OpExpr
+        e.op == "faq" && (bound = vcat(bound, _binders(e)))
+        foreach(c -> _reads(c, env, bound, out), _native_children(e))
     end
     return out
 end
@@ -306,9 +320,11 @@ function _coords(W::_SweepWalk, e::ASTExpr, box)
     return ok ? out : nothing
 end
 
+_one_box(boxes) = length(boxes) == 1 ? boxes[1] : nothing
+
 # Meet the references of `e` (a body read under `env`, evaluated at the cells
-# `boxes` of `reader`). `bad`: under a branch of an `ifelse`, or inside an
-# array or a reduction of its own.
+# `boxes` of `reader`). `bad`: under a branch of an `ifelse`, inside an
+# array or a reduction of its own, or not evaluated at every cell.
 function _meet!(W::_SweepWalk, e, env, boxes, reader, rkey, bad::Bool)
     e isa OpExpr || return
     if _is_ref(e)
@@ -319,7 +335,7 @@ function _meet!(W::_SweepWalk, e, env, boxes, reader, rkey, bad::Bool)
         S.rank > 0 && return
         r = _subst_names(e, env)::OpExpr
         if !bad && isempty(S.structural)
-            c = _coords(W, r, length(boxes) == 1 ? boxes[1] : nothing)
+            c = _coords(W, r, _one_box(boxes))
             c === nothing || (push!(get!(W.occ, e.name, _Occ1[]), _Occ1(reader, rkey, boxes, c, false)); return)
         end
         push!(get!(W.occ, e.name, _Occ1[]), _Occ1(reader, rkey, boxes, r, true))
@@ -475,6 +491,7 @@ end
 # one, over X's parameters, each once, in the code-point order of their
 # canonical JSON.
 function _reached_nodes!(W::_SweepWalk, X::_DefInfo)
+    X.rank > 0 && return OpExpr[]     # an array definition is evaluated as it is
     memo, nodes = W.reach, W.nodes
     hit = get(memo, X.name, nothing)
     hit === nothing || return hit
@@ -508,7 +525,7 @@ function _on_nodes!(W::_SweepWalk, X::_DefInfo)
     name = X.name * ".on@" * join(names, ",")
     d = get(L.defs, name, nothing)
     d === nothing || return d
-    ps = _node_params(X.params, length(occ))
+    ps = _node_params(X, length(occ))
     of = Dict{String, String}(skey(r) => ps[k] for (k, r) in enumerate(occ))
     function f(e::ASTExpr)
         e isa OpExpr || return e
@@ -520,13 +537,17 @@ function _on_nodes!(W::_SweepWalk, X::_DefInfo)
         isempty(inner) && return EarthSciAST.reconstruct(e; bindings = b)
         Z = _on_nodes!(W, Y)
         for (k, o) in enumerate(inner)
-            b[_node_params(Y.params, length(inner))[k]] = VarExpr(of[skey(_subst_names(o, e.bindings))])
+            b[_node_params(Y, length(inner))[k]] = VarExpr(of[skey(_subst_names(o, e.bindings))])
         end
         return _ref_node(L, Z.name, Dict{String, ASTExpr}(p => b[p] for p in Z.params))
     end
     body = f(X.body)
     return _register_derived!(L, name, _used_params(body, vcat(X.params, ps)), body, "$(X.name) at given $(join(names, ", "))")
 end
+
+# The names of the stencil nodes scalar definition `X` reads: clear of its
+# parameters and of the index names of its body, under which it may read one.
+_node_params(X::_DefInfo, n::Int) = _node_params(union(X.params, _index_names(X.body)), n)
 
 function _node_params(params::Vector{String}, n::Int)
     taken = Set{String}(params)
@@ -563,8 +584,13 @@ function _build_sweep_def!(L::RefLayer, D::_DefInfo, sk)
         push!(rowenvs, rowenv)
         merge!(e2, rowenv)
         any(((lo, hi),) -> lo > hi, box) && continue
-        contracted = x.op == "faq" && length(x.ranges) > length(x.output_idx)
-        _meet!(W, value(x), e2, _Box[box], "", string(k), contracted)
+        # a filter that reads an index may keep the body from cells it cannot
+        # be evaluated at
+        some = x.op == "faq" && (
+            length(x.ranges) > length(x.output_idx) ||
+                (x.filter !== nothing && any(n -> haskey(x.ranges, n), free_variables(x.filter)))
+        )
+        _meet!(W, value(x), e2, _Box[box], "", string(k), some)
         x.filter === nothing || _meet!(W, x.filter, e2, _Box[box], "", string(k), true)
     end
     # callers before the definitions they reference, so that every reference
@@ -587,6 +613,22 @@ function _build_sweep_def!(L::RefLayer, D::_DefInfo, sk)
     for (n, ds) in deps, d in ds
         push!(callers[d], n)
     end
+    # the definitions the arguments of each stencil node's references hold
+    held = Dict{String, Set{String}}()
+    # Whether the array of `n` would read itself: through its arguments, or
+    # through another stencil node's body or arguments
+    function loops(n)
+        seen, todo = Set{String}(), collect(union(deps[n], held[n]))
+        while !isempty(todo)
+            x = pop!(todo)
+            x == n && return true
+            x in seen && continue
+            push!(seen, x)
+            append!(todo, deps[x])
+            x in W.nodes && append!(todo, held[x])
+        end
+        return false
+    end
     for n in _kahn(callers, deps)
         occs = get(W.occ, n, nothing)
         occs === nothing && continue
@@ -596,7 +638,11 @@ function _build_sweep_def!(L::RefLayer, D::_DefInfo, sk)
             cls, shared = _classes(W, occs)
             # a value a stencil node reads more than once is one too
             part = S.derived && occursin(_PART_NAME, n)
-            if (shared || part) && any(Ks -> any(isnothing, Ks[1].at), values(cls))
+            held[n] = Set{String}()
+            for o in occs, b in values(o.ref.bindings)
+                _foreach_ref(r -> push!(held[n], r.name), b)
+            end
+            if (shared || part) && any(Ks -> any(isnothing, Ks[1].at), values(cls)) && !loops(n)
                 push!(W.nodes, n)
                 W.classes[n] = cls
                 for (k, Ks) in cls, (i, K) in enumerate(Ks)
@@ -617,19 +663,22 @@ function _write_sweep!(W::_SweepWalk, sk, regs, rowenvs)
     L, D = W.L, W.D
     tag = _shape_tag(D, sk)
     names = sort!(collect(W.nodes))
-    par = Dict{String, String}(zip(names, _node_params(D.params, length(names))))
+    # clear of the regions' index names too: a node is read under them
+    inds = mapreduce(r -> r === nothing ? Set{String}() : _index_names(r[2]), union, regs; init = Set{String}())
+    par = Dict{String, String}(zip(names, _node_params(union(D.params, inds), length(names))))
     dims = Dict{String, Vector{Int}}()
     ext = Dict{String, Vector{Int}}()
     for n in names
         dims[n], ext[n] = _place!(W, W.classes[n], _def!(L, n))
     end
     # A reference over the coordinates, written for a reader whose index names
-    # are `name` at `coordinate = index - s`; `at` is a coordinate it reads at.
-    function put(e::ASTExpr, s, name, at)
+    # are `name` at `coordinate = index - s`; `boxes` are the cells it reads at.
+    function put(e::ASTExpr, s, name, boxes)
         (e isa OpExpr && _coord_at(e) === nothing) || return _move(e, s, name)
-        _is_ref(e) || return map_children(c -> put(c, s, name, at), e)
+        _is_ref(e) || return map_children(c -> put(c, s, name, boxes), e)
         if e.name in W.nodes
             base, r = _based(e, W.n)
+            at = Int[lo for (lo, _) in boxes[1]]
             cell = _Box([base[d] === nothing ? (0, 0) : (at[d] + base[d], at[d] + base[d]) for d in 1:W.n])
             K = only(
                 K for K in W.classes[e.name][skey(r)]
@@ -643,15 +692,15 @@ function _write_sweep!(W::_SweepWalk, sk, regs, rowenvs)
         end
         X = _read_def!(W, e.name)
         inner = _reached_nodes!(W, X)
-        b = Dict{String, ASTExpr}(p => put(x, s, name, at) for (p, x) in e.bindings)
+        b = Dict{String, ASTExpr}(p => put(x, s, name, boxes) for (p, x) in e.bindings)
         isempty(inner) && return EarthSciAST.reconstruct(e; bindings = b)
-        return on(X, inner, e.bindings, b, s, name, at)
+        return on(X, inner, e.bindings, b, s, name, boxes)
     end
-    function on(X, inner, args, b, s, name, at)
+    function on(X, inner, args, b, s, name, boxes)
         Z = _on_nodes!(W, X)
-        ps = _node_params(X.params, length(inner))
+        ps = _node_params(X, length(inner))
         for (k, o) in enumerate(inner)
-            b[ps[k]] = put(_coords(W, _subst_names(o, args), nothing), s, name, at)
+            b[ps[k]] = put(_coords(W, _subst_names(o, args), _one_box(boxes)), s, name, boxes)
         end
         return _ref_node(L, Z.name, Dict{String, ASTExpr}(p => b[p] for p in Z.params))
     end
@@ -667,10 +716,9 @@ function _write_sweep!(W::_SweepWalk, sk, regs, rowenvs)
         for Ks in values(W.classes[n]), K in Ks
             s = Int[-K.shift[d] for d in 1:W.n]
             nm(d) = idx[d]
-            at = Int[lo for (lo, _) in K.cells[1]]
-            b = Dict{String, ASTExpr}(p => put(x, s, nm, at) for (p, x) in K.ref.bindings)
+            b = Dict{String, ASTExpr}(p => put(x, s, nm, K.cells) for (p, x) in K.ref.bindings)
             inner = _reached_nodes!(W, S)
-            v = isempty(inner) ? _ref_node(L, n, b) : on(S, inner, K.ref.bindings, b, s, nm, at)
+            v = isempty(inner) ? _ref_node(L, n, b) : on(S, inner, K.ref.bindings, b, s, nm, K.cells)
             append!(get!(() -> (v, _Box[]), vals, skey(v))[2], (_moved(c, K.shift)[ds] for c in K.cells))
         end
         parts = Tuple{_Box, ASTExpr}[(c, v) for (v, cs) in values(vals) for c in _disjoint(cs)]
@@ -717,7 +765,7 @@ function _write_sweep!(W::_SweepWalk, sk, regs, rowenvs)
             hit = e.name in W.nodes || !isempty(_reached_nodes!(W, _read_def!(W, e.name)))
             hit || return EarthSciAST.reconstruct(e; bindings = Dict{String, ASTExpr}(p => f(b) for (p, b) in e.bindings))
             changed = true
-            y = put(_coords(W, _subst_names(e, rowenvs[k]), box), zero_s, d -> rnames[d], Int[lo for (lo, _) in box])
+            y = put(_coords(W, _subst_names(e, rowenvs[k]), box), zero_s, d -> rnames[d], _Box[box])
             return isfaq ? y : _at_cell(y, box)
         end
         # D's parameter names for the region definition's, then the nodes read
@@ -734,7 +782,8 @@ function _write_sweep!(W::_SweepWalk, sk, regs, rowenvs)
             push!(out, v)
         elseif x !== v
             name = D.name * ".swept" * string(k) * "@" * tag
-            ps = _used_params(y, allp)
+            inds = _index_names(y)
+            ps = filter(p -> !(p in inds), _used_params(y, allp))
             _register_derived!(L, name, ps, y, "region $k of $(D.name) with its stencil nodes read")
             push!(out, _ref_node(L, name, _identity_bindings(ps)))
         else
@@ -780,11 +829,15 @@ end
 # ── the system written through its stencil nodes (§9.3) ─────────────────────
 
 # `e` with each reference of `map` (by `skey`) replaced, outside every
-# reference's bindings.
-function _replace_refs(e::ASTExpr, map::Dict{String, ASTExpr})
+# reference's bindings; one read cell by cell as `cell` has it, when it does.
+function _replace_refs(e::ASTExpr, map::Dict{String, ASTExpr}, cell::Dict{String, ASTExpr})
     e isa OpExpr || return e
     _is_ref(e) && return get(map, skey(e), e)
-    return map_children(c -> _replace_refs(c, map), e)
+    if e.op == "index" && _is_ref(e.args[1])
+        v = get(cell, skey(e.args[1]), nothing)
+        v === nothing || return OpExpr("index", ASTExpr[v; [_replace_refs(c, map, cell) for c in e.args[2:end]]])
+    end
+    return map_children(c -> _replace_refs(c, map, cell), e)
 end
 
 # `sv` with each array reference that has stencil nodes (§3.6) and may be a use
@@ -840,7 +893,7 @@ function _stencil_view(sv::SysView, wrt::Symbol, forcing, info)
             variables[nm] = EarthSciAST.ModelVariable(EarthSciAST.UnknownVariable; shape = shape)
             return
         end
-        repl = Dict{String, ASTExpr}()
+        repl, cell = Dict{String, ASTExpr}(), Dict{String, ASTExpr}()
         count = Dict{String, Int}()
         extra = Any[]
         for (k, (r, w, scope)) in sort!(collect(found); by = ((k, (r, _, _)),) -> (r.name, k))
@@ -860,12 +913,12 @@ function _stencil_view(sv::SysView, wrt::Symbol, forcing, info)
                 nm = _fresh!(taken, scope * replace("$(r.name)_value$(c)", '.' => '_'), "_")
                 declare(nm, _ref_extents(L, _def!(L, r.name), r.bindings, ctx)[1])
                 push!(extra, EarthSciAST.Equation(VarExpr(nm), repl[k]))
-                repl[k] = VarExpr(nm)
+                cell[k] = VarExpr(nm)
             end
         end
         for (i, eq) in enumerate(equations)
             eq.lhs isa OpExpr && eq.lhs.op == "ic" && continue
-            rhs = _replace_refs(eq.rhs, repl)
+            rhs = _replace_refs(eq.rhs, repl, cell)
             rhs === eq.rhs || (equations[i] = EarthSciAST.Equation(eq.lhs, rhs; _comment = eq._comment))
         end
         return SysView(
