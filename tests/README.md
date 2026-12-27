@@ -327,16 +327,6 @@ Cross-language test surface for EarthSciASTDiff (mirrors EarthSciAST's
     without the rule. Goldens as for `guarded_partials`, and the pair
     (states, states) of the first and the third; the values are checked against a Jacobian
     written by hand (Rust) and ForwardDiff (Julia)
-  - `whole_array_read.esm`, `whole_array_read_refs.esm` — a whole-array
-    expression read at a cell, `index(A, i…)` with the site in `A` (spec
-    §3.2, EarthSciASTDiff#141): an observed defined by a reference to a
-    scalar definition of a scalar state (`q = double(x = h)`, `D(x) = q[i]`,
-    coefficient `2`), and elementwise expressions written in place whose
-    operands are scalars and arrays of different ranks and axis orders; and
-    references that read an array argument whole, or an array argument by
-    value, whose coefficients are named intermediates. Goldens: bands and
-    structure-only bands. Python and Rust check the values against the closed
-    form, Julia against ForwardDiff
   - `index_named_as_name.esm`, `index_over_equation.esm` — loop symbols
     spelled like another name (spec §3.6 "Names of indices"). In the first,
     three definitions bind an index named like one of their parameters, where
@@ -353,6 +343,16 @@ Cross-language test surface for EarthSciASTDiff (mirrors EarthSciAST's
     fills an `output_idx`. Goldens: bands, structure-only bands, the `Jv`
     and the `Jᵀλ` document. Every binding checks the values against the closed
     form
+  - `whole_array_read.esm`, `whole_array_read_refs.esm` — a whole-array
+    expression read at a cell, `index(A, i…)` with the site in `A` (spec
+    §3.2, EarthSciASTDiff#141): an observed defined by a reference to a
+    scalar definition of a scalar state (`q = double(x = h)`, `D(x) = q[i]`,
+    coefficient `2`), and elementwise expressions written in place whose
+    operands are scalars and arrays of different ranks and axis orders; and
+    references that read an array argument whole, or an array argument by
+    value, whose coefficients are named intermediates. Goldens: bands and
+    structure-only bands. Python and Rust check the values against the closed
+    form, Julia against ForwardDiff
   - `recurrence_sweep.esm` — causal recurrences (spec §4.5, §9.7): a Thomas
     solve per column (forward elimination, forward substitution, back
     substitution on the REVERSED axis: dense lines), a lag-2 recurrence with
