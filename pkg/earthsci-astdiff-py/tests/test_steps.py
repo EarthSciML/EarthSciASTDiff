@@ -3,6 +3,7 @@ Structure-only passes compose; a chain with many paths stays linear, and the
 time companions align elementwise operands by index set."""
 
 import json
+from itertools import pairwise
 
 import earthsci_ast as ea
 import pytest
@@ -195,7 +196,7 @@ def test_partial_visits_dependency_chain_once(monkeypatch):
 
     monkeypatch.setattr(steps, "free_variables", lambda e: CountedNames(original(e)))
     names = [f"i{k}" for k in range(20)]
-    guards = [steps.op("==", a, b) for a, b in zip(names, names[1:])]
+    guards = [steps.op("==", a, b) for a, b in pairwise(names)]
     guards.append(steps.op("index", "active", names[-1]))
     leaf = steps.op("log", "z")
     gated = steps._under([(c, True) for c in guards], leaf, dict.fromkeys(names, (1, 2)))
