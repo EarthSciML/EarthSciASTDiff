@@ -54,6 +54,9 @@ end
             "elementwise_quotient",
             "faq_elementwise",
             "guarded_partials",
+            "narrow_step",
+            "narrow_step_bypassed",
+            "narrow_step_shared",
         )
         file = fixture("$name.esm")
         entries = jacobian_bands(file, first(keys(file.models)))

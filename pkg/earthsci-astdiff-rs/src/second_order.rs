@@ -274,17 +274,21 @@ fn pair_steps_bands(
     for r in &recs {
         nr.remove(&r.name);
     }
+    let tset: HashSet<String> = t2.iter().cloned().collect();
+    let scalars = crate::jacobian::declared_scalars(sv, obs);
+    // the narrow steps of the second axis's own pass, so that an observed's
+    // intermediates are the same ones
+    let narrow = crate::steps::narrow_steps(sv, ctx, &nr, &tset, &scalars)?;
     nr.extend(inter.iter().map(|(k, v)| (k.clone(), v.clone())));
     let mut rank = obs.clone();
     rank.extend(inter);
-    let tset: HashSet<String> = t2.iter().cloned().collect();
     let letter = match a2 {
         Wrt::States => "u",
         Wrt::Parameters => "p",
         _ => "f",
     };
-    let scalars = crate::jacobian::declared_scalars(sv, obs);
     let mut st = crate::steps::steps_setup(sv, ctx, nr, &tset, &scalars, true, letter)?;
+    st.narrow = narrow;
     let sctx = st.ctx.clone();
     let mut out = Vec::new();
     for en in e1 {
@@ -311,15 +315,18 @@ fn pair_steps_bands(
             .collect();
         xs.sort();
         let mut bycol: HashMap<String, Vec<Band>> = HashMap::new();
-        for x in &xs {
-            let occ = RefCell::new(OccIndex::new(x));
-            let mut sm = SimpMemo::default();
-            let bs = coef_bands(&b0, x, &sctx, &occ, &mut sm)?;
-            if st.targets.contains(x) {
-                bycol.entry(x.clone()).or_default().extend(bs);
-                continue;
-            }
-            let inner = crate::steps::steps_composed(&mut st, x)?;
+        // the bands `bs` onto observed `x` (their first `n` column indices
+        // the first axis's) composed with `x`'s own: onto the targets a narrow
+        // step `x` ends (`ended`), or onto the other columns
+        let through = |st: &mut crate::steps::Steps,
+                       x: &str,
+                       bs: Vec<Band>,
+                       ended: bool,
+                       bycol: &mut HashMap<String, Vec<Band>>|
+         -> R<()> {
+            let mut inner = crate::steps::steps_composed(st, x)?;
+            let ends = st.narrow.get(x);
+            inner.retain(|e| ends.is_some_and(|t| t.contains(&e.v)) == ended);
             let outer: Vec<Band> = bs
                 .into_iter()
                 .map(|mut y| {
@@ -343,6 +350,29 @@ fn pair_steps_bands(
                         .or_default()
                         .push(crate::steps::steps_sum_free(&z, true));
                 }
+            }
+            Ok(())
+        };
+        for x in &xs {
+            let occ = RefCell::new(OccIndex::new(x));
+            let mut sm = SimpMemo::default();
+            let bs = coef_bands(&b0, x, &sctx, &occ, &mut sm)?;
+            if st.targets.contains(x) {
+                bycol.entry(x.clone()).or_default().extend(bs);
+                continue;
+            }
+            if st.narrow.contains_key(x) {
+                bycol.entry(x.clone()).or_default().extend(bs.clone());
+            }
+            through(&mut st, x, bs, false, &mut bycol)?;
+        }
+        // the bands onto a narrow step pass through it to its targets (§4.6)
+        let mut narrow: Vec<String> = st.narrow.keys().cloned().collect();
+        narrow.sort();
+        for x in narrow {
+            if let Some(bs) = bycol.remove(&x) {
+                let bs = merge_bands(crate::steps::steps_combine(bs, true));
+                through(&mut st, &x, bs, true, &mut bycol)?;
             }
         }
         let mut ws: Vec<&String> = bycol.keys().collect();

@@ -185,6 +185,24 @@ end
     end
 end
 
+@testset "named steps: an array every path passes is a narrow step" begin
+    for (name, cut) in (("narrow_step", true), ("narrow_step_bypassed", false), ("narrow_step_shared", true))
+        file = fixture("$name.esm")
+        sv = sysview(file, "M")
+        inters = EarthSciASTDiff._intermediates(sv, jacobian_bands(sv))
+        # `act` is read over the two ion amounts, not the five salts
+        ext = [maximum(r[2] for r in values(x[3].ranges) if r isa AbstractVector; init = 0) for x in inters if x[2] == "act"]
+        @test !isempty(ext)
+        @test (maximum(ext) < 5) == cut
+        # the other path (`pull`, one salt per row) and the tendency's own
+        # salt keep their bands
+        bkw = (compiler = :interpreter,)
+        f!, u, p, _, _ = tw_build(file; bkw...)
+        res = doc_jacobian(file; u = u, p = p, build_kwargs = bkw)
+        @test Matrix(res.J) ≈ Matrix(ad_jacobian(f!, u, p, 0.0)) rtol = 1.0e-12
+    end
+end
+
 @testset "named steps: direct partials avoid padding $region" for (region, row_lo, j_lo) in (
         ("contraction windows", 1, 15),
         ("clipped rows", 15, 1),
@@ -226,4 +244,15 @@ end
     u["M.x"] = 1.0
     J, _ = flat_band_jacobian(EarthSciAST.flatten(file); u)
     @test all(i -> J[("M.y[$i]", "M.x")] ≈ (17 - j_lo) * exp(1), row_lo:16)
+end
+
+@testset "direct product steps skip narrow discovery" begin
+    sv = sysview(fixture("narrow_step.esm"), "M")
+    info = EarthSciASTDiff._rec_info(sv)
+    product = EarthSciASTDiff._product_steps(sv, :states, nothing, info)
+    @test isempty(product.narrow)
+    composed = EarthSciASTDiff._steps_pass(
+        sv, info.ctx, info.obs, info.recs, :states, nothing, ["salt"], product.scalars, true
+    )
+    @test composed.narrow == Dict("ion" => Set(["salt"]))
 end

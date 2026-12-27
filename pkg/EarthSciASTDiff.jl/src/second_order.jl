@@ -146,9 +146,13 @@ function _pair_steps_bands(sv::SysView, a1::Symbol, a2::Symbol, forcing, memo, t
     )
     rn = Set{String}(r.name for r in info.recs)
     obs = Dict{String, ASTExpr}(k => v for (k, v) in info.obs if !(k in rn))
+    scalars = _declared_scalars(sv, info.obs)
+    # the narrow steps of the second axis's own pass, so that an observed's
+    # intermediates are the same ones
+    narrow = _narrow_steps(sv, info.ctx, obs, t2, scalars)
     merge!(obs, inter)
     st = _steps_setup(
-        sv, info.ctx, obs, t2, _declared_scalars(sv, info.obs), true; letter = _STEP_LETTER[a2]
+        sv, info.ctx, obs, t2, scalars, true; letter = _STEP_LETTER[a2], narrow = narrow
     )
     ctx = st.ctx
     out = JacEntry2[]
@@ -163,20 +167,30 @@ function _pair_steps_bands(sv::SysView, a1::Symbol, a2::Symbol, forcing, memo, t
         end
         b0 = _rebuild(b; coef = coef)
         bycol = Dict{String, Vector{Band}}()
-        for x in sort!(String[v for v in free_variables(coef) if v in st.targets || v in st.cols])
-            bs = _coef_bands(b0, x, ctx)
-            if x in st.targets
-                append!(get!(bycol, x, Band[]), bs)
-                continue
-            end
-            inner = _steps_composed!(st, x)
+        # the bands `bs` onto observed `x` (their first `n` column indices the
+        # first axis's) composed with `x`'s own: onto the targets a narrow step
+        # `x` ends (`ended`), or onto the other columns
+        function through!(acc, x, bs, ended)
+            ends = get(Set{String}, st.narrow, x)
+            inner = JacEntry[e for e in _steps_composed!(st, x) if (e.v in ends) == ended]
             outer = Band[_rebuild(y; cidx = y.cidx[(n + 1):end]) for y in bs]
             for w in sort!(unique(String[e.v for e in inner]))
                 ib = Band[e.band for e in inner if e.v == w]
                 for z in _compose(outer, ib, w, ctx, true)
-                    push!(get!(bycol, w, Band[]), _steps_sum_free(_rebuild(z; cidx = vcat(b.cidx, z.cidx)), true))
+                    push!(get!(acc, w, Band[]), _steps_sum_free(_rebuild(z; cidx = vcat(b.cidx, z.cidx)), true))
                 end
             end
+            return acc
+        end
+        for x in sort!(String[v for v in free_variables(coef) if v in st.targets || v in st.cols])
+            bs = _coef_bands(b0, x, ctx)
+            (x in st.targets || haskey(st.narrow, x)) && append!(get!(bycol, x, Band[]), bs)
+            x in st.targets || through!(bycol, x, bs, false)
+        end
+        # the bands onto a narrow step pass through it to its targets (§4.6)
+        for x in sort!(collect(keys(st.narrow)))
+            haskey(bycol, x) || continue
+            through!(bycol, x, merge_bands(_steps_combine(pop!(bycol, x), true)), true)
         end
         for w in sort!(collect(keys(bycol)))
             for y in merge_bands(_steps_combine(bycol[w], true))

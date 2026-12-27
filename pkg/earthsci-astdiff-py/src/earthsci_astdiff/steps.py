@@ -11,6 +11,7 @@ threshold.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import replace
 
@@ -37,7 +38,7 @@ from .inline import InlineError, all_names, subst_free
 from .reductions import conj, conj_list, conjuncts, fresh, split_guard
 from .simplify_branches import canon_lits, simp
 from .simplify_port import simplify_jl
-from .system import _moving_observed, _subscript_observed
+from .system import _moving_observed, _opaque_deps, _subscript_observed
 
 _CMP = {
     ">=": lambda a, b: a >= b,
@@ -68,7 +69,10 @@ class Steps:
         taken=None,
         *,
         canonical_offsets=False,
+        narrow=(),
     ):
+        # each narrow step with the targets whose bands end on it
+        self.narrow = dict(narrow)
         self.letter = letter
         self.taken = taken if taken is not None else set()
         self.inters: dict = {}
@@ -97,6 +101,7 @@ def steps_setup(
     letter: str = "u",
     *,
     canonical_offsets: bool = False,
+    narrow=(),
 ) -> Steps:
     """The layout of a pass over ``targets``. ``obs`` is every observed
     definition with the recurrences left out; ``scalars`` the declared
@@ -123,7 +128,136 @@ def steps_setup(
         letter,
         taken,
         canonical_offsets=canonical_offsets,
+        narrow=narrow,
     )
+
+
+def _ending_on(base: Steps, w: str, s: str, with_s: set, behind: set) -> Steps:
+    """The layout ``base`` of the target ``s`` alone, whose bands end on
+    ``w``: the observed that do not move with ``s`` are no columns, and the
+    bands ``base`` holds of an observed that does not read ``w`` are kept
+    (steps.jl ``_ending_on``)."""
+    st = Steps(
+        {s},
+        base.cols & with_s,
+        base.inline,
+        base.obs,
+        base.ctx,
+        base.scalars,
+        base.co,
+        base.letter,
+        set(base.taken),
+        canonical_offsets=base.canonical_offsets,
+        narrow={w: {s}},
+    )
+    for (o, exact), es in base.composed.items():
+        if o in with_s and o not in behind:
+            st.composed[o, exact] = [e for e in es if e.v == s]
+    return st
+
+
+def narrow_steps(sv, ctx: Ctx, obs: dict, targets, scalars) -> dict:
+    """The narrow steps of a single axis's pass over ``targets`` (§4.6), each
+    with the targets whose bands end on it, at most one per target: the
+    smallest array observed that moves with the target, holds fewer values
+    than it, and through which the target reaches every other observed, but
+    for the observed the array is formed from and for bands that read one
+    entry of the target per row. Another target's bands pass through it.
+    Chosen from the source's observed graph, their shapes and the structure
+    of their bands, never from a value. ``obs`` is every observed definition
+    of the source with the recurrences left out (steps.jl
+    ``_narrow_steps``)."""
+
+    def size(c: Ctx, n: str) -> int:
+        return math.prod(c.shapes.get(n, []))
+
+    def sums(b: Band) -> bool:
+        # a sum over the target: not one entry per row, nor only the pairs a
+        # join or a condition keeps
+        return bool(b.contracted) and b.join is None and b.guard is None
+
+    def wide(e, s: str) -> bool:
+        return e.v == s and bool(e.band.contracted)
+
+    out: dict = {}
+    tset = set(targets)
+    base = None
+    arrays = sorted(t for t in tset if size(ctx, t) > 1)
+    if not arrays:
+        return out
+    deps = {o: free_variables(e) for o, e in obs.items()}
+    opaque = {o for o, e in obs.items() if _opaque_deps(e)}
+    readers: dict = {}
+    for o, names in deps.items():
+        for m in names:
+            readers.setdefault(m, []).append(o)
+
+    def reachable(edges, starts):
+        seen = set()
+        work = list(starts)
+        while work:
+            for n in edges.get(work.pop(), ()):
+                if n not in seen:
+                    seen.add(n)
+                    work.append(n)
+        return seen
+
+    always = opaque | reachable(readers, opaque)
+    for s in arrays:
+        with_s = reachable(readers, [s]) | always
+        if not with_s:
+            continue
+        if base is None:
+            base = steps_setup(sv, ctx, obs, tset, scalars, False)
+        found = [
+            w
+            for w in with_s
+            if w in base.cols and w in base.ctx.shapes and size(base.ctx, w) < size(ctx, s)
+        ]
+        if not found:
+            continue
+        reads = {o: deps[o] & with_s for o in with_s}
+        # Count distinct ancestors at joins, then propagate counts down chains.
+        counts = {}
+        work = [o for o in with_s if len(reads[o]) != 1]
+        while work:
+            o = work.pop()
+            parents = reads[o]
+            counts[o] = (
+                len(reachable(reads, [o])) if len(parents) != 1 else counts[next(iter(parents))] + 1
+            )
+            work.extend(n for n in readers.get(o, ()) if len(reads[n]) == 1)
+        # Leave cycles to the usual composition error.
+        for o in with_s - counts.keys():
+            counts[o] = len(reachable(reads, [o]))
+        for w in sorted(found, key=lambda w: (size(base.ctx, w), counts[w], w)):
+            own = [e for e in steps_composed(base, w) if e.v == s]
+            if not own or not all(sums(e.band) for e in own):
+                continue
+            behind = reachable(readers, [w])
+            rest = sorted(
+                (o for o in with_s - reachable(reads, [w]) - {w} if o in base.cols),
+                key=lambda o: (counts[o], o),
+            )
+            # a path beside the array: the observed that do not read it have
+            # the bands of the pass without a narrow step
+            if any(wide(e, s) for o in rest if o not in behind for e in steps_composed(base, o)):
+                continue
+            # those that read it, onto this target alone
+            st = _ending_on(base, w, s, with_s, behind)
+            through = beside = False
+            for o in rest:
+                if o not in behind:
+                    continue
+                bands = steps_composed(st, o)
+                through |= any(e.v == w for e in bands)
+                beside = any(wide(e, s) for e in bands)
+                if beside:
+                    break
+            if through and not beside:
+                out.setdefault(w, set()).add(s)
+                break
+    return out
 
 
 def steps_row(
@@ -144,7 +278,7 @@ def steps_row(
     normalized. With ``name_partials`` (an observed's own row, full mode)
     each direct band's coefficient onto a column observed is written over
     named direct partials (:func:`_steps_partials`) before it is composed."""
-    from .jacobian import JacEntry, inline_row
+    from .jacobian import inline_row
 
     ctx = st.ctx
     if canonical_offsets is None:
@@ -165,14 +299,40 @@ def steps_row(
         # A canonical inner band is equivalent at integer index bindings.
         # Keep the original spelling if this read can substitute other values.
         exact = canonical_offsets and all(_exact_column_indices(b) for b in bs)
-        inner = steps_composed(st, v, canonical_offsets=exact)
+        ends = st.narrow.get(v, ())
+        inner = [e for e in steps_composed(st, v, canonical_offsets=exact) if e.v not in ends]
         if name_partials and inner:
             bs = _steps_partials(st, u, v, bs, shape_u)
-        for w in sorted({e.v for e in inner}):
-            ib = [e.band for e in inner if e.v == w]
-            bycol.setdefault(w, []).extend(
-                _steps_sum_free(x, st.co) for x in compose(bs, ib, st.co)
-            )
+        _compose_onto(bycol, bs, inner, st.co)
+        if v in st.narrow:
+            bycol.setdefault(v, []).extend(bs)
+    out = _steps_collect(u, bycol, canonical_offsets, st.co)
+    if u in st.obs or not any(e.v in st.narrow for e in out):
+        return out
+    # a row's bands onto a narrow step pass through it to its targets
+    bycol, through = {}, {}
+    for e in out:
+        (through if e.v in st.narrow else bycol).setdefault(e.v, []).append(e.band)
+    for v, bs in sorted(through.items()):
+        exact = canonical_offsets and all(_exact_column_indices(b) for b in bs)
+        inner = steps_composed(st, v, canonical_offsets=exact)
+        _compose_onto(bycol, bs, [e for e in inner if e.v in st.narrow[v]], st.co)
+    return _steps_collect(u, bycol, canonical_offsets, st.co)
+
+
+def _compose_onto(bycol: dict, bs: list, inner: list, co: bool) -> None:
+    """``bs`` composed with the inner entries, added to ``bycol`` by column,
+    in column order."""
+    for w in sorted({e.v for e in inner}):
+        ib = [e.band for e in inner if e.v == w]
+        bycol.setdefault(w, []).extend(_steps_sum_free(x, co) for x in compose(bs, ib, co))
+
+
+def _steps_collect(u: str, bycol: dict, canonical_offsets: bool, co: bool) -> list:
+    """The bands of row ``u`` collected by column: those of one structure
+    combined, merged and normalized."""
+    from .jacobian import JacEntry
+
     out = []
     for w, bs in sorted(bycol.items()):
         # Direct and composed bands must use the same column spelling.
@@ -180,7 +340,7 @@ def steps_row(
             for k, b in enumerate(bs):
                 box = _index_box(b)
                 bs[k] = replace(b, cidx=[canon_index(c, box) for c in b.cidx])
-        for b in merge_bands(_steps_combine(bs, st.co)):
+        for b in merge_bands(_steps_combine(bs, co)):
             out.append(JacEntry(u, w, normalize_band(b)))
     return out
 
@@ -725,6 +885,7 @@ def intermediates(sv, bands: list, forcing=None) -> list:
             chain(acc, o)
 
     passes: dict = {}
+    narrow: dict = {}
     defs: dict = {}
     pending: list = []
     for n in work:
@@ -746,14 +907,22 @@ def intermediates(sv, bands: list, forcing=None) -> list:
                 if lv > 0:
                     o2.update({m: d for m, (_, d, _) in defs.items()})
                 tg = list(_targets(sv, wrt, forcing, obs))
-                if lv == 0 and recs:
+                act: list = []
+                if recs:
+                    from .recurrence import active
+
+                    act = [r.name for r in active(recs, obs, set(tg))]
+                # the same narrow steps as the pass that named `n`
+                if wrt not in narrow:
+                    narrow[wrt] = {} if act else narrow_steps(sv, ctx, base, tg, scalars)
+                if lv == 0:
                     # a single axis's pass has its active recurrences as
                     # columns (jacobian.py `_extended_pass`): the same pass,
                     # so the same names
-                    from .recurrence import active
-
-                    tg += [r.name for r in active(recs, obs, set(tg))]
-                passes[(wrt, lv)] = steps_setup(sv, ctx, o2, tg, scalars, True, letter)
+                    tg += act
+                passes[(wrt, lv)] = steps_setup(
+                    sv, ctx, o2, tg, scalars, True, letter, narrow=narrow[wrt]
+                )
             st = passes[(wrt, lv)]
             if n not in st.inters:
                 steps_composed(st, o)

@@ -84,3 +84,85 @@ fn source_observed_spelled_like_an_intermediate() {
         assert!((got - want).abs() <= 1e-12 * want.abs(), "{got} vs {want}");
     }
 }
+
+/// The names of a fixture's intermediates and the Jacobian at `salt`, beside
+/// the same Jacobian written by hand.
+fn narrow_case(name: &str, mass: bool) -> Vec<String> {
+    let file = load(name);
+    let blk = jacobian_block(&file, Some("M"), Wrt::States, true, 12).unwrap();
+    let nu = [[1.0, 2.0, 0.0, 1.0, 3.0], [0.0, 1.0, 2.0, 1.0, 0.0]];
+    let salt = [0.1, 0.2, 0.3, 0.4, 0.5];
+    let (k, c) = (0.7, 0.3);
+    let ion: Vec<f64> = (0..2)
+        .map(|i| (0..5).map(|e| nu[i][e] * salt[e]).sum())
+        .collect();
+    let all: f64 = ion.iter().sum();
+    let act: Vec<f64> = ion.iter().map(|x| (-k * x * all).exp()).collect();
+    let squares: f64 = salt.iter().map(|s| 2.0 * s * s).sum();
+    let env = Env {
+        states: HashMap::from([("salt".to_string(), json!(salt))]),
+        params: HashMap::new(),
+        t: 0.0,
+    };
+    let jac = doc_jacobian(&file, Some("M"), Wrt::States, None, &env).unwrap();
+    for e in 0..5 {
+        let mut rate: f64 = (0..2).map(|i| nu[i][e] * act[i]).sum::<f64>() - c * salt[e];
+        if mass {
+            rate += squares;
+        }
+        for f in 0..5 {
+            let own = if e == f { 1.0 } else { 0.0 };
+            let mut d = -c * own;
+            for i in 0..2 {
+                let dall = nu[0][f] + nu[1][f];
+                d += nu[i][e] * act[i] * -k * (nu[i][f] * all + ion[i] * dall);
+            }
+            if mass {
+                d += 4.0 * salt[f];
+            }
+            let want = d * salt[e] + rate * own;
+            let got = jac
+                .get(&(format!("salt[{}]", e + 1), format!("salt[{}]", f + 1)))
+                .copied()
+                .unwrap_or(0.0);
+            assert!(
+                (got - want).abs() <= 1e-12,
+                "{name} {e} {f}: {got} vs {want}"
+            );
+        }
+    }
+    let sizes = blk["intermediates"].as_array().unwrap();
+    sizes.iter().map(stable_json).collect()
+}
+
+/// Every salt reaches the activities through the two ion amounts, beside a
+/// term that reads one salt per row: the bands between end on `ion`.
+#[test]
+fn an_array_every_path_passes_is_a_narrow_step() {
+    let inters = narrow_case("narrow_step", false);
+    let over_salts = |x: &&String| x.contains("[1,5]") || x.contains("\"el\"");
+    for of in ["act", "rate"] {
+        let of = format!("\"of\":\"{of}\"");
+        assert!(inters.iter().any(|x| x.contains(&of)));
+    }
+    let act: Vec<&String> = inters
+        .iter()
+        .filter(|x| x.contains("\"of\":\"act\""))
+        .collect();
+    assert!(
+        act.iter().filter(|x| over_salts(x)).count() == 0,
+        "{act:#?}"
+    );
+}
+
+/// A second sum over the salts that does not pass through `ion`: nothing is
+/// cut, and the activities' bands reach the salts as they do without it.
+#[test]
+fn an_array_beside_another_path_is_not_a_narrow_step() {
+    let inters = narrow_case("narrow_step_bypassed", true);
+    let act: Vec<&String> = inters
+        .iter()
+        .filter(|x| x.contains("\"of\":\"act\""))
+        .collect();
+    assert!(act.iter().any(|x| x.contains("[1,5]")), "{act:#?}");
+}

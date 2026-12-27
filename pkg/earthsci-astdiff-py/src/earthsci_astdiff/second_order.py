@@ -156,10 +156,8 @@ def _pair_steps_bands(sv: SysView, a1: str, a2: str, forcing, t2) -> list | None
     from .recurrence import active, recurrences
     from .steps import (
         _steps_combine,
-        _steps_sum_free,
-        compose,
         intermediates,
-        steps_composed,
+        narrow_steps,
         steps_setup,
     )
 
@@ -174,7 +172,12 @@ def _pair_steps_bands(sv: SysView, a1: str, a2: str, forcing, t2) -> list | None
     rn = {r.name for r in recs}
     obs2 = {**{k: v for k, v in obs.items() if k not in rn}, **inter}
     letter = {"states": "u", "parameters": "p", "forcing": "f"}[a2]
-    st = steps_setup(sv, ctx, obs2, t2, declared_scalars(sv, obs), True, letter)
+    scalars = declared_scalars(sv, obs)
+    # the narrow steps of the second axis's own pass, so that an observed's
+    # intermediates are the same ones
+    source = {k: v for k, v in obs.items() if k not in rn}
+    narrow = narrow_steps(sv, ctx, source, t2, scalars)
+    st = steps_setup(sv, ctx, obs2, t2, scalars, True, letter, narrow=narrow)
     sctx = st.ctx
     rank = {**obs, **inter}
     out: list[JacEntry2] = []
@@ -186,20 +189,37 @@ def _pair_steps_bands(sv: SysView, a1: str, a2: str, forcing, t2) -> list | None
         bycol: dict = {}
         for x in sorted(v for v in free_variables(coef) if v in st.targets or v in st.cols):
             bs = _coef_bands(b0, x, sctx)
-            if x in st.targets:
+            if x in st.targets or x in st.narrow:
                 bycol.setdefault(x, []).extend(bs)
-                continue
-            inner = steps_composed(st, x)
-            outer = [replace(y, cidx=list(y.cidx[n:])) for y in bs]
-            for w in sorted({e.v for e in inner}):
-                ib = [e.band for e in inner if e.v == w]
-                for z in compose(outer, ib, True):
-                    z2 = replace(z, cidx=list(b.cidx) + list(z.cidx))
-                    bycol.setdefault(w, []).append(_steps_sum_free(z2, True))
+            if x not in st.targets:
+                _through(st, bycol, b, x, bs, ended=False)
+        # the bands onto a narrow step pass through it to its targets (§4.6)
+        for x in sorted(st.narrow):
+            if x in bycol:
+                bs = merge_bands(_steps_combine(bycol.pop(x), True))
+                _through(st, bycol, b, x, bs, ended=True)
         for w in sorted(bycol):
             for y in merge_bands(_steps_combine(bycol[w], True)):
                 out.append(JacEntry2(en.u, en.v, w, normalize_band(y), n))
     return ext, out
+
+
+def _through(st, bycol: dict, b: Band, x: str, bs: list, *, ended: bool) -> None:
+    # The bands `bs` onto observed `x` (their first column indices those of
+    # the first axis's band `b`) composed with `x`'s own, added to `bycol`:
+    # onto the targets a narrow step `x` ends (`ended`), or onto the other
+    # columns.
+    from .steps import _steps_sum_free, compose, steps_composed
+
+    n = len(b.cidx)
+    ends = st.narrow.get(x, ())
+    inner = [e for e in steps_composed(st, x) if (e.v in ends) == ended]
+    outer = [replace(y, cidx=list(y.cidx[n:])) for y in bs]
+    for w in sorted({e.v for e in inner}):
+        ib = [e.band for e in inner if e.v == w]
+        for z in compose(outer, ib, True):
+            z2 = replace(z, cidx=list(b.cidx) + list(z.cidx))
+            bycol.setdefault(w, []).append(_steps_sum_free(z2, True))
 
 
 def _coef_bands(b: Band, w: str, ctx: Ctx) -> list[Band]:

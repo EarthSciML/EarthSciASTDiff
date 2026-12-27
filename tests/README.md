@@ -316,6 +316,17 @@ Cross-language test surface for EarthSciASTDiff (mirrors EarthSciAST's
     one below a condition on `w[a,1]`, which reads `a`, stays. Goldens
     as for `elementwise_quotient`; Julia checks the values against
     ForwardDiff with each condition true and false
+  - `narrow_step.esm`, `narrow_step_bypassed.esm`,
+    `narrow_step_shared.esm` — a narrow step (spec
+    §4.6): five salts reach the activities `act` only through two ion
+    amounts `ion`, beside a term `pull` that reads one salt per row, so the
+    bands of `act` and `rate` end on `ion` and the row passes through it. The
+    second adds a sum over every salt, `mass`, that does not pass through
+    `ion`: nothing is cut. In `narrow_step_shared.esm` a second unknown
+    `free` adds to `ion` one value per row: its bands pass through `ion` as
+    without the rule. Goldens as for `guarded_partials`, and the pair
+    (states, states) of the first and the third; the values are checked against a Jacobian
+    written by hand (Rust) and ForwardDiff (Julia)
   - `whole_array_read.esm`, `whole_array_read_refs.esm` — a whole-array
     expression read at a cell, `index(A, i…)` with the site in `A` (spec
     §3.2, EarthSciASTDiff#141): an observed defined by a reference to a

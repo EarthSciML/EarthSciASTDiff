@@ -2002,6 +2002,39 @@ read them, in order>, expr: coef}` — and the other conjuncts stay its
 `where`, so a composite keeps only the contracted dimensions its column
 reads, the form a band read off an inlined right-hand side has (§3.5).
 
+**Narrow steps.** An array that every path from a target passes, and that
+holds fewer values than the target, is a cheaper place to end the bands of
+what lies behind it: fifteen salts that act on a liquid only through its
+seven species need seven columns behind that point, not fifteen. On an axis
+with no active recurrence, a target variable `s` of more than one entry has
+at most one narrow step, the first observed `w` of those below, in the order
+of its number of entries, then of the number of observed it is formed from,
+then of its name (code points), for which all of these hold:
+
+1. `w` is a column observed with a shape, holds fewer entries than `s`, and
+   moves with `s`;
+2. `w` sums over `s`: it has composed bands onto `s`, and each has a contracted
+   dimension its column reads, no join and no `where`;
+3. some column observed that moves with `s`, other than `w` and those `w` is
+   formed from, has a composed band onto `w`, and none of them has a band
+   onto `s`, by a path that does not pass `w`, with a contracted dimension:
+   beside `w`, each of its rows reads one entry of `s` or a fixed set of
+   them.
+
+These are read from the observed graph, the shapes and the structure-only
+bands (§2.1), never from a coefficient or a value, and from the source's own
+observed, so every pass over an axis (a pair's second included, §4.4) takes
+the same ones. The choice is one of a pair, `s` and `w`. For `s`, `w` is then
+a column like a target: the bands of every observed behind `w` end on `w`
+where they would pass through it to `s`. Another target that moves `w` keeps
+its bands: they pass through `w` as through any observed. In a state's row,
+the bands onto `w` are composed with `w`'s bands onto `s` by the composition
+above and combined with the row's others, so the entries are onto the targets
+alone, as without it. Where no array meets the three conditions every band is
+what it is without this rule. The fixtures `narrow_step.esm` and
+`narrow_step_bypassed.esm` hold one case of each, and `narrow_step_shared.esm`
+an array that two targets move.
+
 **Combination.** Within one row (a state's, or an observed's) and one
 target column, bands of the same structure — the same `rows`, `row_idx`,
 `col_idx`, `contracted` and `where` — reached by different paths are one
