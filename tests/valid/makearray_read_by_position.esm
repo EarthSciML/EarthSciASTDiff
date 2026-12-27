@@ -1,0 +1,585 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "MakearrayReadByPosition",
+    "description": "References to an array definition whose range starts at 2, read by position: as a region value of a makearray that a squared flux reads at a cell, with an argument named like the definition's own index, and directly through index; and a makearray read at a cell under a scalar multiplier."
+  },
+  "index_sets": {
+    "lev": {
+      "kind": "interval",
+      "size": 4
+    },
+    "faces": {
+      "kind": "interval",
+      "size": 5
+    }
+  },
+  "models": {
+    "M": {
+      "operators": {
+        "interior": {
+          "params": [
+            "u",
+            "K"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                2,
+                3
+              ]
+            },
+            "expr": {
+              "op": "-",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "K",
+                        {
+                          "op": "+",
+                          "args": [
+                            "k",
+                            1
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "op": "-",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "u",
+                            {
+                              "op": "+",
+                              "args": [
+                                "k",
+                                1
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "op": "index",
+                          "args": [
+                            "u",
+                            "k"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "*",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "K",
+                        "k"
+                      ]
+                    },
+                    {
+                      "op": "-",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "u",
+                            "k"
+                          ]
+                        },
+                        {
+                          "op": "index",
+                          "args": [
+                            "u",
+                            {
+                              "op": "-",
+                              "args": [
+                                "k",
+                                1
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "frame_at": {
+          "params": [
+            "k",
+            "K",
+            "g",
+            "at"
+          ],
+          "body": {
+            "op": "^",
+            "args": [
+              {
+                "op": "index",
+                "args": [
+                  {
+                    "op": "makearray",
+                    "args": [],
+                    "regions": [
+                      [
+                        [
+                          2,
+                          3
+                        ]
+                      ],
+                      [
+                        [
+                          1,
+                          1
+                        ]
+                      ],
+                      [
+                        [
+                          4,
+                          4
+                        ]
+                      ]
+                    ],
+                    "values": [
+                      {
+                        "op": "apply_operator",
+                        "args": [],
+                        "name": "interior",
+                        "bindings": {
+                          "u": "k",
+                          "K": "K"
+                        }
+                      },
+                      {
+                        "op": "-",
+                        "args": [
+                          {
+                            "op": "*",
+                            "args": [
+                              {
+                                "op": "index",
+                                "args": [
+                                  "K",
+                                  2
+                                ]
+                              },
+                              {
+                                "op": "-",
+                                "args": [
+                                  {
+                                    "op": "index",
+                                    "args": [
+                                      "k",
+                                      2
+                                    ]
+                                  },
+                                  {
+                                    "op": "index",
+                                    "args": [
+                                      "k",
+                                      1
+                                    ]
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          "g"
+                        ]
+                      },
+                      {
+                        "op": "-",
+                        "args": [
+                          {
+                            "op": "*",
+                            "args": [
+                              {
+                                "op": "index",
+                                "args": [
+                                  "K",
+                                  4
+                                ]
+                              },
+                              {
+                                "op": "-",
+                                "args": [
+                                  {
+                                    "op": "index",
+                                    "args": [
+                                      "k",
+                                      4
+                                    ]
+                                  },
+                                  {
+                                    "op": "index",
+                                    "args": [
+                                      "k",
+                                      3
+                                    ]
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  "at"
+                ]
+              },
+              2
+            ]
+          }
+        },
+        "gradient_at": {
+          "params": [
+            "c",
+            "K",
+            "g",
+            "rho",
+            "at"
+          ],
+          "body": {
+            "op": "/",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "frame_at",
+                "bindings": {
+                  "k": "c",
+                  "K": "K",
+                  "g": "g",
+                  "at": "at"
+                }
+              },
+              "rho"
+            ]
+          }
+        },
+        "patch_at": {
+          "params": [
+            "u",
+            "at",
+            "g"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "g",
+              {
+                "op": "index",
+                "args": [
+                  {
+                    "op": "makearray",
+                    "args": [],
+                    "regions": [
+                      [
+                        [
+                          1,
+                          4
+                        ]
+                      ],
+                      [
+                        [
+                          3,
+                          4
+                        ]
+                      ]
+                    ],
+                    "values": [
+                      {
+                        "op": "^",
+                        "args": [
+                          {
+                            "op": "index",
+                            "args": [
+                              "u",
+                              1
+                            ]
+                          },
+                          2
+                        ]
+                      },
+                      {
+                        "op": "*",
+                        "args": [
+                          {
+                            "op": "index",
+                            "args": [
+                              "u",
+                              3
+                            ]
+                          },
+                          {
+                            "op": "index",
+                            "args": [
+                              "u",
+                              1
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  "at"
+                ]
+              }
+            ]
+          }
+        },
+        "cubes": {
+          "params": [
+            "u"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": [
+                2,
+                3
+              ]
+            },
+            "expr": {
+              "op": "^",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "k"
+                  ]
+                },
+                3
+              ]
+            }
+          }
+        }
+      },
+      "variables": {
+        "q": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ],
+          "default": 1.0
+        },
+        "r": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ],
+          "default": 0.0
+        },
+        "s": {
+          "type": "unknown",
+          "shape": [
+            "lev"
+          ],
+          "default": 0.0
+        },
+        "g": {
+          "type": "unknown",
+          "default": 0.3
+        },
+        "K": {
+          "type": "parameter",
+          "shape": [
+            "faces"
+          ],
+          "default": [
+            0.0,
+            1.5,
+            2.0,
+            0.5,
+            0.0
+          ]
+        },
+        "rho": {
+          "type": "parameter",
+          "shape": [
+            "lev"
+          ],
+          "default": [
+            1.25,
+            1.0,
+            0.8,
+            0.5
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "q"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "gradient_at",
+              "bindings": {
+                "c": "q",
+                "K": "K",
+                "g": "g",
+                "rho": {
+                  "op": "index",
+                  "args": [
+                    "rho",
+                    "i"
+                  ]
+                },
+                "at": "i"
+              }
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "r"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "lev"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "patch_at",
+              "bindings": {
+                "u": "q",
+                "at": "i",
+                "g": "g"
+              }
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "makearray",
+            "args": [],
+            "regions": [
+              [
+                [
+                  1,
+                  4
+                ]
+              ],
+              [
+                [
+                  1,
+                  2
+                ]
+              ]
+            ],
+            "values": [
+              0,
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "i"
+                ],
+                "ranges": {
+                  "i": [
+                    1,
+                    2
+                  ]
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    2,
+                    {
+                      "op": "index",
+                      "args": [
+                        {
+                          "op": "apply_operator",
+                          "args": [],
+                          "name": "cubes",
+                          "bindings": {
+                            "u": "q"
+                          }
+                        },
+                        "i"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "g"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              "g"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

@@ -10,12 +10,14 @@ from docvals import doc_jacobian
 from earthsci_astdiff import jacobian_bands, serialize_band, stable_json
 
 NAME = "makearray_read_in_definition"
+BY_POSITION = "makearray_read_by_position"
 
 
-def test_goldens(valid_dir, golden_dir):
-    file = ea.load_path(str(valid_dir / f"{NAME}.esm"))
+@pytest.mark.parametrize("name", [NAME, BY_POSITION])
+def test_goldens(valid_dir, golden_dir, name):
+    file = ea.load_path(str(valid_dir / f"{name}.esm"))
     text = stable_json([serialize_band(e) for e in jacobian_bands(file, "M")])
-    assert text == ref_golden(golden_dir / f"{NAME}.bands.json")
+    assert text == ref_golden(golden_dir / f"{name}.bands.json")
 
 
 def test_boundary_flux_is_a_column_of_the_first_row(valid_dir):
@@ -46,5 +48,22 @@ def test_values(valid_dir):
     states = {"g": g} | {f"q[{i + 1}]": v for i, v in enumerate(q)}
     states |= {f"r[{i}]": 0.0 for i in range(1, 5)}
     got = doc_jacobian(ea.load_path(str(valid_dir / f"{NAME}.esm")), "M", states=states).J
+    for cell in set(got) | set(want):
+        assert got.get(cell, 0.0) == pytest.approx(want.get(cell, 0.0), rel=1e-12, abs=1e-12), cell
+
+
+def test_multiplied_read_values(valid_dir):
+    q, g = [1.0, 2.5, -3.0, 0.75], 0.7
+    # D(r)[i] = g q[1]^2, and g q[3] q[1] from the third cell on
+    want = {}
+    for i in (1, 2):
+        want[f"r[{i}]", "q[1]"], want[f"r[{i}]", "g"] = 2.0 * g * q[0], q[0] ** 2
+    for i in (3, 4):
+        want[f"r[{i}]", "q[1]"], want[f"r[{i}]", "q[3]"] = g * q[2], g * q[0]
+        want[f"r[{i}]", "g"] = q[2] * q[0]
+    states = {"g": g} | {f"q[{i + 1}]": v for i, v in enumerate(q)}
+    states |= {f"{u}[{i}]": 0.0 for u in "rs" for i in range(1, 5)}
+    got = doc_jacobian(ea.load_path(str(valid_dir / f"{BY_POSITION}.esm")), "M", states=states).J
+    got = {cell: v for cell, v in got.items() if cell[0].startswith("r[")}
     for cell in set(got) | set(want):
         assert got.get(cell, 0.0) == pytest.approx(want.get(cell, 0.0), rel=1e-12, abs=1e-12), cell

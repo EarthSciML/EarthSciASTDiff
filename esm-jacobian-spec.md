@@ -369,8 +369,8 @@ earlier ones, so a band from an overwritten sub-region MUST NOT be emitted
 (equivalently: emission may lower a per-cell read of a `makearray` to nested
 region-membership `ifelse`, folded first-region-outward). An array-valued
 region value fills its region by position: the value's element at its own
-index `origin + p` (a `faq` value's range start; 1 for a `makearray` or an
-array variable) is the region's element at `lo + p`, along every dim the
+index `origin + p` (a `faq` value's range start; 1 for a `makearray`, an
+array variable or an operator reference) is the region's element at `lo + p`, along every dim the
 value spans. A value spans either every region dim, singleton dims
 included, or only the non-singleton dims; both lowerings (bands and the
 per-cell `ifelse`) MUST read it this way. A value that is an `index` read has its base's rank
@@ -812,7 +812,11 @@ trailing parameters, sorted; each reference binds them to their own names).
   cells) are composed with its own bands bound to the use's arguments and
   composed with the arguments' bands — inner row names read the outer
   column indices, coefficients multiply, contractions concatenate, and the
-  inner row box joins the guard, decided over the outer box (§2.2).
+  inner row box joins the guard, decided over the outer box (§2.2). A read
+  `index(ref, e…)` names positions (esm-spec §4.3.3) and D's bands the
+  body's own index values: along a dim whose range starts at `lo`, the column
+  is `e + lo - 1`, and a derivative that keeps the read keeps `e`. The
+  definition's body is never written out in its place.
 - **Adjoint definition** (the transpose of an array definition's bands,
   written by a `Jᵀλ` document, §9.3). For an array definition D, a
   parameter `p` and a binding shape, `D.vjp_p@<shape>` (`<shape>` as above)
@@ -878,7 +882,8 @@ trailing parameters, sorted; each reference binds them to their own names).
   array expression (§3.5, a region's rows clipped where a later region
   covers it), read at the cell `i…` and composed with the body's bands with
   respect to `m`. A parameter that `m` reads by value has such bands too,
-  with no column index. So a column that only some regions read is in the
+  with no column index, and so has a parameter that a scalar body reads by
+  value beside `m`: its derivative may keep the read of `m`. So a column that only some regions read is in the
   structure at those cells only, and the definition is not expanded. An `m`
   that reads an index bound around it is refused.
 

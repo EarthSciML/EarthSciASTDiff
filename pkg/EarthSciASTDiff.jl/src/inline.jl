@@ -299,7 +299,8 @@ _ones_rank(n::Int) = (n, ones(Int, n))
 
 # The rank of an array-valued `makearray` region value and, per dim it spans,
 # the index at which the value starts (its ORIGIN): a faq node's own range
-# start for each output index, 1 for any other array. An `index` value is its
+# start for each output index, 1 for any other array (an array reference is
+# read by position, whatever its definition's ranges). An `index` value is its
 # base's rank less its subscripts (0 for a cell read: a scalar broadcast over
 # the region); a base whose rank is not read here is ranked as an operand of
 # an elementwise definition (`_cell_rank`), and refused when it has none.
@@ -422,21 +423,6 @@ function _index_makearray(ma::OpExpr, idx::Vector{ASTExpr}, obs, fresh, scope)::
             k === nothing && break
             push!(wrappers, (val, k))
             val = val.args[k]
-        end
-        if _is_ref(val)
-            L = _layer()
-            D = _def!(L, val.name)
-            if D.rank > 0
-                ctx = Ctx(L.index_sets, fresh.shapes, Set{String}(), L)
-                _, origins = _ref_extents(L, D, val.bindings, ctx)
-                # A materialized reference is indexed by position, but the
-                # band calculus indexes its faq by range value. Read an
-                # offset faq directly so both use the same coordinates.
-                if any(!=(1), origins)
-                    body = _specialized(D, _shapekey(L, D, val.bindings, ctx))
-                    val = _subst_names(body, val.bindings)
-                end
-            end
         end
         v = if val isa VarExpr || _is_ref(val) ||
                 (val isa OpExpr && val.op in ("faq", "makearray", "index"))

@@ -850,7 +850,10 @@ _pseudo_name(k::Int) = "§ref$k"
 # `_binders`), then the index values the reference's own array takes (a
 # `faq` body's own range values, a `makearray`'s positions). A read
 # `index(ref, i…)` becomes `index(placeholder, s…, i…)`; a scalar reference
-# with scope dimensions `index(placeholder, s…)`.
+# with scope dimensions `index(placeholder, s…)`. A reference is read by
+# position (esm-spec §4.3.3), its placeholder by index value: the read's own
+# subscripts are shifted by the origin less one here (`_by_value`), and back
+# where the reference is read again (`_restore_expr`).
 struct _Pseudo
     ref::OpExpr
     ext::Vector{Int}
@@ -876,7 +879,23 @@ function _abstract_refs(L::RefLayer, e::ASTExpr, ctx::Ctx; v = nothing, scope = 
         end
         ps[n] = _Pseudo(r, vcat(sext, ext), vcat(sorg, org), String[first(x) for x in sc])
     end
+    any(P -> any(!=(0), _own_shift(P)), values(ps)) && (out = _by_value(out, ps))
     return out, ps
+end
+
+# What a subscript of the reference itself (not of a scope dimension) counts
+# more by index value than by position, per dimension.
+_own_shift(P::_Pseudo) = Int[o - 1 for o in P.org[(length(P.scope) + 1):end]]
+
+# `e` with the reads of placeholders by position made reads by index value.
+function _by_value(e::ASTExpr, ps::AbstractDict)
+    e isa OpExpr || return e
+    e = map_children(c -> _by_value(c, ps), e)
+    e.op == "index" && e.args[1] isa VarExpr && haskey(ps, e.args[1].name) || return e
+    P = ps[e.args[1].name]
+    m = length(P.scope) + 1
+    own = ASTExpr[add(x, lit(d)) for (x, d) in zip(e.args[(m + 1):end], _own_shift(P))]
+    return op("index", e.args[1:m]..., own...)
 end
 
 # The static `[lo, hi]` of a scope index's range spec.
@@ -1055,7 +1074,7 @@ function _restore_expr(e::ASTExpr, ps::AbstractDict)
         a = ASTExpr[_restore_expr(x, ps) for x in e.args[2:end]]
         sub = Dict{String, ASTExpr}(P.scope[d] => a[d] for d in 1:m)
         r = isempty(sub) ? P.ref : _bind(P.ref, sub)
-        own = a[(m + 1):end]
+        own = ASTExpr[add(x, lit(-d)) for (x, d) in zip(a[(m + 1):end], _own_shift(P))]
         return isempty(own) ? r : op("index", r, own...)
     end
     return map_children(c -> _restore_expr(c, ps), e)

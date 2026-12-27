@@ -19,10 +19,12 @@ function check_makearray_products(f, nnz_expected)
     w = reverse(λ) .+ 0.5
     @test run(jvp_document(flat), io -> cells(io.v, w), io -> io.jvp) ≈ J * w rtol = 1.0e-12
     @test run(vjp_document(flat), io -> cells(io.lam, λ), io -> io.vjp) ≈ J' * λ rtol = 1.0e-12
-    # the right-hand side is quadratic, so its Jacobian's difference is exact
+    # the right-hand side is at most cubic, so its Jacobian's central
+    # difference is exact
     want = map(eachindex(u)) do j
-        v = copy(u); v[j] += 1.0
-        λ' * (ad_jacobian(f!, v, p, 0.0) - J) * w
+        up = copy(u); up[j] += 1.0
+        down = copy(u); down[j] -= 1.0
+        λ' * (ad_jacobian(f!, up, p, 0.0) - ad_jacobian(f!, down, p, 0.0)) * w / 2
     end
     pairs(io) = merge(cells(io.mu[1], λ), cells(io.w[1], w))
     @test run(hvp_document(flat; stages = 1), pairs, io -> io.hvp) ≈ want rtol = 1.0e-10
@@ -91,6 +93,28 @@ end
         @test [en.band.rows for en in bs if en.u == "r" && en.v == "g"] == [[(1, 2)]]
     end
     check_makearray_products(squared, 16)
+end
+
+# An array reference is read by position, whatever its definition's ranges
+# (spec §3.6): a region value whose argument is named like the definition's own
+# index, and `index` of the reference itself. The body is never written out.
+@testset "an array reference whose range starts at 2" begin
+    name = "makearray_read_by_position"
+    golden(tag) = read(joinpath(@__DIR__, "..", "..", "..", "tests", "goldens", "$name.$tag.json"), String)
+    f = fixture("$name.esm")
+    sv = sysview(f, "M")
+    text(es) = stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in es])
+    es = jacobian_bands(sv)
+    @test text(es) == golden("bands")
+    @test text(jacobian_bands(sv; coefficients = false)) == golden("structure.bands")
+    hvp(f) = hvp_document(f; stages = 1)
+    for (kind, build) in (("jvp", jvp_document), ("vjp", vjp_document), ("hvp", hvp))
+        @test stable_json(first(build(f))) == golden("$kind.evaldoc")
+    end
+    # the squared flux's derivative keeps the reference it reads
+    kept = golden("jvp.evaldoc")
+    @test occursin("\"name\":\"interior\"", kept)
+    check_makearray_products(f, 24)
 end
 
 @testset "a makearray that reads an index bound around it" begin

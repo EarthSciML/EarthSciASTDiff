@@ -544,6 +544,11 @@ fn value_rank_plain(
             Some((oidx.len(), origins))
         }
         Expr::Operator(vn) if vn.op == "makearray" => ones(vn.regions.as_ref()?.first()?.len()),
+        // read by position, whatever its definition's ranges
+        Expr::Operator(vn) if crate::operator_refs::is_ref(val) => {
+            let layer = crate::operator_refs::current_layer()?;
+            ones(layer.def(vn.name.as_deref()?).ok()?.rank)
+        }
         Expr::Variable(nm) if !scope.contains(nm) => {
             if let Some(sh) = fresh.shapes.get(nm) {
                 return ones(sh.len());
@@ -637,7 +642,10 @@ fn index_makearray(
             val = &n.args[k];
         }
         let array_value = match val {
-            Expr::Operator(vn) => matches!(vn.op.as_str(), "faq" | "makearray" | "index"),
+            Expr::Operator(vn) => {
+                crate::operator_refs::is_ref(val)
+                    || matches!(vn.op.as_str(), "faq" | "makearray" | "index")
+            }
             Expr::Variable(_) => true,
             _ => false,
         };
