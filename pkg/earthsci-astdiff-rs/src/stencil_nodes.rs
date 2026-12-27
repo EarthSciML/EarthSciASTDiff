@@ -19,7 +19,7 @@ use serde_json::json;
 use crate::adjoint_refs::use_candidates;
 use crate::bands::{range_of, region_bounds, singleton_dims, BandError, Ctx};
 use crate::emit::{jcax_name, lhs_subject};
-use crate::hashcons::map_children_shared;
+use crate::hashcons::{map_children_shared, StructIndex};
 use crate::helpers::{op, ser_expr, skey};
 use crate::jacobian::Wrt;
 use crate::operator_refs::{
@@ -425,72 +425,73 @@ fn opaque(e: &Expr) -> bool {
 fn name_parts(l: &RefLayer, s: Rc<DefInfo>) -> R<Rc<DefInfo>> {
     #[derive(Default)]
     struct Seen<'e> {
-        uses: HashMap<String, usize>,
+        uses: HashMap<usize, usize>,
         /// innermost first
-        first: IndexMap<String, &'e Expr>,
-        bad: HashSet<String>,
+        first: IndexMap<usize, &'e Expr>,
+        bad: HashSet<usize>,
     }
-    fn look<'e>(e: &'e Expr, out: bool, seen: &mut Seen<'e>) {
+    fn look<'e>(e: &'e Expr, out: bool, seen: &mut Seen<'e>, ix: &mut StructIndex) {
         let Expr::Operator(n) = e else { return };
-        let k = skey(e);
+        let k = ix.sid(e);
         if out {
-            seen.bad.insert(k.clone());
+            seen.bad.insert(k);
         }
-        let uses = seen.uses.entry(k.clone()).or_insert(0);
+        let uses = seen.uses.entry(k).or_insert(0);
         *uses += 1;
         if *uses > 1 && !out {
             return;
         }
         let inner = out || opaque(e);
         for (j, c) in children(n).into_iter().enumerate() {
-            look(c, inner || (n.op == "ifelse" && j > 0), seen);
+            look(c, inner || (n.op == "ifelse" && j > 0), seen, ix);
         }
         if !out {
             seen.first.entry(k).or_insert(e);
         }
     }
-    fn put(e: &Expr, top: bool, names: &HashMap<String, Expr>) -> Expr {
+    fn put(e: &Expr, top: bool, names: &HashMap<usize, Expr>, ix: &mut StructIndex) -> Expr {
         if !matches!(e, Expr::Operator(_)) {
             return e.clone();
         }
-        if let Some(x) = names.get(&skey(e)).filter(|_| !top) {
+        if let Some(x) = names.get(&ix.sid(e)).filter(|_| !top) {
             return x.clone();
         }
-        map_children_shared(e, &mut |c| put(c, false, names))
+        map_children_shared(e, &mut |c| put(c, false, names, ix))
     }
-    fn count(e: &Expr, top: bool, names: &HashMap<String, Expr>) -> usize {
+    fn count(e: &Expr, top: bool, names: &HashMap<usize, Expr>, ix: &mut StructIndex) -> usize {
         let Expr::Operator(n) = e else { return 0 };
-        if !top && (opaque_leaf(e) || names.contains_key(&skey(e))) {
+        if !top && (opaque_leaf(e) || names.contains_key(&ix.sid(e))) {
             return 0;
         }
         1 + children(n)
             .into_iter()
-            .map(|c| count(c, false, names))
+            .map(|c| count(c, false, names, ix))
             .sum::<usize>()
     }
     fn opaque_leaf(e: &Expr) -> bool {
         is_ref(e) || matches!(e, Expr::Operator(n) if n.op == "index")
     }
+    let mut ix = StructIndex::new();
     let mut seen = Seen::default();
-    look(&s.body, false, &mut seen);
-    let whole = skey(&s.body);
-    let mut names: HashMap<String, Expr> = HashMap::new();
+    look(&s.body, false, &mut seen, &mut ix);
+    let whole = ix.sid(&s.body);
+    let mut names: HashMap<usize, Expr> = HashMap::new();
     for (k, e) in &seen.first {
         if seen.uses[k] < 2
             || seen.bad.contains(k)
             || *k == whole
             || opaque(e)
             || !free_variables(e).iter().any(|x| s.params.contains(x))
-            || count(e, true, &names) < PART_MIN_OPS
+            || count(e, true, &names, &mut ix) < PART_MIN_OPS
         {
             continue;
         }
-        let body = put(e, true, &names);
+        let body = put(e, true, &names, &mut ix);
         let name = format!("{}.part{}", s.name, names.len() + 1);
         let ps = used_params(&body, &s.params);
         let what = format!("a value {} reads more than once", s.name);
         l.register_derived(&name, ps.clone(), body, &what)?;
-        names.insert(k.clone(), l.ref_expr(&name, &ps));
+        names.insert(*k, l.ref_expr(&name, &ps));
     }
     if names.is_empty() {
         return Ok(s);
@@ -498,7 +499,7 @@ fn name_parts(l: &RefLayer, s: Rc<DefInfo>) -> R<Rc<DefInfo>> {
     Ok(Rc::new(DefInfo {
         name: s.name.clone(),
         params: s.params.clone(),
-        body: put(&s.body, true, &names),
+        body: put(&s.body, true, &names, &mut ix),
         entry: s.entry.clone(),
         value: s.value.clone(),
         array: s.array.clone(),
@@ -813,11 +814,11 @@ impl Walk<'_> {
                 }
             }
             let (lo, hi): (Vec<i64>, Vec<i64>) = (0..n).map(|d| bound(&k.cells, d)).unzip();
-            let taken = k
-                .cells
-                .iter()
-                .map(|c| moved(c, &sh))
-                .any(|c| placed.iter().any(|b| meets(b, &c)));
+            let taken = k.cells.iter().map(|c| moved(c, &sh)).any(|c| {
+                placed
+                    .iter()
+                    .any(|b| dims.iter().all(|&d| b[d].0 <= c[d].1 && c[d].0 <= b[d].1))
+            });
             // or the array would be mostly cells nothing evaluates
             filled += sizes[i];
             let span = dims.iter().map(|&d| {
@@ -1022,19 +1023,23 @@ fn build_sweep_def(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Swept>>
     for r in regs.iter().flatten() {
         w.scan_axes(r.value(), &r.env, r.out());
     }
-    let mut envs: Vec<Bindings> = Vec::new();
+    let mut row_envs: Vec<Bindings> = Vec::new();
     for (k, r) in regs.iter().enumerate() {
         let Some(r) = r else {
-            envs.push(Bindings::new());
+            row_envs.push(Bindings::new());
             continue;
         };
         let mut env = r.env.clone();
         for n in r.ranges() {
             env.remove(&n);
         }
-        for (d, o) in r.out().iter().enumerate() {
-            env.insert(o.clone(), Expr::Variable(coord(d)));
-        }
+        let rows: Bindings = r
+            .out()
+            .iter()
+            .enumerate()
+            .map(|(d, o)| (o.clone(), Expr::Variable(coord(d))))
+            .collect();
+        env.extend(rows.clone());
         if !r.is_empty() {
             let rkey = (k + 1).to_string();
             let cells = [r.cells.clone()];
@@ -1044,7 +1049,7 @@ fn build_sweep_def(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Swept>>
                 w.meet(f, &env, &cells, ("", &rkey), true)?;
             }
         }
-        envs.push(env);
+        row_envs.push(rows);
     }
     // callers before the definitions they reference, so that every reference
     // to a definition has been met when it is decided
@@ -1112,7 +1117,7 @@ fn build_sweep_def(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Swept>>
     if w.defs.nodes.is_empty() {
         return Ok(None);
     }
-    write_sweep(w, sk, &regs, &envs).map(Some)
+    write_sweep(w, sk, &regs, &row_envs).map(Some)
 }
 
 /// What the definitions are written with: the walk, and per stencil node its
@@ -1242,7 +1247,12 @@ fn interval_faq(idx: Vec<String>, cells: &[(i64, i64)], v: Expr) -> Expr {
     })
 }
 
-fn write_sweep(mut w: Walk, sk: &ShapeKey, regs: &[Option<Region>], envs: &[Bindings]) -> R<Swept> {
+fn write_sweep(
+    mut w: Walk,
+    sk: &ShapeKey,
+    regs: &[Option<Region>],
+    row_envs: &[Bindings],
+) -> R<Swept> {
     let (l, d, rank) = (w.l, w.d, w.n);
     let tag = shape_tag(sk);
     let names: Vec<String> = w.defs.nodes.iter().cloned().collect();
@@ -1354,13 +1364,14 @@ fn write_sweep(mut w: Walk, sk: &ShapeKey, regs: &[Option<Region>], envs: &[Bind
                 env.remove(&n);
             }
             let e = subst_names(r.value(), &env);
-            let e = wr.region(&e, r, &envs[k], &mut changed)?;
+            let e = wr.region(&e, r, &row_envs[k], &mut changed)?;
             let mut n = r.node().clone();
             n.args.clear();
             n.expr = Some(Box::new(e));
+            n.filter = n.filter.map(|f| Box::new(subst_names(&f, &env)));
             Expr::operator(n)
         } else {
-            wr.region(r.value(), r, &envs[k], &mut changed)?
+            wr.region(r.value(), r, &row_envs[k], &mut changed)?
         };
         out.push(if !changed {
             v
@@ -1490,19 +1501,16 @@ pub(crate) fn stencil_view<'a>(
     // the names that depend on a target through the observed
     let targets: HashSet<&str> = targets.iter().map(String::as_str).collect();
     let mut active: HashSet<&str> = targets.clone();
-    let reads: Vec<(&str, HashSet<String>)> = obs
-        .iter()
-        .map(|(o, e)| (o.as_str(), free_variables(e).into_iter().collect()))
-        .collect();
-    loop {
-        let n = active.len();
-        for (o, r) in &reads {
-            if r.iter().any(|x| active.contains(x.as_str())) {
-                active.insert(o);
-            }
+    let mut readers: HashMap<String, Vec<&str>> = HashMap::new();
+    for (o, e) in obs {
+        for name in free_variables(e) {
+            readers.entry(name).or_default().push(o);
         }
-        if active.len() == n {
-            break;
+    }
+    let mut work: Vec<_> = targets.iter().copied().collect();
+    while let Some(name) = work.pop() {
+        if let Some(names) = readers.remove(name) {
+            work.extend(names.into_iter().filter(|&o| active.insert(o)));
         }
     }
     with_layer(&sv.refs, || {

@@ -372,3 +372,20 @@ fn reverse_sweep_through_stencil_nodes() {
         }
     }
 }
+
+#[test]
+fn reverse_sweep_projected_regions() {
+    let file =
+        earthsci_ast::load_path(&root().join("tests/support/projected_stencil.esm")).unwrap();
+    let sv = earthsci_astdiff::sysview(&file, None).unwrap();
+    let (doc, _) =
+        earthsci_astdiff::vjp_document_view(&sv, Wrt::Parameters, &Default::default()).unwrap();
+    let ops = &doc["models"]["VjpEval"]["operators"];
+    let row = &ops["grid.swept1@4,4"]["body"];
+    assert_eq!(row["filter"]["args"][0], "wet");
+    assert_eq!(row["expr"]["args"][0]["args"][1], "i");
+    assert_eq!(
+        ops["grid.node_square@4,4"]["body"]["regions"],
+        json!([[[1, 4]], [[5, 7]]])
+    );
+}

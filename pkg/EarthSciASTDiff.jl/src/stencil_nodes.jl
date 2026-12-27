@@ -124,7 +124,7 @@ function _disjoint(boxes::Vector{_Box})
 end
 
 _box_cells(boxes) = sum(b -> prod(hi - lo + 1 for (lo, hi) in b; init = 1), _disjoint(boxes); init = 0)
-_meet(a::_Box, b::_Box) = all(d -> a[d][1] <= b[d][2] && b[d][1] <= a[d][2], eachindex(a))
+_meet(a::_Box, b::_Box, dims = eachindex(a)) = all(d -> a[d][1] <= b[d][2] && b[d][1] <= a[d][2], dims)
 _moved(b::_Box, s) = _Box([(lo + s[d], hi + s[d]) for (d, (lo, hi)) in enumerate(b)])
 
 # ── the walk of one array definition ────────────────────────────────────────
@@ -162,12 +162,13 @@ _split_def!(W::_SweepWalk, S::_DefInfo) = get!(() -> _name_parts!(W.L, S), W.spl
 const _PART_MIN_OPS = 10
 const _PART_NAME = r"^(.+)\.part\d+$"
 function _name_parts!(L::RefLayer, S::_DefInfo)
-    uses = Dict{String, Int}()
-    first = OrderedDict{String, OpExpr}()      # innermost first
-    bad = Set{String}()
+    ix = StructIndex()
+    uses = Dict{Int, Int}()
+    first = OrderedDict{Int, OpExpr}()      # innermost first
+    bad = Set{Int}()
     function look(e, out::Bool)
         e isa OpExpr || return
-        k = skey(e)
+        k = sid(ix, e)
         out && push!(bad, k)
         uses[k] = get(uses, k, 0) + 1
         (uses[k] > 1 && !out) && return
@@ -180,10 +181,10 @@ function _name_parts!(L::RefLayer, S::_DefInfo)
     end
     look(S.body, false)
     params = Set{String}(S.params)
-    names = Dict{String, OpExpr}()
-    whole = skey(S.body)
-    put(e, top) = !(e isa OpExpr) ? e : (!top && haskey(names, skey(e))) ? names[skey(e)] : map_children(c -> put(c, false), e)
-    count(e) = !(e isa OpExpr) || haskey(names, skey(e)) || _is_ref(e) || e.op == "index" ? 0 : 1 + sum(count, _native_children(e); init = 0)
+    names = Dict{Int, OpExpr}()
+    whole = sid(ix, S.body)
+    put(e, top) = !(e isa OpExpr) ? e : (!top && haskey(names, sid(ix, e))) ? names[sid(ix, e)] : map_children(c -> put(c, false), e)
+    count(e) = !(e isa OpExpr) || haskey(names, sid(ix, e)) || _is_ref(e) || e.op == "index" ? 0 : 1 + sum(count, _native_children(e); init = 0)
     n = 0
     for (k, e) in first
         (uses[k] > 1 && !(k in bad) && k != whole && !isdisjoint(free_variables(e), params)) || continue
@@ -450,7 +451,7 @@ function _place!(W::_SweepWalk, cls::OrderedDict{String, Vector{_Class}}, S::_De
         filled += _box_cells(K.cells)
         span(d) = max(bound(d)[2], hi[d] + s[d]) - min(bound(d)[1], lo[d] + s[d]) + 1
         if prod(Int[span(d) for d in dims]) > 2 * filled ||
-                any(((b, _),) -> any(c -> _meet(b, _moved(c, s)), K.cells), placed)
+                any(((b, _),) -> any(c -> _meet(b, _moved(c, s), dims), K.cells), placed)
             # the dimension along which the array grows by the fewest cells
             wide(d) = bound(d)[2] - bound(d)[1] + 1
             d = dims[argmin([(hi[d] - lo[d] + 1) * prod(Int[wide(k) for k in dims if k != d]) for d in dims])]
@@ -546,18 +547,17 @@ function _build_sweep_def!(L::RefLayer, D::_DefInfo, sk)
     for r in regs
         r === nothing || _scan_axes!(W, value(r[2]), r[3], rows(r[2]))
     end
-    envs = Any[]
+    rowenvs = Any[]
     for (k, r) in enumerate(regs)
-        r === nothing && (push!(envs, nothing); continue)
+        r === nothing && (push!(rowenvs, nothing); continue)
         box, x, env = r
         e2 = copy(env)
         for n in keys(something(x.op == "faq" ? x.ranges : nothing, Dict{String, Any}()))
             delete!(e2, String(n))
         end
-        for (o, d) in rows(x)
-            e2[o] = VarExpr(_coord(d))
-        end
-        push!(envs, e2)
+        rowenv = Dict{String, ASTExpr}(o => VarExpr(_coord(d)) for (o, d) in rows(x))
+        push!(rowenvs, rowenv)
+        merge!(e2, rowenv)
         any(((lo, hi),) -> lo > hi, box) && continue
         contracted = x.op == "faq" && length(x.ranges) > length(x.output_idx)
         _meet!(W, value(x), e2, _Box[box], "", string(k), contracted)
@@ -606,10 +606,10 @@ function _build_sweep_def!(L::RefLayer, D::_DefInfo, sk)
         end
     end
     isempty(W.nodes) && return nothing
-    return _write_sweep!(W, sk, regs, envs)
+    return _write_sweep!(W, sk, regs, rowenvs)
 end
 
-function _write_sweep!(W::_SweepWalk, sk, regs, envs)
+function _write_sweep!(W::_SweepWalk, sk, regs, rowenvs)
     L, D = W.L, W.D
     tag = _shape_tag(D, sk)
     names = sort!(collect(W.nodes))
@@ -713,11 +713,19 @@ function _write_sweep!(W::_SweepWalk, sk, regs, envs)
             hit = e.name in W.nodes || !isempty(_reached_nodes!(W, _read_def!(W, e.name)))
             hit || return EarthSciAST.reconstruct(e; bindings = Dict{String, ASTExpr}(p => f(b) for (p, b) in e.bindings))
             changed = true
-            y = put(_coords(W, _subst_names(e, envs[k]), box), zero_s, d -> rnames[d], Int[lo for (lo, _) in box])
+            y = put(_coords(W, _subst_names(e, rowenvs[k]), box), zero_s, d -> rnames[d], Int[lo for (lo, _) in box])
             return isfaq ? y : _at_cell(y, box)
         end
         # D's parameter names for the region definition's, then the nodes read
-        y = isfaq ? EarthSciAST.reconstruct(x; args = ASTExpr[], expr_body = f(_subst_free_faq(x, env))) : f(x)
+        y = if isfaq
+            free = filter(kv -> !haskey(x.ranges, kv[1]), env)
+            EarthSciAST.reconstruct(
+                x; args = ASTExpr[], expr_body = f(_subst_names(x.expr_body, free)),
+                filter = x.filter === nothing ? nothing : _subst_names(x.filter, free)
+            )
+        else
+            f(x)
+        end
         if !changed
             push!(out, v)
         elseif x !== v
@@ -741,9 +749,6 @@ function _at_cell(e::ASTExpr, box::_Box)
     x === nothing || return lit(box[x[1]][1] + x[2])
     return e isa OpExpr ? map_children(c -> _at_cell(c, box), e) : e
 end
-
-# The body of a region's `faq` with its definition's parameters read as D's.
-_subst_free_faq(x::OpExpr, env) = _subst_names(x.expr_body, filter(kv -> !haskey(x.ranges, kv[1]), env))
 
 # The definition a stencil-node name denotes, written again from the name
 # alone, or `nothing` when `name` is not one.
@@ -791,16 +796,7 @@ function _stencil_view(sv::SysView, wrt::Symbol, forcing, info)
     ctx = info.ctx
     targets = Set{String}(_targets(sv, wrt, forcing, info.obs))
     # the names that depend on a target through the observed
-    active = copy(targets)
-    reads = Dict{String, Set{String}}(o => free_variables(d) for (o, d) in info.obs)
-    grown = true
-    while grown
-        grown = false
-        for (o, r) in reads
-            o in active && continue
-            isdisjoint(r, active) || (push!(active, o); grown = true)
-        end
-    end
+    active = union!(_reader_closure(info.obs, targets), targets)
     return _with_layer(L) do
         # each such reference, and the component of the first equation reading it
         found = Dict{String, Tuple{OpExpr, _Swept, String}}()

@@ -671,6 +671,41 @@ end
     end
 end
 
+@testset "stencil nodes: projected regions" begin
+    path = joinpath(_PRODUCT_DIR, "..", "support", "projected_stencil.esm")
+    sv = sysview(EarthSciAST.load_path(path), "M")
+    EarthSciASTDiff._with_layer(sv.refs) do
+        D = EarthSciASTDiff._def!(sv.refs, "grid")
+        sk = EarthSciASTDiff._parse_shape_tag(D, "4,4", "grid")
+        w = EarthSciASTDiff._sweep_def!(sv.refs, D, sk)
+        # The two rows store b[1:4] and a[1:3] squared on the same axis.
+        @test only(w.nodes).ext == [7]
+        row = EarthSciASTDiff._def!(sv.refs, "grid.swept1@4,4").body
+        @test row.filter.args[1] == VarExpr("wet")
+        @test row.expr_body.args[1].args[2] == VarExpr("i")
+    end
+end
+
+@testset "stencil nodes: discovery on long chains" begin
+    path = joinpath(_PRODUCT_DIR, "..", "support", "projected_stencil.esm")
+    sv = sysview(EarthSciAST.load_path(path), "M")
+    ctx = EarthSciASTDiff._rec_info(sv).ctx
+    obs = EarthSciASTDiff.OrderedDict("o$i" => VarExpr("o$(i - 1)") for i in 1000:-1:1)
+    obs["p"] = VarExpr("o1000")
+    sweep() = EarthSciASTDiff._stencil_view(sv, :time, nothing, (; ctx, obs))
+    @test sweep() === sv
+    obs["o0"] = VarExpr("t")
+    @test sweep() !== sv
+
+    S = EarthSciASTDiff._def!(sv.refs, "square")
+    function allocated(n)
+        S.body = foldl((x, _) -> OpExpr("sin", ASTExpr[x]), 1:n; init = VarExpr("v"))
+        return @allocated EarthSciASTDiff._name_parts!(sv.refs, S)
+    end
+    allocated(8)
+    @test allocated(256) < 8 * allocated(64)
+end
+
 @testset "stencil nodes: which definitions, and where" begin
     path = joinpath(_PRODUCT_DIR, "..", "valid", "indexed_stencil.esm")
     source() = EarthSciASTDiff.JSON3.read(read(path, String), Dict{String, Any})
