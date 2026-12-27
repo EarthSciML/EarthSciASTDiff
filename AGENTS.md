@@ -76,7 +76,9 @@ Julia source map (`pkg/EarthSciASTDiff.jl/src/`):
   `companions.rs`, Python `companions.py`)
 - `steps.jl`        — named steps (spec §4.6): the bands of a row composed
   through the observed graph on the states, parameters and forcing axes,
-  each observed differentiated once and its composed bands memoized; in
+  each observed differentiated once and its composed bands memoized; an
+  array every path passes that is smaller than the target is a column of the
+  pass (`_narrow_steps`, from shapes and structure-only bands); in
   full mode each band's coefficient is a named intermediate
   `_d<u|p|f>_<o>_<k>` over the names it reads (`_intermediates` finds
   those a band list reads, time companions included), and each guard-free

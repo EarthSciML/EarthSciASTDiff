@@ -21,12 +21,13 @@ named intermediate; `letter` the axis letter of the intermediates' names
 definition, 1: declared without a shape); `partials` the reads of the named
 direct partials (§4.6), by observed, column, direct band and position, and
 `npartials` how many each observed has; `taken` the names an
-intermediate's name must be clear of. A layout is shared through
-`_STEP_CACHE`, so `lock` guards everything that fills `composed`, `inters`,
+intermediate's name must be clear of; `narrow` the narrow steps
+(`_narrow_steps`), each with the targets whose bands end on it. A layout is shared through `_STEP_CACHE`, so `lock` guards everything that fills `composed`, `inters`,
 `taken` and `busy` (`_steps_row`, `_steps_composed!`): two tasks on one
 layout take turns, and neither sees the other's half-composed observed.
 """
 struct _Steps
+    narrow::Dict{String, Set{String}}
     letter::String
     taken::Set{String}
     inters::Dict{String, Tuple{String, ASTExpr, Int}}
@@ -51,7 +52,7 @@ end
 # observed.
 function _steps_setup(
         sv::SysView, ctx::Ctx, obs::Dict{String, ASTExpr}, targets, scalars, co::Bool;
-        letter::String = "u", canonical_offsets::Bool = false
+        letter::String = "u", canonical_offsets::Bool = false, narrow::Dict{String, Set{String}} = Dict{String, Set{String}}()
     )
     taken = Set{String}(String(n) for n in keys(sv.variables))
     union!(taken, String(n) for n in keys(sv.index_sets))
@@ -67,11 +68,103 @@ function _steps_setup(
     end
     ctx2 = Ctx(ctx.index_sets, shapes, ctx.params, ctx.refs, ctx.origins, ctx.axes)
     return _Steps(
-        letter, taken, Dict{String, Tuple{String, ASTExpr, Int}}(), tset, cols, Dict{String, ASTExpr}(n => obs[n] for n in sub), obs, ctx2,
+        narrow, letter, taken, Dict{String, Tuple{String, ASTExpr, Int}}(), tset, cols, Dict{String, ASTExpr}(n => obs[n] for n in sub), obs, ctx2,
         Set{String}(scalars), co, canonical_offsets, Dict{Tuple{String, Bool}, Vector{JacEntry}}(),
         Dict{String, Vector{JacEntry}}(), Dict{Tuple{String, String, Int, Int}, ASTExpr}(),
         Dict{String, Int}(), Set{String}(), ReentrantLock()
     )
+end
+
+# The layout `base` of the target `s` alone, whose bands end on `w`: the
+# observed that do not move with `s` are no columns, and the bands `base` holds
+# of an observed that does not read `w` are kept.
+function _ending_on(base::_Steps, w::String, s::String, with_s::Set{String})
+    behind = _moving_observed(base.obs, Set{String}((w,)))
+    composed = Dict{Tuple{String, Bool}, Vector{JacEntry}}(
+        k => JacEntry[e for e in es if e.v == s]
+            for (k, es) in base.composed if k[1] in with_s && !(k[1] in behind)
+    )
+    return _Steps(
+        Dict{String, Set{String}}(w => Set{String}((s,))), base.letter, copy(base.taken),
+        Dict{String, Tuple{String, ASTExpr, Int}}(), Set{String}((s,)), intersect(base.cols, with_s),
+        base.inline, base.obs, base.ctx, base.scalars, base.co, base.canonical_offsets, composed,
+        Dict{String, Vector{JacEntry}}(), Dict{Tuple{String, String, Int, Int}, ASTExpr}(),
+        Dict{String, Int}(), Set{String}(), ReentrantLock()
+    )
+end
+
+# The narrow steps of a single axis's pass over `targets` (§4.6), at most one
+# per target: the smallest array observed that moves with the target, holds
+# fewer values than it, and through which the target reaches every other
+# observed, but for the observed the array is formed from and for bands that
+# read one entry of the target per row. Another target's bands pass through
+# it. Chosen from the source's observed graph, their shapes and the structure
+# of their bands, never from a value. `obs` is every observed definition of the source with the
+# recurrences left out.
+function _narrow_steps(sv::SysView, ctx::Ctx, obs::Dict{String, ASTExpr}, targets, scalars)::Dict{String, Set{String}}
+    size_of(c, n) = prod(get(c.shapes, n, Int[]); init = 1)
+    out = Dict{String, Set{String}}()
+    tset = Set{String}(targets)
+    # a sum over the target: not one entry per row, nor only the pairs a join
+    # or a condition keeps
+    sums(b) = !isempty(b.contracted) && b.join === nothing && b.guard === nothing
+    wide(e, s) = e.v == s && !isempty(e.band.contracted)
+    base = nothing
+    for s in sort!(String[t for t in tset if size_of(ctx, t) > 1])
+        with_s = _moving_observed(obs, Set{String}((s,)))
+        isempty(with_s) && continue
+        base === nothing && (base = _steps_setup(sv, ctx, obs, tset, scalars, false))
+        # the observed each one is formed from, among those that move with `s`
+        reads = Dict{String, Vector{String}}(o => String[m for m in free_variables(obs[o]) if m in with_s] for o in with_s)
+        function feeds(w)
+            seen = Set{String}()
+            work = String[w]
+            while !isempty(work)
+                for m in reads[pop!(work)]
+                    m in seen && continue
+                    push!(seen, m)
+                    push!(work, m)
+                end
+            end
+            return seen
+        end
+        found = Tuple{Int, Int, String, Set{String}}[]
+        for w in with_s
+            (w in base.cols && haskey(base.ctx.shapes, w)) || continue
+            size_of(base.ctx, w) < size_of(ctx, s) || continue
+            f = feeds(w)
+            push!(found, (size_of(base.ctx, w), length(f), w, f))
+        end
+        for (_, _, w, before) in sort!(found; by = x -> x[1:3])
+            own = JacEntry[e for e in _steps_composed!(base, w) if e.v == s]
+            (isempty(own) || !all(e -> sums(e.band), own)) && continue
+            rest = Tuple{Int, String, Bool}[]
+            for o in with_s
+                (o != w && !(o in before) && o in base.cols) || continue
+                f = feeds(o)
+                push!(rest, (length(f), o, w in f))
+            end
+            sort!(rest)
+            # a path beside the array: the observed that do not read it have the
+            # bands of the pass without a narrow step
+            any(((_, o, behind),) -> !behind && any(e -> wide(e, s), _steps_composed!(base, o)), rest) && continue
+            # those that read it, onto this target alone
+            st = _ending_on(base, w, s, with_s)
+            through = beside = false
+            for (_, o, behind) in rest
+                behind || continue
+                bands = _steps_composed!(st, o)
+                through |= any(e -> e.v == w, bands)
+                beside = any(e -> wide(e, s), bands)
+                beside && break
+            end
+            if through && !beside
+                push!(get!(Set{String}, out, w), s)
+                break
+            end
+        end
+    end
+    return out
 end
 
 # The bands of one row (`rhs`, rows `u` of shape `shape_u`) onto the
@@ -80,7 +173,62 @@ end
 # code-point order; within a column the direct bands, then the composites in
 # the order of the observed they pass through; merged and normalized.
 function _steps_row(st::_Steps, u::String, rhs::ASTExpr, inl, shape_u::Vector{Int}; canonical_offsets = st.canonical_offsets)
-    return lock(() -> _steps_row_locked(st, u, rhs, inl, shape_u, canonical_offsets), st.lock)
+    return lock(st.lock) do
+        out = _steps_row_locked(st, u, rhs, inl, shape_u, canonical_offsets)
+        any(e -> haskey(st.narrow, e.v), out) || return out
+        # a row's bands onto a narrow step pass through it to its targets
+        bycol = Dict{String, Vector{Band}}()
+        through = Dict{String, Vector{Band}}()
+        for e in out
+            push!(get!(haskey(st.narrow, e.v) ? through : bycol, e.v, Band[]), e.band)
+        end
+        for v in sort!(collect(keys(through)))
+            bs = through[v]
+            inner = _steps_composed!(st, v; canonical_offsets = canonical_offsets && _exact_columns(bs))
+            _compose_onto!(bycol, bs, JacEntry[e for e in inner if e.v in st.narrow[v]], st)
+        end
+        _steps_collect(u, bycol, canonical_offsets, st.co)
+    end
+end
+
+# Whether every column index of `bs` is a canonical inner band's at integer
+# index bindings: otherwise the original spelling is kept, since the read can
+# substitute other values.
+_exact_columns(bs::Vector{Band}) = all(bs) do b
+    box = _index_box(b)
+    all(c -> _exact_index_magnitude(c, box) !== nothing, b.cidx)
+end
+
+# `bs` composed with the inner entries, added to `bycol` by column, in column
+# order.
+function _compose_onto!(bycol, bs::Vector{Band}, inner::Vector{JacEntry}, st::_Steps)
+    for w in sort!(unique(String[e.v for e in inner]))
+        ib = Band[e.band for e in inner if e.v == w]
+        for x in _compose(bs, ib, w, st.ctx, st.co)
+            push!(get!(bycol, w, Band[]), _steps_sum_free(x, st.co))
+        end
+    end
+    return bycol
+end
+
+# The bands of row `u` collected by column: those of one structure combined,
+# merged and normalized.
+function _steps_collect(u::String, bycol, canonical_offsets::Bool, co::Bool)::Vector{JacEntry}
+    out = JacEntry[]
+    for w in sort!(collect(keys(bycol)))
+        bs = bycol[w]
+        # Direct and composed bands must use the same column spelling.
+        if canonical_offsets
+            for (k, b) in enumerate(bs)
+                box = _index_box(b)
+                bs[k] = _rebuild(b; cidx = ASTExpr[_canon_index(c, box) for c in b.cidx])
+            end
+        end
+        for b in merge_bands(_steps_combine(bs, co))
+            push!(out, JacEntry(u, w, normalize_band(b)))
+        end
+    end
+    return out
 end
 
 # `name_partials` (an observed's own row, full mode): each direct band's
@@ -104,34 +252,15 @@ function _steps_row_locked(
         _check_cell_read(bs, v, ctx)
         # A canonical inner band is equivalent at integer index bindings.
         # Keep the original spelling if this read can substitute other values.
-        exact = canonical_offsets && all(bs) do b
-            box = _index_box(b)
-            all(c -> _exact_index_magnitude(c, box) !== nothing, b.cidx)
-        end
+        exact = canonical_offsets && _exact_columns(bs)
+        ends = get(st.narrow, v, nothing)
         inner = _steps_composed!(st, v; canonical_offsets = exact)
+        ends === nothing || (inner = JacEntry[e for e in inner if !(e.v in ends)])
         name_partials && !isempty(inner) && (bs = _steps_partials!(st, u, v, bs, shape_u))
-        for w in sort!(unique(String[e.v for e in inner]))
-            ib = Band[e.band for e in inner if e.v == w]
-            for x in _compose(bs, ib, w, ctx, st.co)
-                push!(get!(bycol, w, Band[]), _steps_sum_free(x, st.co))
-            end
-        end
+        _compose_onto!(bycol, bs, inner, st)
+        ends === nothing || append!(get!(bycol, v, Band[]), bs)
     end
-    out = JacEntry[]
-    for w in sort!(collect(keys(bycol)))
-        bs = bycol[w]
-        # Direct and composed bands must use the same column spelling.
-        if canonical_offsets
-            for (k, b) in enumerate(bs)
-                box = _index_box(b)
-                bs[k] = _rebuild(b; cidx = ASTExpr[_canon_index(c, box) for c in b.cidx])
-            end
-        end
-        for b in merge_bands(_steps_combine(bs, st.co))
-            push!(out, JacEntry(u, w, normalize_band(b)))
-        end
-    end
-    return out
+    return _steps_collect(u, bycol, canonical_offsets, st.co)
 end
 
 # The DIRECT bands of one row (`rhs`, rows `u` of shape `shape_u`) onto the
@@ -616,10 +745,11 @@ function _steps_pass(
             return hit[2]
         end
         rn = Set{String}(r.name for r in recs)
+        nr = Dict{String, ASTExpr}(k => v for (k, v) in src_obs if !(k in rn))
+        narrow = isempty(columns) ? _narrow_steps(sv, ctx, nr, targets, scalars) : Dict{String, Set{String}}()
         st = _steps_setup(
-            sv, ctx, Dict{String, ASTExpr}(k => v for (k, v) in src_obs if !(k in rn)),
-            isempty(columns) ? targets : vcat(targets, columns), scalars, co;
-            letter = _STEP_LETTER[wrt], canonical_offsets = canonical_offsets
+            sv, ctx, nr, isempty(columns) ? targets : vcat(targets, columns), scalars, co;
+            letter = _STEP_LETTER[wrt], canonical_offsets = canonical_offsets, narrow = narrow
         )
         push!(_STEP_CACHE, (sv, key) => st)
         length(_STEP_CACHE) > _STEP_CACHE_SIZE && popfirst!(_STEP_CACHE)
@@ -693,6 +823,8 @@ function _intermediates(sv::SysView, entries; forcing = nothing, info = nothing)
     # each level's passes taking the levels below as observed.
     level(n) = (o = _inter_parse(n)[2]; isinter(o) ? 1 + level(o) : 0)
     passes = Dict{Tuple{Symbol, Int}, _Steps}()
+    active(wrt) = isempty(recs) ? String[] :
+        String[r.name for r in _active(recs, obs, Set{String}(_targets(sv, wrt, forcing, obs)))]
     # a nested name's own observed is an intermediate of the level below
     function chain!(acc, n)
         push!(acc, n)
@@ -719,10 +851,13 @@ function _intermediates(sv::SysView, entries; forcing = nothing, info = nothing)
                 # (jacobian.jl `_extended_pass`): the same pass, so the same names
                 lv == 0 ? _steps_pass(
                         sv, ctx, obs, recs, wrt, forcing, _targets(sv, wrt, forcing, obs), scalars, true;
-                        columns = isempty(recs) ? String[] :
-                        String[r.name for r in _active(recs, obs, Set{String}(_targets(sv, wrt, forcing, obs)))]
+                        columns = active(wrt)
                     ) :
-                    _steps_setup(sv, ctx, obs2, _targets(sv, wrt, forcing, obs), scalars, true; letter = _STEP_LETTER[wrt])
+                    # the same narrow steps as the passes that named the levels below
+                    _steps_setup(
+                        sv, ctx, obs2, _targets(sv, wrt, forcing, obs), scalars, true; letter = _STEP_LETTER[wrt],
+                        narrow = _steps_pass(sv, ctx, obs, recs, wrt, forcing, _targets(sv, wrt, forcing, obs), scalars, true; columns = active(wrt)).narrow
+                    )
             end
             hit = lock(st.lock) do
                 haskey(st.inters, n) || _steps_composed!(st, o)

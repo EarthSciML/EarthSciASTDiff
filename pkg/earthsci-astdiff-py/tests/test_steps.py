@@ -109,6 +109,28 @@ def test_source_observed_spelled_like_an_intermediate():
         assert J[(f"u[{i + 1}]", f"u[{i + 1}]")] == pytest.approx(-6 * 0.4 * v * v, rel=1e-12)
 
 
+@pytest.mark.parametrize(
+    ("name", "cut"),
+    [("narrow_step", True), ("narrow_step_bypassed", False), ("narrow_step_shared", True)],
+)
+def test_an_array_every_path_passes_is_a_narrow_step(valid_dir, name, cut):
+    # `act` is read over the two ion amounts, not the five salts, unless
+    # another sum over the salts reaches the tendency beside it; the values
+    # are the goldens' (test_values.py)
+    from earthsci_astdiff.steps import intermediates
+
+    sv = sysview(ea.load_path(str(valid_dir / f"{name}.esm")), "M")
+    inters = intermediates(sv, [e.band for e in jacobian_bands(sv)])
+    ext = [
+        r[1]
+        for _, o, d, _ in inters
+        if o == "act" and getattr(d, "ranges", None)
+        for r in d.ranges.values()
+        if isinstance(r, list | tuple)
+    ]
+    assert ext and (max(ext) < 5) == cut
+
+
 def test_compose_ties_a_repeated_joined_name():
     # an inner band joined over its rows (a, b), read by an outer band at
     # w[i, i]: the second joined row name is tied to `i`, so the join binds

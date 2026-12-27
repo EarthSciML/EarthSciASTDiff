@@ -12,6 +12,9 @@ for name in (
         "elementwise_quotient",
         "faq_elementwise",
         "guarded_partials",
+        "narrow_step",
+        "narrow_step_bypassed",
+        "narrow_step_shared",
         "product_reduction_scan",
     )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
@@ -312,6 +315,8 @@ for (name, wrt) in (
         ("param_chain", (:states, :parameters)),
         ("param_chain", (:time, :states)),
         ("param_chain", (:time, :parameters)),
+        ("narrow_step", (:states, :states)),
+        ("narrow_step_shared", (:states, :states)),
     )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     mname = first(keys(file.models))
@@ -378,6 +383,8 @@ for (name, wrt) in (
         ("param_chain", (:states, :parameters)),
         ("param_chain", (:time, :states)),
         ("param_chain", (:time, :parameters)),
+        ("narrow_step", (:states, :states)),
+        ("narrow_step_shared", (:states, :states)),
     )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     forms = wrt == (:states, :states) ? (:contract, :symmetric) : (:contract,)
