@@ -375,8 +375,7 @@ fn reverse_sweep_through_stencil_nodes() {
 
 #[test]
 fn reverse_sweep_projected_regions() {
-    let file =
-        earthsci_ast::load_path(&root().join("tests/support/projected_stencil.esm")).unwrap();
+    let file = earthsci_ast::load_path(root().join("tests/support/projected_stencil.esm")).unwrap();
     let sv = earthsci_astdiff::sysview(&file, None).unwrap();
     let (doc, _) =
         earthsci_astdiff::vjp_document_view(&sv, Wrt::Parameters, &Default::default()).unwrap();
