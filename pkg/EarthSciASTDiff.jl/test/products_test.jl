@@ -596,6 +596,298 @@ end
     end
 end
 
+# The `Jᵀλ` document written without stencil nodes: every use composed over
+# D's own bands (§9.1), the oracle of the sweep through them.
+function _unswept_vjp(file, wrt)
+    sv, _ = EarthSciASTDiff._sv_src(file, nothing)
+    pp = EarthSciASTDiff._product_pass(sv, wrt, nothing, EarthSciASTDiff._rec_info(sv); uses = true)
+    return EarthSciASTDiff._vjp_document(sv, pp, nothing)
+end
+
+# The document under test runs on EarthSciAST's default compiler, its oracle on
+# the interpreter. Before EarthSciAST 0.23.0 (its 7e4a45920) the interpreter
+# puts a named array's definition where a reference binds the name, and refuses
+# some references then; the reverse product of two chained array operators
+# meets that without stencil nodes too.
+@testset "the reverse sweep through stencil nodes" begin
+    for (name, nodes) in (
+                "shared_stencil" => ["face", "slope"], "indexed_stencil" => ["rec", "wt"],
+                "repeated_values" => ["weno5", "weno5_part1", "weno5_part3"],
+                "scoped_stencils" => ["mid"],
+            ), wrt in (:states, :parameters)
+        file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "$name.esm"))
+        doc, io = vjp_document(file; wrt)
+        tag = wrt == :states ? "" : ".$wrt"
+        @test stable_json(doc) == read(joinpath(_PRODUCT_DIR, "$name$tag.vjp.evaldoc.json"), String)
+        vars = keys(doc["models"][io.model]["variables"])
+        # one cotangent per cell of each shared definition, nothing composed
+        for S in nodes
+            @test any(v -> occursin(Regex("^_vbar_.*_node\\d_$S\$"), v), vars)
+        end
+        # the composed parameter products of these hold a scalar sum over an
+        # array definition's cells, which EarthSciAST's pointwise lift
+        # refuses: the forward product below is their oracle
+        name in ("repeated_values", "scoped_stencils") && wrt == :parameters && continue
+        plain, pio = _unswept_vjp(file, wrt)
+        @test !any(contains(".node_"), keys(plain["models"][pio.model]["operators"]))
+        cells(d, names) = begin
+            _, _, _, _, vm = tw_build(EarthSciASTDiff.JSON3.read(stable_json(d)); model_name = "VjpEval", compiler = :native)
+            sort!([String(k) for k in keys(vm) if any(n -> k == n || startswith(k, n * "["), values(names))])
+        end
+        lam, out = cells(doc, io.lam), cells(doc, io.vjp)
+        src = _doc_source(file, first(keys(file.models)), NamedTuple())
+        near = Dict(r => 1.1 * src.u0[k] + 0.013 * k for (k, r) in enumerate(src.rownames))
+        hot = src.rownames[6]
+        # the defaults hold ties of the limiter's guard; a cell not finite and
+        # zero cotangents: the same cells are not finite either way
+        for (u, l) in (
+                (Dict(), k -> 1.0 + 0.1k), (near, k -> isodd(k) ? 1.0 : -0.5), (near, k -> 0.0),
+                (merge(near, Dict(hot => NaN)), k -> Float64(k % 2)),
+                (merge(near, Dict(hot => Inf)), k -> Float64(k % 3 == 0)),
+            )
+            inputs = Dict(n => l(k) for (k, n) in enumerate(lam))
+            a = _eval_product(doc, io.model, u, inputs, 0.0; compiler = :native)
+            b = _eval_product(plain, pio.model, u, inputs, 0.0)
+            for n in out
+                @test isfinite(a(n)) == isfinite(b(n))
+                isfinite(a(n)) && isfinite(b(n)) && @test a(n) ≈ b(n) rtol = 1.0e-11 atol = 1.0e-12
+            end
+        end
+    end
+end
+
+@testset "stencil nodes: scalar parameters against the forward product" begin
+    for (name, states, n, ps) in (
+            ("repeated_values", ("u", "m"), 12, ("c", "uin", "eps", "dx")),
+            ("scoped_stencils", ("u", "v", "w", "m", "n", "r"), 8, ("c",)),
+        )
+        file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "$name.esm"))
+        rev, vio = vjp_document(file; wrt = :parameters)
+        fwd, jio = jvp_document(file; wrt = :parameters)
+        cells = [(v, i) for v in states for i in 1:n]
+        for (l, scale) in ((i -> 1.0 + 0.1i, 1.0), (i -> isodd(i) ? 1.0 : -0.5, 1.07), (i -> 0.0, 1.0))
+            u = Dict("$v[$i]" => scale * (1.3 + sin(1.7i + length(v) + (v == "m"))) for (v, i) in cells)
+            lam = Dict(c => l(k) for (k, c) in enumerate(cells))
+            g = _eval_product(rev, vio.model, u, Dict("$(vio.lam[v])[$i]" => lam[(v, i)] for (v, i) in cells), 0.0; compiler = :native)
+            for p in ps
+                f = _eval_product(fwd, jio.model, u, Dict(n => Float64(q == p) for (q, n) in jio.v), 0.0)
+                want = sum(lam[(v, i)] * f("$(jio.jvp[v])[$i]") for (v, i) in cells)
+                @test g(vio.vjp[p]) ≈ want rtol = 1.0e-11 atol = 1.0e-13
+            end
+        end
+    end
+end
+
+# Names and references a sweep must keep apart (`scoped_stencils` holds their
+# values against the composed product).
+@testset "stencil nodes: names and references" begin
+    layer(path) = sysview(EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", path)), "M")
+    swept(sv, name, tag) = begin
+        D = EarthSciASTDiff._def!(sv.refs, name)
+        EarthSciASTDiff._sweep_def!(sv.refs, D, EarthSciASTDiff._parse_shape_tag(D, tag, name))
+    end
+    sv = layer("valid/scoped_stencils.esm")
+    EarthSciASTDiff._with_layer(sv.refs) do
+        # `first` reads `mid` at two literal cells of a region one cell thick:
+        # the offsets 0 and 1 of the other cells' reference
+        w = swept(sv, "ends", "8")
+        @test [(x.S, x.ext) for x in w.nodes] == [("mid", [7])]
+        # `mid` at its own value cannot be read from an array of itself
+        @test swept(sv, "nested", "8") === nothing
+        # `row`'s sum has an index `k`, the name its parameter is given
+        @test swept(sv, "summed", "8") === nothing
+        # the region's index is `_n1`
+        @test only(swept(sv, "named", "8").nodes).param == "_n1_"
+        # and so is that of a sum in a scalar definition that reads one
+        @test only(swept(sv, "tallied", "8").nodes).param == "_n1"
+        @test EarthSciASTDiff._def!(sv.refs, "tally.on@mid").params == ["q", "_n1_"]
+    end
+    # A filter that reads an index may keep a body from the cells it cannot be
+    # evaluated at; one that does not leaves the region as it is.
+    src = read(joinpath(_PRODUCT_DIR, "..", "support", "projected_stencil.esm"), String)
+    for (f, n) in ("\"mask\"" => 1, "\"i\"" => 0)
+        x = sysview(EarthSciAST.load_string(replace(src, "\"args\": [\"mask\", 0]" => "\"args\": [$f, 1]")), "M")
+        EarthSciASTDiff._with_layer(x.refs) do
+            w = swept(x, "grid", "4,4")
+            @test (w === nothing ? 0 : length(w.nodes)) == n
+        end
+    end
+    # An array definition inside a definition is evaluated as written.
+    sv = layer("support/nested_array_stencil.esm")
+    EarthSciASTDiff._with_layer(sv.refs) do
+        @test [x.S for x in swept(sv, "through", "8").nodes] == ["scaled"]
+        @test EarthSciASTDiff._def!(sv.refs, "scaled.on@mid").params == ["q", "_n1"]
+    end
+    # no integer to read as an offset
+    @test EarthSciASTDiff._affine(OpExpr("-", ASTExpr[VarExpr("x"), NumExpr(1.0e30)])) === nothing
+end
+
+@testset "stencil nodes: projected regions" begin
+    path = joinpath(_PRODUCT_DIR, "..", "support", "projected_stencil.esm")
+    sv = sysview(EarthSciAST.load_path(path), "M")
+    EarthSciASTDiff._with_layer(sv.refs) do
+        D = EarthSciASTDiff._def!(sv.refs, "grid")
+        sk = EarthSciASTDiff._parse_shape_tag(D, "4,4", "grid")
+        w = EarthSciASTDiff._sweep_def!(sv.refs, D, sk)
+        # The two rows store b[1:4] and a[1:3] squared on the same axis.
+        @test only(w.nodes).ext == [7]
+        row = EarthSciASTDiff._def!(sv.refs, "grid.swept1@4,4").body
+        @test row.filter.args[1] == VarExpr("wet")
+        @test row.expr_body.args[1].args[2] == VarExpr("i")
+    end
+
+    # The enclosing mask parameter now shares the row index's name.
+    src = replace(read(path, String), "wet" => "i")
+    sv = sysview(EarthSciAST.load_string(src), "M")
+    EarthSciASTDiff._with_layer(sv.refs) do
+        D = EarthSciASTDiff._def!(sv.refs, "grid")
+        sk = EarthSciASTDiff._parse_shape_tag(D, "4,4", "grid")
+        @test EarthSciASTDiff._sweep_def!(sv.refs, D, sk) === nothing
+    end
+end
+
+@testset "stencil nodes: discovery on long chains" begin
+    path = joinpath(_PRODUCT_DIR, "..", "support", "projected_stencil.esm")
+    sv = sysview(EarthSciAST.load_path(path), "M")
+    ctx = EarthSciASTDiff._rec_info(sv).ctx
+    obs = EarthSciASTDiff.OrderedDict("o$i" => VarExpr("o$(i - 1)") for i in 1000:-1:1)
+    obs["p"] = VarExpr("o1000")
+    sweep() = EarthSciASTDiff._stencil_view(sv, :time, nothing, (; ctx, obs))
+    @test sweep() === sv
+    obs["o0"] = VarExpr("t")
+    @test sweep() !== sv
+
+    S = EarthSciASTDiff._def!(sv.refs, "square")
+    function allocated(n)
+        S.body = foldl((x, _) -> OpExpr("sin", ASTExpr[x]), 1:n; init = VarExpr("v"))
+        return @allocated EarthSciASTDiff._name_parts!(sv.refs, S)
+    end
+    allocated(8)
+    @test allocated(256) < 8 * allocated(64)
+end
+
+@testset "stencil nodes: many references through one scalar definition" begin
+    path = joinpath(_PRODUCT_DIR, "..", "valid", "indexed_stencil.esm")
+    function allocated(n)
+        L = sysview(EarthSciAST.load_path(path), "M").refs
+        E = EarthSciASTDiff
+        E._with_layer(L) do
+            W = E._SweepWalk(L, E._def!(L, "weno"), Set(["beta"]))
+            wt = E._def!(L, "wt")
+            wt.body = OpExpr(
+                "+", ASTExpr[
+                    E._ref_node(L, "beta", Dict{String, ASTExpr}("q" => VarExpr("q"), "i" => IntExpr(i)))
+                        for i in 1:n
+                ]
+            )
+            rec = E._def!(L, "rec")
+            return @allocated E._on_nodes!(W, rec)
+        end
+    end
+    allocated(8)
+    @test allocated(256) < 8 * allocated(64)
+end
+
+@testset "stencil nodes: which definitions, and where" begin
+    path = joinpath(_PRODUCT_DIR, "..", "valid", "indexed_stencil.esm")
+    source() = EarthSciASTDiff.JSON3.read(read(path, String), Dict{String, Any})
+    function swept(src, tag = "12,,")
+        sv = sysview(EarthSciAST.load_string(stable_json(src)), "M")
+        EarthSciASTDiff._with_layer(sv.refs) do
+            D = EarthSciASTDiff._def!(sv.refs, "weno")
+            EarthSciASTDiff._sweep_def!(sv.refs, D, EarthSciASTDiff._parse_shape_tag(D, tag, "weno")), sv.refs
+        end
+    end
+    w, L = swept(source())
+    # `beta` is evaluated once per cell of `wt`: composed. The boundary
+    # region's `rec` at the literal cell 2 is a reference of its own: one cell
+    # past the 10 of the interior, and two past the 11 of `wt`
+    @test [(x.S, x.ext) for x in w.nodes] == [("rec", [11]), ("wt", [13])]
+    # a definition written again from its name alone
+    sv = sysview(EarthSciAST.load_path(path), "M")
+    EarthSciASTDiff._with_layer(sv.refs) do
+        for n in ("weno.node_rec@12,,", "weno.swept@12,,", "rec.on@wt")
+            @test stable_json(EarthSciASTDiff._def!(sv.refs, n).entry) == stable_json(L.derived[n])
+        end
+    end
+    # under a branch of an `ifelse` a definition is evaluated only there
+    src = source()
+    ops = src["models"]["M"]["operators"]
+    ops["rec"]["body"] = Dict("op" => "ifelse", "args" => Any[Dict("op" => ">", "args" => Any["eps", 1]), 0.0, ops["rec"]["body"]])
+    @test [x.S for x in first(swept(src)).nodes] == ["rec"]
+    # one evaluation per cell: nothing is shared
+    src = source()
+    src["models"]["M"]["operators"]["weno"]["body"] = Dict(
+        "op" => "faq", "args" => Any[], "output_idx" => Any["i"], "ranges" => Dict("i" => Any[1, 12]),
+        "expr" => Dict(
+            "op" => "apply_operator", "args" => Any[], "name" => "beta",
+            "bindings" => Dict("q" => "q", "i" => "i")
+        )
+    )
+    @test first(swept(src, "12")) === nothing
+end
+
+@testset "stencil nodes: the repeated values of a definition's body" begin
+    path = joinpath(_PRODUCT_DIR, "..", "valid", "repeated_values.esm")
+    source() = EarthSciASTDiff.JSON3.read(read(path, String), Dict{String, Any})
+    o(op, args...) = Dict{String, Any}("op" => op, "args" => Any[args...])
+    function swept(src)
+        sv = sysview(EarthSciAST.load_string(stable_json(src)), "M")
+        EarthSciASTDiff._with_layer(sv.refs) do
+            D = EarthSciASTDiff._def!(sv.refs, "ddx")
+            tag = join([p == "q" ? "12" : "" for p in D.params if p in D.array || p in D.structural], ",")
+            EarthSciASTDiff._sweep_def!(sv.refs, D, EarthSciASTDiff._parse_shape_tag(D, tag, "ddx")), sv.refs
+        end
+    end
+    part(w) = [x.S for x in w.nodes]
+    w, L = swept(source())
+    @test "weno5" in part(w) && "weno5.part1" in part(w)
+    # every value of the reconstruction is over the same cells
+    @test allunique(part(w)) && length(unique([x.ext for x in w.nodes])) == 1
+    # definitions written again from their names alone, and the source's own
+    # definition unchanged
+    sv = sysview(EarthSciAST.load_path(path), "M")
+    EarthSciASTDiff._with_layer(sv.refs) do
+        on = only(k for k in keys(L.derived) if startswith(k, "weno5.on@"))
+        for n in ("weno5.part2", "ddx.node_weno5.part1@12,,", on)
+            @test stable_json(EarthSciASTDiff._def!(sv.refs, n).entry) == stable_json(L.derived[n])
+        end
+        @test !occursin("part", stable_json(EarthSciASTDiff._def!(sv.refs, "weno5").entry))
+    end
+    # a value of enough operations read twice, one of too few, and one read
+    # under a branch
+    function body(v; branch = false)
+        src = source()
+        ops = src["models"]["M"]["operators"]
+        two = o("*", v, o("+", v, o("+", "b", o("+", "c", o("+", "d", "e")))))
+        ops["weno5"]["body"] = branch ? o("ifelse", o(">", "eps", 1), o("*", "a", 2), two) : two
+        return part(first(swept(src)))
+    end
+    sums(n) = foldl((x, _) -> o("+", x, "a"), 1:n; init = "eps")
+    big, small = sums(EarthSciASTDiff._PART_MIN_OPS), sums(EarthSciASTDiff._PART_MIN_OPS - 1)
+    @test body(big) == ["weno5", "weno5.part1"]
+    @test body(small) == ["weno5"]
+    @test body(big; branch = true) == ["weno5"]
+    # a definition evaluated only at both ends of the row: its cells side by
+    # side, not one array over the row
+    src = source()
+    ops = src["models"]["M"]["operators"]
+    ops["end"] = Dict("params" => Any["a", "b"], "body" => o("*", "a", o("^", "b", 2)))
+    q(k) = o("index", "q", k)
+    call(j, k) = Dict("op" => "apply_operator", "args" => Any[], "name" => "end", "bindings" => Dict("a" => q(j), "b" => q(k)))
+    ops["ddx"]["body"]["regions"] = Any[Any[Any[3, 10]], Any[Any[1, 1]], Any[Any[2, 2]], Any[Any[11, 11]], Any[Any[12, 12]]]
+    row = Dict("op" => "faq", "args" => Any[], "output_idx" => Any["i"], "ranges" => Dict("i" => Any[3, 10]), "expr" => q("i"))
+    ops["ddx"]["body"]["values"] = Any[row, o("*", "qb", call(1, 2)), o("-", call(1, 2), "eps"), o("/", call(11, 12), "dx"), call(11, 12)]
+    w = first(swept(src))
+    @test [(x.S, x.ext) for x in w.nodes] == [("end", [2])]
+    # both cells hold their own value
+    doc, io = vjp_document(EarthSciAST.load_string(stable_json(src)))
+    plain, pio = _unswept_vjp(EarthSciAST.load_string(stable_json(src)), :states)
+    lam = Dict("$(n)[$i]" => 1.0 + 0.1i for n in values(io.lam) for i in 1:12)
+    a, b = _eval_product(doc, io.model, Dict(), lam, 0.0), _eval_product(plain, pio.model, Dict(), lam, 0.0)
+    @test all(a("$n[$i]") ≈ b("$n[$i]") for n in values(io.vjp) for i in 1:12)
+end
+
 @testset "adjoint support omits normalized zero bands" begin
     path = joinpath(_PRODUCT_DIR, "..", "valid", "adjoint_zero_band.esm")
     source = EarthSciASTDiff.JSON3.read(read(path, String), Dict{String, Any})

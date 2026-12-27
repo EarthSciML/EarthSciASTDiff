@@ -343,3 +343,76 @@ fn array_observed_through_an_alias_definition() {
         golden(&format!("{name}.bands.json"))
     );
 }
+
+/// `Jᵀλ` documents through stencil nodes (spec §3.6, §9.3): each scalar
+/// definition a stencil's cells share is one array with one cotangent. A
+/// limited flux-form operator with boundary regions, a ghost line and clamped
+/// cells, used by two states; and a WENO operator whose scalar definitions
+/// read the array at a cell index bound to them; and stencils whose names and
+/// references the sweep must keep apart. Both axes match the
+/// reference's goldens byte for byte.
+#[test]
+fn reverse_sweep_through_stencil_nodes() {
+    for (name, node) in [
+        ("shared_stencil", "fluxdiv.node_face@8x3,9x3,3"),
+        ("indexed_stencil", "weno.node_wt@12,,"),
+        ("repeated_values", "ddx.node_weno5.part1@12,,"),
+        ("scoped_stencils", "ends.node_mid@8"),
+    ] {
+        let file = load(name);
+        let sv = earthsci_astdiff::sysview(&file, None).unwrap();
+        for (wrt, tag) in [(Wrt::States, ""), (Wrt::Parameters, ".parameters")] {
+            let (doc, _) =
+                earthsci_astdiff::vjp_document_view(&sv, wrt, &Default::default()).unwrap();
+            let ops = doc["models"]["VjpEval"]["operators"].as_object().unwrap();
+            assert!(ops.contains_key(node), "{name}: {:?}", ops.keys());
+            assert_eq!(
+                stable_json(&doc),
+                golden(&format!("{name}{tag}.vjp.evaldoc.json")),
+                "{name}{tag}"
+            );
+        }
+    }
+}
+
+#[test]
+fn reverse_sweep_projected_regions() {
+    let file = earthsci_ast::load_path(root().join("tests/support/projected_stencil.esm")).unwrap();
+    let sv = earthsci_astdiff::sysview(&file, None).unwrap();
+    let (doc, _) =
+        earthsci_astdiff::vjp_document_view(&sv, Wrt::Parameters, &Default::default()).unwrap();
+    let ops = &doc["models"]["VjpEval"]["operators"];
+    let row = &ops["grid.swept1@4,4"]["body"];
+    assert_eq!(row["filter"]["args"][0], "wet");
+    assert_eq!(row["expr"]["args"][0]["args"][1], "i");
+    assert_eq!(
+        ops["grid.node_square@4,4"]["body"]["regions"],
+        json!([[[1, 4]], [[5, 7]]])
+    );
+}
+
+#[test]
+fn reverse_sweep_projected_filter_capture() {
+    let src = fs::read_to_string(root().join("tests/support/projected_stencil.esm")).unwrap();
+    let file = earthsci_ast::load_string(&src.replace("wet", "i")).unwrap();
+    let sv = earthsci_astdiff::sysview(&file, None).unwrap();
+    let (doc, _) =
+        earthsci_astdiff::vjp_document_view(&sv, Wrt::Parameters, &Default::default()).unwrap();
+    let ops = doc["models"]["VjpEval"]["operators"].as_object().unwrap();
+    assert!(ops.contains_key("grid"));
+    assert!(!ops.contains_key("grid.swept1@4,4"));
+}
+
+/// An array definition a stencil node's body references is evaluated as
+/// written: the nodes inside it are not the reader's.
+#[test]
+fn reverse_sweep_array_definition_inside_a_node() {
+    let file =
+        earthsci_ast::load_path(root().join("tests/support/nested_array_stencil.esm")).unwrap();
+    let sv = earthsci_astdiff::sysview(&file, None).unwrap();
+    let (doc, _) =
+        earthsci_astdiff::vjp_document_view(&sv, Wrt::States, &Default::default()).unwrap();
+    let ops = doc["models"]["VjpEval"]["operators"].as_object().unwrap();
+    assert!(ops.contains_key("through.swept@8.vjp__n1@7"));
+    assert!(!ops.keys().any(|k| k.starts_with("ends.on@")));
+}

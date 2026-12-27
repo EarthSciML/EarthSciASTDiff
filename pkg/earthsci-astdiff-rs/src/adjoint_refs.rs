@@ -24,16 +24,17 @@ use crate::clip::{index_box, RIdx};
 use crate::eval_cse::Defs;
 use crate::helpers::{is_zero, ser_expr, skey};
 use crate::inline::{all_names, binders};
-use crate::jacobian::{JacEntry, Wrt};
+use crate::jacobian::{inline_row, JacEntry, Wrt};
 use crate::operator_refs::{
-    abstract_refs, adjoint_param_tag, holds_guard, is_ref, key_text, ref_bands_skip, restore_band,
-    shape_tag, used_params, with_layer, DefInfo, RefLayer, ShapeKey,
+    abstract_refs, adjoint_param_tag, holds_guard, is_ref, key_text, ref_bands_skip, ref_node,
+    restore_band, shape_tag, used_params, with_layer, DefInfo, RefLayer, ShapeKey,
 };
 use crate::products::{
     covers_column, guard_fold, kahn, rho, row_names, sfold, shift_of, sop, sread, ssubst,
     strong_zero, ProductPass,
 };
 use crate::reductions::fresh;
+use crate::stencil_nodes::{is_stored_node, written_name};
 use crate::steps::{check_cell_read, steps_obs_row, Steps};
 
 type R<T> = Result<T, BandError>;
@@ -357,28 +358,41 @@ impl Uses {
 /// counting D's use nodes in the code-point order of their references'
 /// canonical JSON, `_` appended until clear of `taken` and of the names
 /// made before it (definitions in code-point order); and the renaming of
-/// the provisional names.
+/// the provisional names. `nodes`: the pass's column observed; one that is
+/// its own use node (a stencil node's) keeps its name.
 pub(crate) fn use_names<'a>(
     u: &Uses,
     taken: &HashSet<String>,
     bands: impl IntoIterator<Item = &'a JacEntry>,
+    nodes: &HashMap<String, Vec<JacEntry>>,
 ) -> (IndexMap<String, UseNode>, HashMap<String, String>) {
-    let mut reached: HashSet<&str> = HashSet::new();
+    let mut reached: HashSet<&str> = u
+        .byname
+        .keys()
+        .filter(|n| nodes.contains_key(*n))
+        .map(String::as_str)
+        .collect();
     for en in bands {
         if u.byname.contains_key(&en.v) {
             reached.insert(u.byname.get_key_value(&en.v).unwrap().0.as_str());
         }
     }
     let mut by_d: HashMap<&str, Vec<&UseNode>> = HashMap::new();
+    let mut uses = IndexMap::new();
+    let mut reached: Vec<&str> = reached.into_iter().collect();
+    reached.sort();
     for n in reached {
         let x = &u.byname[n];
-        by_d.entry(x.d.name.as_str()).or_default().push(x);
+        if nodes.contains_key(n) {
+            uses.insert(n.to_string(), x.clone());
+        } else {
+            by_d.entry(written_name(&x.d.name)).or_default().push(x);
+        }
     }
     let mut ds: Vec<&str> = by_d.keys().copied().collect();
     ds.sort();
     let mut taken = taken.clone();
     let mut ren = HashMap::new();
-    let mut uses = IndexMap::new();
     for dn in ds {
         let mut xs = by_d[dn].clone();
         xs.sort_by(|a, b| a.key.cmp(&b.key));
@@ -405,7 +419,7 @@ pub(crate) fn rename_uses(es: &mut [JacEntry], ren: &HashMap<String, String>) {
 /// The array references of `rhs` that may be use nodes, each once, in the
 /// code-point order of their canonical JSON: those read outside every
 /// reference's bindings whose bindings read no index bound around them.
-fn use_candidates(l: &RefLayer, rhs: &Expr) -> R<Vec<Expr>> {
+pub(crate) fn use_candidates(l: &RefLayer, rhs: &Expr) -> R<Vec<Expr>> {
     struct W<'l> {
         l: &'l RefLayer,
         order: Vec<(String, Expr)>,
@@ -496,7 +510,15 @@ fn use_candidates(l: &RefLayer, rhs: &Expr) -> R<Vec<Expr>> {
 
 /// The use node of reference `r`, made on first meeting, or `None` when it
 /// is kept composed.
-fn use_node(u: &mut Uses, st: &Steps, l: &RefLayer, r: &Expr) -> R<Option<UseNode>> {
+///
+/// `name`: the observed holding a stencil node, which is its own use node.
+fn use_node(
+    u: &mut Uses,
+    st: &Steps,
+    l: &RefLayer,
+    r: &Expr,
+    name: Option<&str>,
+) -> R<Option<UseNode>> {
     let k = skey(r);
     if let Some(hit) = u.bykey.get(&k) {
         return Ok(if hit.is_empty() {
@@ -505,7 +527,10 @@ fn use_node(u: &mut Uses, st: &Steps, l: &RefLayer, r: &Expr) -> R<Option<UseNod
             Some(u.byname[hit].clone())
         });
     }
-    let x = make_use(u, st, l, r, &k)?;
+    let mut x = make_use(u, st, l, r, &k)?;
+    if let (Some(x), Some(name)) = (&mut x, name) {
+        x.name = name.to_string();
+    }
     u.bykey
         .insert(k, x.as_ref().map(|x| x.name.clone()).unwrap_or_default());
     if let Some(x) = &x {
@@ -617,13 +642,12 @@ pub(crate) fn uses_direct_row(
 ) -> R<Vec<JacEntry>> {
     let ctx = &st.ctx;
     let mut obs_names = None;
-    let rhs =
-        crate::jacobian::inline_row(rhs, row, inl, &mut obs_names, ctx, &st.obs, &st.scalars)?;
+    let rhs = inline_row(rhs, row, inl, &mut obs_names, ctx, &st.obs, &st.scalars)?;
     let mut found: Vec<UseNode> = Vec::new();
     if let Some(l) = &ctx.refs {
         with_layer(&Some(l.clone()), || -> R<()> {
             for r in use_candidates(l, &rhs)? {
-                if let Some(x) = use_node(u, st, l, &r)? {
+                if let Some(x) = use_node(u, st, l, &r, None)? {
                     found.push(x);
                 }
             }
@@ -691,7 +715,35 @@ fn uses_direct(st: &Steps, u: &mut Uses, o: &str) -> R<Vec<JacEntry>> {
         return Ok(hit.clone());
     }
     let (rhs, inl, shape) = steps_obs_row(st, o);
-    let out = uses_direct_row(st, u, o, &rhs, &inl, &shape)?;
+    // The observed holding a stencil node, or the array read through them
+    // (§9.3), is the use node of its definition: the adjoint terms read its
+    // own cotangent. Of two observed holding the same reference the first met
+    // is; the other reads it.
+    let node = match st.obs.get(o).and_then(ref_node) {
+        Some(n) if is_stored_node(n.name.as_deref().unwrap_or("")) => {
+            let mut names = None;
+            let row = inline_row(&rhs, o, &inl, &mut names, &st.ctx, &st.obs, &st.scalars)?;
+            // the row over its shape reads the reference whole
+            let r = match &row {
+                Expr::Operator(n) => match n.expr.as_deref() {
+                    Some(Expr::Operator(x)) => x.args.first().cloned(),
+                    _ => None,
+                },
+                _ => None,
+            };
+            match (r, &st.ctx.refs) {
+                (Some(r), Some(l)) => with_layer(&st.ctx.refs, || use_node(u, st, l, &r, Some(o)))?
+                    .is_some_and(|x| x.name == o),
+                _ => false,
+            }
+        }
+        _ => false,
+    };
+    let out = if node {
+        Vec::new()
+    } else {
+        uses_direct_row(st, u, o, &rhs, &inl, &shape)?
+    };
     u.direct.insert(o.to_string(), out.clone());
     Ok(out)
 }
@@ -736,7 +788,13 @@ pub(crate) fn uses_closure(
         for en in &es {
             reach(en, false, st, u, &out, &mut work);
         }
+        let own = u.byname.get(&o).map(|x| x.args.clone());
         out.insert(o, es);
+        for (_, c, _) in own.unwrap_or_default() {
+            if st.cols.contains(&c) && !out.contains_key(&c) {
+                work.push(c);
+            }
+        }
     }
     Ok(out)
 }
