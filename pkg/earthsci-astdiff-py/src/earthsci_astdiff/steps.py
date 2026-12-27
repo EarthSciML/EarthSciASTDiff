@@ -501,7 +501,8 @@ def _steps_partials(st: Steps, o: str, v: str, bs: list, shape: list) -> list:
             out.append(b)
             continue
         pos = [0]
-        names = {r for r in b.ridx if isinstance(r, str)} | {c[0] for c in b.contracted}
+        names = {r: b.rows[d] for d, r in enumerate(b.ridx) if isinstance(r, str)}
+        names.update({n: (lo, hi) for n, lo, hi in b.contracted})
 
         def namer(x, held, j=j, b=b, pos=pos, names=names):
             if _plain_term(x):
@@ -540,24 +541,34 @@ def _name_partials(e, namer, held):
     return op(e.op, *[_name_partials(a, namer, held) for a in e.args])
 
 
-def _under(held, x, names: set):
-    """The sub-term ``x`` gated by the conditions it stands under (``held``,
-    innermost first): zero where it is not selected, so that naming it
-    evaluates nothing new. A condition that reads only the band's names
-    (``names``) selects rows of the reader and is left to it, unless the
-    sub-term or a condition that is kept reads one of its names."""
+def _under(held, x, names: dict):
+    """Leave independent row equalities to the reader only if their
+    selected branches have a common witness in the band's interval."""
     if not held:
         return x
-    guards = [free_variables(c) for c, _ in held]
     reads = set(free_variables(x))
-    kept = [False] * len(held)
-    grown = True
-    while grown:
-        grown = False
-        for i, fv in enumerate(guards):
-            if not kept[i] and any(n not in names or n in reads for n in fv):
-                kept[i] = grown = True
-                reads |= fv
+    groups = {}
+    kept = [True] * len(held)
+    for i, (c, taken) in enumerate(held):
+        if isinstance(c, ExprNode) and c.op in ("==", "!="):
+            n, k = c.args
+            if isinstance(n, str) and n in names and type(k) is int:
+                groups.setdefault(n, []).append((i, k, taken == (c.op == "==")))
+                continue
+        reads.update(free_variables(c))
+    for n, group in groups.items():
+        if n in reads:
+            continue
+        lo, hi = names[n]
+        excluded = set()
+        for _, k, equal in group:
+            if equal:
+                lo, hi = max(lo, k), min(hi, k)
+            else:
+                excluded.add(k)
+        if sum(lo <= k <= hi for k in excluded) < hi - lo + 1:
+            for i, _, _ in group:
+                kept[i] = False
     for (c, taken), keep in zip(held, kept, strict=True):
         if not keep:
             continue

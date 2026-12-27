@@ -432,8 +432,10 @@ function _steps_partials!(st::_Steps, o::String, v::String, bs::Vector{Band}, sh
             continue
         end
         pos = Ref(0)
-        names = Set{String}(r for r in b.ridx if r isa String)
-        union!(names, String[n for (n, _, _) in b.contracted])
+        names = Dict{String, Tuple{Int, Int}}(r => b.rows[d] for (d, r) in enumerate(b.ridx) if r isa String)
+        for (n, lo, hi) in b.contracted
+            names[n] = (lo, hi)
+        end
         function namer(x, held)
             _plain_term(x) && return x
             return _partial_read!(st, o, (o, v, j, (pos[] += 1)), x, _under(held, x, names), b, shape)
@@ -467,23 +469,37 @@ function _name_partials(e::ASTExpr, namer, held)
     return op(e.op, ASTExpr[_name_partials(a, namer, held) for a in e.args]...)
 end
 
-# The sub-term `x` gated by the conditions it stands under (`held`, innermost
-# first): zero where it is not selected, so that naming it evaluates nothing
-# new. A condition that reads only the band's names (`names`) selects rows of
-# the reader and is left to it, unless the sub-term or a condition that is
-# kept reads one of its names.
-function _under(held, x::ASTExpr, names::Set{String})
+# Leave independent row equalities to the reader only if their selected
+# branches have a common witness in the band's interval.
+function _under(held, x::ASTExpr, names)
     isempty(held) && return x
-    guards = [free_variables(c) for (c, _) in held]
     reads = Set{String}(free_variables(x))
-    kept = falses(length(held))
-    grown = true
-    while grown
-        grown = false
-        for (i, fv) in enumerate(guards)
-            if !kept[i] && any(n -> !(n in names) || n in reads, fv)
-                kept[i] = grown = true
-                union!(reads, fv)
+    groups = Dict{String, Vector{Tuple{Int, Int, Bool}}}()
+    kept = trues(length(held))
+    for (i, (c, taken)) in enumerate(held)
+        if c isa OpExpr && c.op in ("==", "!=")
+            n, k = c.args
+            if n isa VarExpr && haskey(names, n.name) && k isa IntExpr
+                push!(get!(groups, n.name, Tuple{Int, Int, Bool}[]), (i, k.value, taken == (c.op == "==")))
+                continue
+            end
+        end
+        union!(reads, free_variables(c))
+    end
+    for (n, group) in groups
+        n in reads && continue
+        lo, hi = names[n]
+        excluded = Set{Int}()
+        for (_, k, equal) in group
+            if equal
+                lo, hi = max(lo, k), min(hi, k)
+            else
+                push!(excluded, k)
+            end
+        end
+        if lo <= hi && count(k -> lo <= k <= hi, excluded) <= hi - lo
+            for (i, _, _) in group
+                kept[i] = false
             end
         end
     end

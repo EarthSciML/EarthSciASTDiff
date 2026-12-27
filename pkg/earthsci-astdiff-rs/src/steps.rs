@@ -528,11 +528,16 @@ fn steps_partials(st: &mut Steps, o: &str, v: &str, bs: Vec<Band>, shape: &[i64]
             out.push(b);
             continue;
         }
-        let mut names: HashSet<String> = b.contracted.iter().map(|c| c.0.clone()).collect();
-        names.extend(b.ridx.iter().filter_map(|r| match r {
-            RIdx::Name(n) => Some(n.clone()),
-            _ => None,
-        }));
+        let mut names: HashMap<_, _> = b
+            .contracted
+            .iter()
+            .map(|(n, lo, hi)| (n, (*lo, *hi)))
+            .collect();
+        for (r, bounds) in b.ridx.iter().zip(&b.rows) {
+            if let RIdx::Name(n) = r {
+                names.insert(n, *bounds);
+            }
+        }
         let mut pos = 0usize;
         let coef = name_partials(&b.coef, &mut Vec::new(), &mut |x: &Expr, held: &[Held]| {
             if plain_term(x) {
@@ -601,25 +606,47 @@ fn name_partials(
     }
 }
 
-/// The sub-term `x` gated by the conditions it stands under: zero where it is
-/// not selected, so that naming it evaluates nothing new. A condition that
-/// reads only the band's names (`names`) selects rows of the reader and is
-/// left to it, unless the sub-term or a condition that is kept reads one of
-/// its names.
-fn under(held: &[Held], x: &Expr, names: &HashSet<String>) -> Expr {
+/// Leave independent row equalities to the reader only if their selected
+/// branches have a common witness in the band's interval.
+fn under(held: &[Held], x: &Expr, names: &HashMap<&String, (i64, i64)>) -> Expr {
     if held.is_empty() {
         return x.clone();
     }
-    let guards: Vec<_> = held.iter().map(|(c, _)| free_variables(c)).collect();
     let mut reads = free_variables(x);
-    let mut kept = vec![false; held.len()];
-    let mut grown = true;
-    while grown {
-        grown = false;
-        for (keep, fv) in kept.iter_mut().zip(&guards) {
-            if !*keep && fv.iter().any(|n| !names.contains(n) || reads.contains(n)) {
-                (*keep, grown) = (true, true);
-                reads.extend(fv.iter().cloned());
+    let mut groups = HashMap::new();
+    let mut kept = vec![true; held.len()];
+    for (i, (c, taken)) in held.iter().enumerate() {
+        if let Expr::Operator(node) = c {
+            if let [Expr::Variable(n), Expr::Integer(k)] = node.args.as_slice() {
+                if matches!(node.op.as_str(), "==" | "!=") && names.contains_key(n) {
+                    groups.entry(n).or_insert_with(Vec::new).push((
+                        i,
+                        *k,
+                        *taken == (node.op == "=="),
+                    ));
+                    continue;
+                }
+            }
+        }
+        reads.extend(free_variables(c));
+    }
+    for (n, group) in groups {
+        if reads.contains(n) {
+            continue;
+        }
+        let (mut lo, mut hi) = names[n];
+        let mut excluded = HashSet::new();
+        for &(_, k, equal) in &group {
+            if equal {
+                lo = lo.max(k);
+                hi = hi.min(k);
+            } else {
+                excluded.insert(k);
+            }
+        }
+        if lo <= hi && excluded.iter().filter(|&&k| lo <= k && k <= hi).count() as i64 <= hi - lo {
+            for (i, _, _) in group {
+                kept[i] = false;
             }
         }
     }
