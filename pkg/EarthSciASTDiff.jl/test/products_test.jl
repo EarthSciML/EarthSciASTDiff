@@ -604,6 +604,11 @@ function _unswept_vjp(file, wrt)
     return EarthSciASTDiff._vjp_document(sv, pp, nothing)
 end
 
+# The document under test runs on EarthSciAST's default compiler, its oracle on
+# the interpreter. Before EarthSciAST 0.23.0 (its 7e4a45920) the interpreter
+# puts a named array's definition where a reference binds the name, and refuses
+# some references then; the reverse product of two chained array operators
+# meets that without stencil nodes too.
 @testset "the reverse sweep through stencil nodes" begin
     for (name, nodes) in (
                 "shared_stencil" => ["face", "slope"], "indexed_stencil" => ["rec", "wt"],
@@ -625,7 +630,7 @@ end
         plain, pio = _unswept_vjp(file, wrt)
         @test !any(contains(".node_"), keys(plain["models"][pio.model]["operators"]))
         cells(d, names) = begin
-            _, _, _, _, vm = tw_build(EarthSciASTDiff.JSON3.read(stable_json(d)); model_name = "VjpEval", compiler = :interpreter)
+            _, _, _, _, vm = tw_build(EarthSciASTDiff.JSON3.read(stable_json(d)); model_name = "VjpEval", compiler = :native)
             sort!([String(k) for k in keys(vm) if any(n -> k == n || startswith(k, n * "["), values(names))])
         end
         lam, out = cells(doc, io.lam), cells(doc, io.vjp)
@@ -640,7 +645,7 @@ end
                 (merge(near, Dict(hot => Inf)), k -> Float64(k % 3 == 0)),
             )
             inputs = Dict(n => l(k) for (k, n) in enumerate(lam))
-            a = _eval_product(doc, io.model, u, inputs, 0.0)
+            a = _eval_product(doc, io.model, u, inputs, 0.0; compiler = :native)
             b = _eval_product(plain, pio.model, u, inputs, 0.0)
             for n in out
                 @test isfinite(a(n)) == isfinite(b(n))
@@ -657,7 +662,7 @@ end
     for (l, scale) in ((i -> 1.0 + 0.1i, 1.0), (i -> isodd(i) ? 1.0 : -0.5, 1.07), (i -> 0.0, 1.0))
         u = Dict("$v[$i]" => scale * (1.3 + sin(1.7i + length(v) + (v == "m"))) for v in ("u", "m") for i in 1:12)
         lam(v, i) = l(i + 12 * (v == "m"))
-        g = _eval_product(rev, vio.model, u, Dict("$(vio.lam[v])[$i]" => lam(v, i) for v in ("u", "m") for i in 1:12), 0.0)
+        g = _eval_product(rev, vio.model, u, Dict("$(vio.lam[v])[$i]" => lam(v, i) for v in ("u", "m") for i in 1:12), 0.0; compiler = :native)
         for p in ("c", "uin", "eps", "dx")
             f = _eval_product(fwd, jio.model, u, Dict(n => Float64(q == p) for (q, n) in jio.v), 0.0)
             want = sum(lam(v, i) * f("$(jio.jvp[v])[$i]") for v in ("u", "m") for i in 1:12)
