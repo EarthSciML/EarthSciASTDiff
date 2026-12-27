@@ -116,6 +116,9 @@ pub fn sysview<'a>(file: &'a EsmFile, model_name: Option<&str>) -> Result<SysVie
         .component_operators(&format!("models.{name}"))
         .to_json();
     let (equations, refs) = closed_refs(&raw, &model.equations, &index_sets)?;
+    let equations =
+        crate::loop_names::distinct_equations(&equations, model.variables.keys(), refs.as_deref())?
+            .map_or(equations, Cow::Owned);
     Ok(SysView {
         variables: model
             .variables
@@ -208,6 +211,9 @@ pub fn sysview_flat(flat: &FlattenedSystem) -> Result<SysView<'_>, BandError> {
         var.to_mut().shape = Some(axes);
     }
     let (equations, refs) = closed_refs(&flat.template_registry, &flat.equations, &index_sets)?;
+    let equations =
+        crate::loop_names::distinct_equations(&equations, variables.keys(), refs.as_deref())?
+            .map_or(equations, Cow::Owned);
     Ok(SysView {
         variables,
         equations,
@@ -226,7 +232,8 @@ type ClosedRefs<'a> = (
 
 // The equations and the reference layer of a registry closed as `flatten`
 // closes it: every reference binds the free names of the definitions it
-// reaches (operator_refs.rs `close_registry`).
+// reaches (operator_refs.rs `close_registry`). No argument of one names an
+// index of the definition (captures.rs `resolve_captures`).
 fn closed_refs<'a>(
     raw: &IndexMap<String, serde_json::Value>,
     eqs: &'a Vec<Equation>,
@@ -250,6 +257,8 @@ fn closed_refs<'a>(
                 .collect(),
         )
     };
+    let (reg, new) = crate::captures::resolve_captures(reg, &eqs)?;
+    let eqs = new.map_or(eqs, Cow::Owned);
     Ok((eqs, refs_of(&reg, index_sets)))
 }
 

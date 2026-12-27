@@ -6,6 +6,7 @@
 pub(crate) mod adjoint_refs;
 pub mod bands;
 pub mod branches;
+mod captures;
 pub mod clip;
 pub(crate) mod coalesce;
 pub(crate) mod companions;
@@ -16,6 +17,7 @@ pub(crate) mod hashcons;
 pub mod helpers;
 pub mod inline;
 pub mod jacobian;
+mod loop_names;
 pub mod operator_refs;
 pub mod points;
 pub mod products;

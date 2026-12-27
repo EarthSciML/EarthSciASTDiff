@@ -1,0 +1,1 @@
+[{"coef":{"args":[{"args":["_c1_i",{"args":["y","_c1_i"],"op":"index"}],"op":"*"},{"args":[{"args":["_c1_i",{"args":["r","_c1_i"],"op":"index"}],"op":"*"},{"args":["_du_y_1","_c1_i"],"op":"index"}],"op":"*"}],"op":"+"},"col":"r","col_idx":["_c1_i"],"row":"r","row_idx":["_c1_i"],"rows":[[1,3]]}]

@@ -85,11 +85,13 @@ include("hashcons.jl")       # structural interning (size-independent equality)
 include("simplify_branches.jl") # ifelse-aware simplification (swell control)
 include("cse.jl")            # hash-consed template extraction (swell control)
 include("scalar_rules.jl")   # dscalar: the per-op derivative table
+include("loop_names.jl")     # loop symbols renamed apart from declared names and parameters
 include("inline.jl")         # observed inlining, index-of-makearray lowering
 include("bands.jl")          # Band + the array-level band calculus
 include("reductions.jl")     # filters, max/min/* reductions, one-hot index reads
 include("clip.jl")           # static region clipping + band re-merging
 include("operator_refs.jl")  # operator references: derived definitions, composition
+include("captures.jl")       # references whose arguments name an index of the definition
 include("system.jl")         # SysView over Model / FlattenedSystem, expansion
 include("recurrence.jl")     # causal recurrences: extended system, transfer, sweeps
 include("companions.jl")     # time companions: d/dt of each moving observed, named once

@@ -179,7 +179,7 @@ impl Fresh<'_> {
 }
 
 /// `_c<n>_k` → `k`, so a renamed name renames to `_c<m>_k`, not `_c<m>__c<n>_k`.
-fn strip_generated(name: &str) -> &str {
+pub(crate) fn strip_generated(name: &str) -> &str {
     if let Some(rest) = name.strip_prefix("_c") {
         let d = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
         if d > 0 && rest[d..].starts_with('_') {

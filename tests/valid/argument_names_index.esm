@@ -1,0 +1,711 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "argument_names_index",
+    "description": "References whose arguments name an index of the definition: substitution is syntactic (esm-spec 9.6.3 constraint 5), so the loop of the definition binds the name."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    },
+    "cells": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "s": {
+          "type": "unknown",
+          "default": 1.0
+        },
+        "u": {
+          "type": "unknown",
+          "shape": [
+            "x"
+          ],
+          "default": 1.0
+        },
+        "v": {
+          "type": "unknown",
+          "shape": [
+            "x"
+          ],
+          "default": 1.0
+        },
+        "w": {
+          "type": "unknown",
+          "shape": [
+            "x",
+            "x"
+          ]
+        },
+        "q": {
+          "type": "parameter",
+          "default": 0.8
+        },
+        "px": {
+          "type": "parameter",
+          "shape": [
+            "x"
+          ],
+          "default": [
+            0.5,
+            1.5,
+            1.2
+          ]
+        },
+        "py": {
+          "type": "parameter",
+          "shape": [
+            "x"
+          ],
+          "default": [
+            0.5,
+            0.5,
+            0.2
+          ]
+        },
+        "west": {
+          "type": "parameter",
+          "shape": [
+            "cells"
+          ],
+          "default": [
+            0.0,
+            1.0,
+            2.0
+          ]
+        },
+        "south": {
+          "type": "parameter",
+          "shape": [
+            "cells"
+          ],
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "east": {
+          "type": "parameter",
+          "shape": [
+            "cells"
+          ],
+          "default": [
+            1.0,
+            2.0,
+            3.0
+          ]
+        },
+        "north": {
+          "type": "parameter",
+          "shape": [
+            "cells"
+          ],
+          "default": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "r": {
+          "type": "unknown",
+          "shape": [
+            "cells",
+            "x"
+          ]
+        },
+        "b": {
+          "type": "unknown",
+          "shape": [
+            "x"
+          ],
+          "default": 1.0
+        },
+        "h": {
+          "type": "unknown",
+          "shape": [
+            "x"
+          ],
+          "default": 1.0
+        }
+      },
+      "operators": {
+        "both": {
+          "params": [
+            "y"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              "y",
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "k": [
+                    1,
+                    2
+                  ]
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    "k",
+                    "y",
+                    "y"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "cell": {
+          "params": [
+            "c",
+            "g"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "g",
+              "j",
+              {
+                "op": "index",
+                "args": [
+                  "c",
+                  "i"
+                ]
+              },
+              {
+                "op": "index",
+                "args": [
+                  "c",
+                  "j"
+                ]
+              }
+            ]
+          }
+        },
+        "pairs": {
+          "params": [
+            "area",
+            "c"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "x"
+              },
+              "j": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "area",
+                {
+                  "op": "index",
+                  "args": [
+                    "c",
+                    "j"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "overlap": {
+          "params": [
+            "c",
+            "g"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "pairs",
+            "bindings": {
+              "area": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "cell",
+                "bindings": {
+                  "c": "c",
+                  "g": "g"
+                }
+              },
+              "c": "c"
+            }
+          }
+        },
+        "squares": {
+          "params": [
+            "i",
+            "c"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "i",
+                {
+                  "op": "index",
+                  "args": [
+                    "c",
+                    "i"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "c",
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "near": {
+          "params": [
+            "c",
+            "g"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              "g",
+              "i",
+              {
+                "op": "index",
+                "args": [
+                  "c",
+                  "j"
+                ]
+              },
+              {
+                "op": "index",
+                "args": [
+                  "c",
+                  "j"
+                ]
+              }
+            ]
+          }
+        },
+        "gated": {
+          "params": [
+            "area",
+            "xs",
+            "ys",
+            "west",
+            "south",
+            "east",
+            "north"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i",
+              "j"
+            ],
+            "ranges": {
+              "i": {
+                "from": "cells"
+              },
+              "j": {
+                "from": "x"
+              }
+            },
+            "expr": "area",
+            "join": [
+              {
+                "overlap": {
+                  "src_env": [
+                    "xs",
+                    "ys"
+                  ],
+                  "tgt_env": [
+                    "west",
+                    "south",
+                    "east",
+                    "north"
+                  ],
+                  "eps": 0.0
+                }
+              }
+            ]
+          }
+        },
+        "regrid": {
+          "params": [
+            "c",
+            "g",
+            "xs",
+            "ys",
+            "west",
+            "south",
+            "east",
+            "north"
+          ],
+          "body": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "gated",
+            "bindings": {
+              "area": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "near",
+                "bindings": {
+                  "c": "c",
+                  "g": "g"
+                }
+              },
+              "xs": "xs",
+              "ys": "ys",
+              "west": "west",
+              "south": "south",
+              "east": "east",
+              "north": "north"
+            }
+          }
+        },
+        "strip": {
+          "params": [
+            "a",
+            "f",
+            "lo",
+            "hi"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": [
+                "lo",
+                "hi"
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "f",
+                {
+                  "op": "index",
+                  "args": [
+                    "a",
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "halo": {
+          "params": [
+            "a",
+            "g"
+          ],
+          "body": {
+            "op": "makearray",
+            "args": [],
+            "regions": [
+              [
+                [
+                  1,
+                  2
+                ]
+              ],
+              [
+                [
+                  3,
+                  3
+                ]
+              ]
+            ],
+            "values": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "strip",
+                "bindings": {
+                  "a": "a",
+                  "f": {
+                    "op": "*",
+                    "args": [
+                      "g",
+                      "i"
+                    ]
+                  },
+                  "lo": 1,
+                  "hi": 2
+                }
+              },
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "strip",
+                "bindings": {
+                  "a": "a",
+                  "f": {
+                    "op": "index",
+                    "args": [
+                      "a",
+                      "i"
+                    ]
+                  },
+                  "lo": 3,
+                  "hi": 3
+                }
+              }
+            ]
+          }
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "k": [
+                1,
+                3
+              ]
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "both",
+              "bindings": {
+                "y": {
+                  "op": "*",
+                  "args": [
+                    "k",
+                    "q",
+                    "s"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": "w",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "overlap",
+            "bindings": {
+              "c": "u",
+              "g": "q"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "faq",
+              "args": [],
+              "output_idx": [],
+              "ranges": {
+                "m": {
+                  "from": "x"
+                }
+              },
+              "expr": {
+                "op": "index",
+                "args": [
+                  "w",
+                  "k",
+                  "m"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "v",
+                    "i"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                {
+                  "op": "apply_operator",
+                  "args": [],
+                  "name": "squares",
+                  "bindings": {
+                    "i": "i",
+                    "c": "v"
+                  }
+                },
+                "i"
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "r",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "regrid",
+            "bindings": {
+              "c": "b",
+              "g": "q",
+              "xs": "px",
+              "ys": "py",
+              "west": "west",
+              "south": "south",
+              "east": "east",
+              "north": "north"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "b"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "faq",
+              "args": [],
+              "output_idx": [],
+              "ranges": {
+                "m": {
+                  "from": "x"
+                }
+              },
+              "expr": {
+                "op": "index",
+                "args": [
+                  "r",
+                  "k",
+                  "m"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "h"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "halo",
+            "bindings": {
+              "a": "h",
+              "g": "q"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

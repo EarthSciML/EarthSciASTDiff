@@ -70,9 +70,9 @@ function sysview(file::EarthSciAST.EsmFile, model_name; data_sources = file.data
     if raw !== nothing && !isempty(raw)
         eqs, refs = _closed_refs(raw, eqs, isets)
     end
+    vars = Dict{String, Any}(String(k) => v for (k, v) in model.variables)
     return SysView(
-        Dict{String, Any}(String(k) => v for (k, v) in model.variables),
-        eqs, isets, file.domain, data_sources, refs
+        vars, _distinct_equations(eqs, vars, refs), isets, file.domain, data_sources, refs
     )
 end
 
@@ -130,15 +130,17 @@ function sysview(flat::EarthSciAST.FlattenedSystem; data_sources = nothing)
     reg = flat.template_registry
     eqs, refs = isempty(reg) ? (flat.equations, nothing) :
         _closed_refs(reg, flat.equations, isets)
-    return SysView(vars, eqs, isets, flat.domain, data_sources, refs)
+    return SysView(vars, _distinct_equations(eqs, vars, refs), isets, flat.domain, data_sources, refs)
 end
 
 # The equations and the reference layer of a registry closed as `flatten`
 # closes it (`_close_registry`): every reference binds the free names of the
-# definitions it reaches.
+# definitions it reaches. No argument of one names an index of the definition
+# (`_resolve_captures`).
 function _closed_refs(raw, eqs, isets)
     reg, closing = _close_registry(raw)
     eqs = isempty(closing) ? eqs : [_close_equation(eq, closing) for eq in eqs]
+    reg, eqs = _resolve_captures(reg, eqs)
     return eqs, RefLayer(reg, _iset_sizes(isets))
 end
 
@@ -373,6 +375,16 @@ function _indexed_definition(eq)
     names = String[x.name for x in sub]
     (String[string(x) for x in something(f.output_idx, Any[])] == names && allunique(names)) ||
         return (name, nothing)
+    # a right-hand side over the same symbols (`faq{i}(y[i]) ~ faq{i}(…)`, the
+    # same equation, esm-spec §6.3.1) is that form already; the left-hand side
+    # gives the output ranges (esm-spec §4.3.1.2)
+    r = eq.rhs
+    if r isa OpExpr && r.op == "faq" && r.expr_body !== nothing &&
+            String[string(x) for x in something(r.output_idx, Any[])] == names
+        ranges = Dict{String, Any}(n => x for (n, x) in something(r.ranges, Dict()) if !(n in names))
+        merge!(ranges, Dict{String, Any}(n => x for (n, x) in something(f.ranges, Dict()) if n in names))
+        return (name, EarthSciAST.reconstruct(r; ranges))
+    end
     return (
         name, OpExpr(
             "faq", ASTExpr[]; output_idx = Any[names...],

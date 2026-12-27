@@ -182,7 +182,8 @@ function _def!(L::RefLayer, name::AbstractString)::_DefInfo
     if haskey(L.registry, name)
         entry = L.registry[name]
         params = String[String(p) for p in something(_entry_get(entry, "params"), Any[])]
-        body = expression_from_json(_entry_get(entry, "body"))
+        # from here on no loop symbol of the body is spelled like a parameter
+        body = _distinct_params(expression_from_json(_entry_get(entry, "body")), params)
         d = _DefInfo(
             name, params, body, entry, false, Set{String}(), Set{String}(),
             Set{String}(), 0
@@ -400,6 +401,9 @@ function _register_derived!(L::RefLayer, name::String, params::Vector{String}, b
                 "the system"
         )
     )
+    # the calculus reads a name under a loop of that name as the index; a
+    # definition's body as its parameter (§9.6.3 constraint 5)
+    body = _distinct_loops(body, params)
     old = get(L.defs, name, nothing)
     if old !== nothing
         (old.params == params && skey(old.body) == skey(body)) || throw(
@@ -1328,6 +1332,10 @@ end
 # definitions it references — become trailing parameters, sorted, and every
 # reference binds each to its own name. The view of a single model is closed
 # the same way, so every analysis meets closed bodies whatever the input.
+# A callee's free name that a loop around the reference binds is that loop's
+# index, not free in the caller. A free name that another loop of the body
+# binds would be the new parameter under that loop too (§9.6.3 constraint 5),
+# so the loop symbol is renamed first, as `flatten` does.
 
 # (closed registry, name → the free names its references must bind).
 function _close_registry(raw)
@@ -1346,14 +1354,12 @@ function _close_registry(raw)
         hit === nothing || return hit
         n in stack && throw(BandError("operator `$n` references itself"))
         haskey(bodies, n) || return String[]
-        ps = Set{String}(params[n])
-        acc = Set{String}(x for x in free_variables(bodies[n]) if !(x in ps))
+        callees = Dict{String, Vector{String}}()
         _foreach_ref(bodies[n]) do r
-            for x in fr(String(r.name), vcat(stack, n))
-                x in ps || push!(acc, x)
-            end
+            callees[String(r.name)] = fr(String(r.name), vcat(stack, n))
         end
-        return free[n] = sort!(collect(acc))
+        read = free_variables(_close_refs(bodies[n], callees))
+        return free[n] = sort!(String[x for x in read if !(x in params[n])])
     end
     closing = Dict{String, Vector{String}}(n => fr(n, String[]) for n in keys(bodies))
     all(isempty, values(closing)) && return reg, Dict{String, Vector{String}}()
@@ -1364,8 +1370,10 @@ function _close_registry(raw)
             continue
         end
         e = OrderedDict{String, Any}(String(k) => v for (k, v) in pairs(d))
-        e["params"] = Any[params[n]..., (x for x in closing[n] if !(x in params[n]))...]
-        e["body"] = EarthSciAST.serialize_expression(_close_refs(bodies[n], closing))
+        e["params"] = Any[params[n]..., closing[n]...]
+        e["body"] = EarthSciAST.serialize_expression(
+            _distinct_loops(_close_refs(bodies[n], closing), Set{String}(closing[n]))
+        )
         out[n] = e
     end
     return out, closing

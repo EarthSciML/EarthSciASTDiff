@@ -59,6 +59,7 @@ end
             "time_test.jl",
             "elementwise_aligned_test.jl",
             "whole_array_read_test.jl",
+            "index_names_test.jl",
             "forcing_test.jl",
             "second_order_test.jl",
             "products_test.jl",
