@@ -10,11 +10,13 @@
       },
       "equations": [
         {"lhs": "a", "rhs": {
-          "op": "faq", "output_idx": ["j"], "args": [], "ranges": {"j": [1, 9]},
+          "op": "faq", "output_idx": ["j"], "args": [], "ranges": {"j": [1, 10]},
+          "filter": {"op": "<=", "args": ["j", 9]},
           "expr": {"op": "index", "args": ["u", {"op": "+", "args": ["j", 1]}]}
         }},
         {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": {
-          "op": "faq", "output_idx": ["i"], "args": [], "ranges": {"i": [2, 6]},
+          "op": "faq", "output_idx": ["i"], "args": [], "ranges": {"i": [1, 10]},
+          "filter": {"op": "and", "args": [{"op": ">=", "args": ["i", 2]}, {"op": "<=", "args": ["i", 6]}]},
           "expr": {"op": "+", "args": [
             {"op": "index", "args": ["a", {"op": "+", "args": ["i", 1]}]},
             {"op": "index", "args": ["u", {"op": "+", "args": [{"op": "+", "args": ["i", 1]}, 1]}]}
@@ -29,13 +31,15 @@
       },
       "equations": [
         {"lhs": "a", "rhs": {
-          "op": "faq", "output_idx": ["j"], "args": [], "ranges": {"j": [2, 4]},
+          "op": "faq", "output_idx": ["j"], "args": [], "ranges": {"j": [1, 10]},
+          "filter": {"op": "and", "args": [{"op": ">=", "args": ["j", 2]}, {"op": "<=", "args": ["j", 4]}]},
           "expr": {"op": "index", "args": ["u", {
             "op": "-", "args": [{"op": "+", "args": ["j", 9007199254740992]}, 9007199254740992]
           }]}
         }},
         {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": {
-          "op": "faq", "output_idx": ["i"], "args": [], "ranges": {"i": [2, 4]},
+          "op": "faq", "output_idx": ["i"], "args": [], "ranges": {"i": [1, 10]},
+          "filter": {"op": "and", "args": [{"op": ">=", "args": ["i", 2]}, {"op": "<=", "args": ["i", 4]}]},
           "expr": {"op": "index", "args": ["a", "i"]}
         }}
       ]
@@ -51,7 +55,8 @@
           "expr": {"op": "index", "args": ["u", {"op": "-", "args": [{"op": "+", "args": ["j", 1]}, 1]}]}
         }},
         {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": {
-          "op": "faq", "output_idx": ["i"], "args": [], "ranges": {"i": [1, 4]},
+          "op": "faq", "output_idx": ["i"], "args": [], "ranges": {"i": [1, 10]},
+          "filter": {"op": "<=", "args": ["i", 4]},
           "expr": {"op": "index", "args": ["a", {"op": "+", "args": ["i", 0.4999999999999998]}]}
         }}
       ]
@@ -79,7 +84,8 @@
       "variables": {"u": {"type": "unknown", "shape": ["x"], "default": 0.5}},
       "equations": [
         {"lhs": {"op": "D", "args": ["u"], "wrt": "t"}, "rhs": {
-          "op": "faq", "output_idx": ["k"], "args": [], "ranges": {"k": [2, 6]},
+          "op": "faq", "output_idx": ["k"], "args": [], "ranges": {"k": [1, 10]},
+          "filter": {"op": "and", "args": [{"op": ">=", "args": ["k", 2]}, {"op": "<=", "args": ["k", 6]}]},
           "expr": {"op": "index", "args": [
             {"op": "apply_operator", "name": "twice", "args": [], "bindings": {"a": "u"}}, "k"
           ]}

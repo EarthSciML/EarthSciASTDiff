@@ -25,7 +25,11 @@ def _chain():
             "op": "faq",
             "output_idx": ["i"],
             "args": [],
-            "ranges": {"i": [lo, hi]},
+            "ranges": {"i": [1, 10]},
+            "filter": {
+                "op": "and",
+                "args": [{"op": ">=", "args": ["i", lo]}, {"op": "<=", "args": ["i", hi]}],
+            },
             "expr": {"op": "+", "args": [ix(a, "+"), ix(a, "-")]},
         }
 
