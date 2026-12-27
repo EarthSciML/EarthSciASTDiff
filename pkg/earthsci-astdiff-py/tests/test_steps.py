@@ -3,6 +3,7 @@ Structure-only passes compose; a chain with many paths stays linear, and the
 time companions align elementwise operands by index set."""
 
 import json
+from itertools import pairwise
 
 import earthsci_ast as ea
 import pytest
@@ -126,3 +127,80 @@ def test_compose_ties_a_repeated_joined_name():
     names = [n for n, _ in b.join[1]]
     assert len(set(names)) == 2 and "i" in names
     assert b.guard is not None and "==" in skey(b.guard)
+
+
+def test_partial_keeps_inner_guard_under_diagonal_mask():
+    from earthsci_astdiff.steps import _under, op
+
+    # With active true only on the diagonal and z negative, log must stay unreachable.
+    active = op("index", "active", "i", "j")
+    off_diag = op("!=", "i", "j")
+    leaf = op("log", "z")
+    gated = _under([(off_diag, True), (active, True)], leaf, {"i": (1, 2), "j": (1, 2)})
+    assert gated == op("ifelse", active, op("ifelse", off_diag, leaf, 0), 0)
+
+
+def test_partial_leaves_out_a_chain_of_row_conditions():
+    from earthsci_astdiff.steps import _under, op
+
+    leaf = op("log", "z")
+    chain = [(op("==", "i", 2), True), (op("==", "i", 1), False)]
+    assert _under(chain, leaf, {"i": (1, 2)}) == leaf
+    # one kept condition that reads the name keeps the whole chain
+    active = op("index", "active", "i")
+    gated = op("ifelse", op("==", "i", 2), op("ifelse", active, leaf, 0), 0)
+    gated = op("ifelse", op("==", "i", 1), 0, gated)
+    assert _under([(active, True), *chain], leaf, {"i": (1, 2)}) == gated
+
+
+def test_partial_scans_only_leaf_and_conditions(monkeypatch):
+    from earthsci_astdiff import steps
+
+    original = steps.free_variables
+    scanned = []
+
+    def record(expr):
+        scanned.append(expr)
+        return original(expr)
+
+    monkeypatch.setattr(steps, "free_variables", record)
+    leaf = steps.op("log", steps.op("index", "z", "i"))
+    guards = [steps.op("!=", "i", k) for k in range(4)]
+    steps._under([(c, True) for c in guards], leaf, {"i": (1, 2)})
+    assert not any(getattr(e, "op", None) == "ifelse" for e in scanned)
+
+
+def test_partial_keeps_unreachable_fallback():
+    from earthsci_astdiff.steps import _under, op
+
+    leaf = op("log", "z")
+    first, second = op("==", "i", 1), op("==", "i", 2)
+    fallback = [(second, False), (first, False)]
+    assert _under(fallback, leaf, {"i": (1, 2)}) == op(
+        "ifelse", first, 0, op("ifelse", second, 0, leaf)
+    )
+    assert _under(fallback, leaf, {"i": (1, 3)}) == leaf
+
+
+def test_partial_visits_dependency_chain_once(monkeypatch):
+    from earthsci_astdiff import steps
+
+    original = steps.free_variables
+    visits = []
+
+    class CountedNames(set):
+        def __iter__(self):
+            for name in super().__iter__():
+                visits.append(name)
+                yield name
+
+    monkeypatch.setattr(steps, "free_variables", lambda e: CountedNames(original(e)))
+    names = [f"i{k}" for k in range(20)]
+    guards = [steps.op("==", a, b) for a, b in pairwise(names)]
+    guards.append(steps.op("index", "active", names[-1]))
+    leaf = steps.op("log", "z")
+    gated = steps._under([(c, True) for c in guards], leaf, dict.fromkeys(names, (1, 2)))
+    for c in guards:
+        leaf = steps.op("ifelse", c, leaf, 0)
+    assert gated == leaf
+    assert len(visits) <= 2 * len(guards) + 1

@@ -266,7 +266,12 @@ def test_exact_ties_take_the_first_extremum():
 
 
 def test_max_over_two_contracted_indices_is_refused():
-    mx2 = faq(["i"], {"i": [1, 3], "j": [1, 3], "k": [1, 4]}, idx("u", "j", "k"), reduce="max")
+    mx2 = faq(
+        ["i", "l"],
+        {"i": [1, 3], "l": [1, 4], "j": [1, 3], "k": [1, 4]},
+        idx("u", "j", "k"),
+        reduce="max",
+    )
     with pytest.raises(BandError):
         jacobian_bands(doc(mx2, n=3, nz=4, ushape=("x", "z")), "U9")
     # the structure-only mode refuses it too (spec §2.1)
@@ -345,6 +350,12 @@ def test_column_block_structure():
 def test_column_block_banded_and_block_diagonal():
     # a one-step stencil along z: banded lines
     sten = faq(["i", "k"], {"i": [1, 3], "k": [2, 4]}, op("*", "w", idx("u", "i", op("-", "k", 1))))
+    sten = {
+        "op": "makearray",
+        "args": [],
+        "regions": [[[1, 3], [1, 4]], [[1, 3], [2, 4]]],
+        "values": [0, sten],
+    }
     file2 = doc(op("+", sten, LOC), n=3, nz=4, ushape=("x", "z"))
     sv2 = sysview(file2, "U9")
     cl2 = column_lines(jacobian_bands(sv2), sv2, "z")

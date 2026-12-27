@@ -21,12 +21,19 @@ def _chain():
         return {"op": "index", "args": [a, {"op": o, "args": ["i", 1]}]}
 
     def faq(lo, hi, a):
-        return {
+        interior = {
             "op": "faq",
             "output_idx": ["i"],
             "args": [],
             "ranges": {"i": [lo, hi]},
             "expr": {"op": "+", "args": [ix(a, "+"), ix(a, "-")]},
+        }
+
+        return {
+            "op": "makearray",
+            "args": [],
+            "regions": [[[1, 10]], [[lo, hi]]],
+            "values": [0, interior],
         }
 
     d = {

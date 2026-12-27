@@ -11,6 +11,7 @@ for name in (
         "array_ifelse_cells",
         "elementwise_quotient",
         "faq_elementwise",
+        "guarded_partials",
         "product_reduction_scan",
     )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))

@@ -30,6 +30,7 @@ NAMES = (
     "array_ifelse_cells",
     "elementwise_quotient",
     "faq_elementwise",
+    "guarded_partials",
     "faq_elementwise_alignment",
 )
 
