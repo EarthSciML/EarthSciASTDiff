@@ -157,6 +157,14 @@ end
     # `a != 1` selects rows of `p`: a partial that does not read `a` leaves it out
     @test outputs("_ddu_p_1") == ["c"]
     @test outputs("_ddu_p_3") == ["c", "a"]
+    # `a == 1` and `a == 2` share the name `a` and select rows alone: both are
+    # left out. `w[a,1] > thr` is kept, reads `a`, and so keeps `a != 3` and
+    # the chain's two conditions
+    @test outputs("_ddu_q_1") == ["c"]
+    @test outputs("_ddu_q_2") == ["c"]
+    @test outputs("_ddu_q_3") == ["c", "a"]
+    kept = EarthSciASTDiff.stable_json(EarthSciAST.serialize_expression(defs["_ddu_q_3"].expr_body))
+    @test count("ifelse", kept) == 4
     # two terms of one sum under `tot > thr` are one `ifelse` over their sum
     coef = defs["_du_o_4"].expr_body
     guards = [x for x in coef.args if x isa OpExpr && x.op == "ifelse"]

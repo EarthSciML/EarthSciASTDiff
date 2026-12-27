@@ -602,24 +602,29 @@ fn name_partials(
 }
 
 /// The sub-term `x` gated by the conditions it stands under: zero where it is
-/// not selected, so that naming it evaluates nothing new. Leave an index-only
-/// condition to the reader only if neither the leaf nor any other condition
-/// reads its names.
+/// not selected, so that naming it evaluates nothing new. A condition that
+/// reads only the band's names (`names`) selects rows of the reader and is
+/// left to it, unless the sub-term or a condition that is kept reads one of
+/// its names.
 fn under(held: &[Held], x: &Expr, names: &HashSet<String>) -> Expr {
     if held.is_empty() {
         return x.clone();
     }
     let guards: Vec<_> = held.iter().map(|(c, _)| free_variables(c)).collect();
-    let leaf = free_variables(x);
-    let mut uses = HashMap::new();
-    for n in leaf.iter().chain(guards.iter().flatten()) {
-        *uses.entry(n).or_insert(0usize) += 1;
+    let mut reads = free_variables(x);
+    let mut kept = vec![false; held.len()];
+    let mut grown = true;
+    while grown {
+        grown = false;
+        for (keep, fv) in kept.iter_mut().zip(&guards) {
+            if !*keep && fv.iter().any(|n| !names.contains(n) || reads.contains(n)) {
+                (*keep, grown) = (true, true);
+                reads.extend(fv.iter().cloned());
+            }
+        }
     }
     let mut x = x.clone();
-    for ((c, taken), fv) in held.iter().zip(&guards).rev() {
-        if fv.iter().all(|n| names.contains(n) && uses[n] == 1) {
-            continue;
-        }
+    for ((c, taken), _) in held.iter().zip(&kept).rev().filter(|(_, keep)| **keep) {
         let zero = Expr::Integer(0);
         let (a, b) = if *taken { (x, zero) } else { (zero, x) };
         x = op("ifelse", vec![c.clone(), a, b]);

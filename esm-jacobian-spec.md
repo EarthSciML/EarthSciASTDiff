@@ -1936,10 +1936,12 @@ outward, the partial's definition `x` becomes `ifelse(c, x, 0)` when the
 sub-term is in the true branch and `ifelse(c, 0, x)` when it is in the false
 one, so a partial evaluates nothing that the coefficient would not have
 evaluated. A condition that reads only row and contracted names of the
-band, none of which the sub-term or any other condition on its path reads,
-is left out of the definition: it selects
+band is left out of the definition unless the sub-term, or a condition of
+its path that stays in the definition, reads one of these names: it selects
 rows of the reader, not values of the partial, and would only give the
-partial a dimension more. A band that carries a join (§3.5) or a `where` keeps
+partial a dimension more. So the conditions of a chain
+`ifelse(a == 1, …, ifelse(a == 2, …, …))` over a sub-term that does not read
+`a` are all left out, and all stay once one kept condition reads `a`. A band that carries a join (§3.5) or a `where` keeps
 its coefficient. Literals, names and reads `index(v, …)` of a variable at
 names and integer literals stay inline. A sub-term that reads a contracted
 name also stays inline if any dimension it reads would require padding.

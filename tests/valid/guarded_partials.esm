@@ -13,7 +13,8 @@
         "v": {"type": "unknown", "shape": ["cell", "sec"]},
         "tot": {"type": "unknown", "shape": ["cell"]},
         "o": {"type": "unknown", "shape": ["cell", "sec"]},
-        "p": {"type": "unknown", "shape": ["cell", "sec"]}
+        "p": {"type": "unknown", "shape": ["cell", "sec"]},
+        "q": {"type": "unknown", "shape": ["cell", "sec"]}
       },
       "equations": [
         {"lhs": "v",
@@ -24,10 +25,12 @@
          "rhs": {"op": "faq", "args": [], "output_idx": ["c", "a"], "ranges": {"c": {"from": "cell"}, "a": {"from": "sec"}}, "expr": {"op": "+", "args": [{"op": "faq", "args": [], "output_idx": [], "ranges": {"s": {"from": "sec"}}, "reduce": "+", "expr": {"op": "*", "args": [{"op": "index", "args": ["w", "a", "s"]}, {"op": "ifelse", "args": [{"op": ">", "args": [{"op": "index", "args": ["tot", "c"]}, "thr"]}, {"op": "/", "args": [{"op": "index", "args": ["v", "c", "s"]}, {"op": "index", "args": ["tot", "c"]}]}, 0]}]}}, {"op": "ifelse", "args": [{"op": ">", "args": [{"op": "index", "args": ["tot", "c"]}, "thr"]}, {"op": "*", "args": [{"op": "log", "args": [{"op": "index", "args": ["tot", "c"]}]}, {"op": "index", "args": ["v", "c", "a"]}]}, 0]}]}}},
         {"lhs": "p",
          "rhs": {"op": "faq", "args": [], "output_idx": ["c", "a"], "ranges": {"c": {"from": "cell"}, "a": {"from": "sec"}}, "expr": {"op": "ifelse", "args": [{"op": "==", "args": ["a", 1]}, {"op": "*", "args": [{"op": "index", "args": ["v", "c", 2]}, {"op": "sqrt", "args": [{"op": "index", "args": ["tot", "c"]}]}]}, {"op": "ifelse", "args": [{"op": ">", "args": [{"op": "index", "args": ["tot", "c"]}, 0.9]}, {"op": "/", "args": [{"op": "index", "args": ["o", "c", "a"]}, {"op": "index", "args": ["tot", "c"]}]}, 0]}]}}},
+        {"lhs": "q",
+         "rhs": {"op": "faq", "args": [], "output_idx": ["c", "a"], "ranges": {"c": {"from": "cell"}, "a": {"from": "sec"}}, "expr": {"op": "ifelse", "args": [{"op": "==", "args": ["a", 1]}, {"op": "*", "args": [{"op": "index", "args": ["v", "c", 1]}, {"op": "sqrt", "args": [{"op": "index", "args": ["tot", "c"]}]}]}, {"op": "ifelse", "args": [{"op": "==", "args": ["a", 2]}, {"op": "*", "args": [{"op": "index", "args": ["v", "c", 2]}, {"op": "exp", "args": [{"op": "index", "args": ["tot", "c"]}]}]}, {"op": "ifelse", "args": [{"op": ">", "args": [{"op": "index", "args": ["w", "a", 1]}, "thr"]}, {"op": "ifelse", "args": [{"op": "!=", "args": ["a", 3]}, 0, {"op": "*", "args": [{"op": "index", "args": ["v", "c", 3]}, {"op": "log", "args": [{"op": "index", "args": ["tot", "c"]}]}]}]}, 0]}]}]}}},
         {"lhs": {"op": "D", "args": ["x"], "wrt": "t"},
          "rhs": {"op": "faq", "args": [], "output_idx": ["c", "a"], "ranges": {"c": {"from": "cell"}, "a": {"from": "sec"}}, "expr": {"op": "-", "args": [{"op": "index", "args": ["p", "c", "a"]}, {"op": "*", "args": ["k", {"op": "index", "args": ["x", "c", "a"]}]}]}}},
         {"lhs": {"op": "D", "args": ["y"], "wrt": "t"},
-         "rhs": {"op": "faq", "args": [], "output_idx": ["c"], "ranges": {"c": {"from": "cell"}}, "expr": {"op": "+", "args": [{"op": "index", "args": ["o", "c", 1]}, {"op": "index", "args": ["p", "c", 3]}]}}}
+         "rhs": {"op": "faq", "args": [], "output_idx": ["c"], "ranges": {"c": {"from": "cell"}}, "expr": {"op": "+", "args": [{"op": "index", "args": ["o", "c", 1]}, {"op": "index", "args": ["p", "c", 3]}, {"op": "*", "args": [{"op": "index", "args": ["q", "c", 1]}, {"op": "+", "args": [{"op": "index", "args": ["q", "c", 2]}, {"op": "index", "args": ["q", "c", 3]}]}]}]}}}
       ]
     }
   }

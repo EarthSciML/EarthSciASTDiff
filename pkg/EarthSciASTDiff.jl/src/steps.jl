@@ -469,17 +469,26 @@ end
 
 # The sub-term `x` gated by the conditions it stands under (`held`, innermost
 # first): zero where it is not selected, so that naming it evaluates nothing
-# new. Leave an index-only condition to the reader only if neither the
-# leaf nor any other condition (including enclosing ones) reads its names.
+# new. A condition that reads only the band's names (`names`) selects rows of
+# the reader and is left to it, unless the sub-term or a condition that is
+# kept reads one of its names.
 function _under(held, x::ASTExpr, names::Set{String})
     isempty(held) && return x
     guards = [free_variables(c) for (c, _) in held]
-    uses = Dict(n => 1 for n in free_variables(x))
-    for fv in guards, n in fv
-        uses[n] = get(uses, n, 0) + 1
+    reads = Set{String}(free_variables(x))
+    kept = falses(length(held))
+    grown = true
+    while grown
+        grown = false
+        for (i, fv) in enumerate(guards)
+            if !kept[i] && any(n -> !(n in names) || n in reads, fv)
+                kept[i] = grown = true
+                union!(reads, fv)
+            end
+        end
     end
-    for ((c, taken), fv) in zip(held, guards)
-        all(n -> n in names && uses[n] == 1, fv) && continue
+    for ((c, taken), k) in zip(held, kept)
+        k || continue
         x = taken ? op("ifelse", c, x, lit(0)) : op("ifelse", c, lit(0), x)
     end
     return x

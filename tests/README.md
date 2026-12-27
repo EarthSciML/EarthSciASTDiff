@@ -311,7 +311,9 @@ Cross-language test surface for EarthSciASTDiff (mirrors EarthSciAST's
     a second term under the same condition, and an observed `p` that selects
     rows by name (`a == 1`) and values by a second condition. Pins the
     partials named with their conditions, the row condition left out of a
-    partial that does not read `a`, and the merged terms of one sum. Goldens
+    partial that does not read `a`, and the merged terms of one sum. An
+    observed `q` nests conditions on `a`: a chain of them is left out, and
+    one below a condition on `w[a,1]`, which reads `a`, stays. Goldens
     as for `elementwise_quotient`; Julia checks the values against
     ForwardDiff with each condition true and false
   - `whole_array_read.esm`, `whole_array_read_refs.esm` — a whole-array

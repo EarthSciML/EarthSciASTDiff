@@ -139,6 +139,19 @@ def test_partial_keeps_inner_guard_under_diagonal_mask():
     assert gated == op("ifelse", active, op("ifelse", off_diag, leaf, 0), 0)
 
 
+def test_partial_leaves_out_a_chain_of_row_conditions():
+    from earthsci_astdiff.steps import _under, op
+
+    leaf = op("log", "z")
+    chain = [(op("==", "i", 2), True), (op("==", "i", 1), False)]
+    assert _under(chain, leaf, {"i"}) == leaf
+    # one kept condition that reads the name keeps the whole chain
+    active = op("index", "active", "i")
+    gated = op("ifelse", op("==", "i", 2), op("ifelse", active, leaf, 0), 0)
+    gated = op("ifelse", op("==", "i", 1), 0, gated)
+    assert _under([(active, True), *chain], leaf, {"i"}) == gated
+
+
 def test_partial_scans_only_leaf_and_conditions(monkeypatch):
     from earthsci_astdiff import steps
 
