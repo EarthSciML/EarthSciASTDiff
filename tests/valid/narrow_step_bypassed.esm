@@ -1,0 +1,399 @@
+{
+  "esm": "2.0.0",
+  "metadata": {
+    "name": "narrow_step_bypassed",
+    "description": "As narrow_step.esm, with `mass`, a second sum over every salt that does not pass through `ion`: no narrow step."
+  },
+  "index_sets": {
+    "el": {
+      "kind": "interval",
+      "size": 5
+    },
+    "sp": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "salt": {
+          "type": "unknown",
+          "shape": [
+            "el"
+          ],
+          "default": [
+            0.1,
+            0.2,
+            0.3,
+            0.4,
+            0.5
+          ]
+        },
+        "k": {
+          "type": "parameter",
+          "default": 0.7
+        },
+        "c": {
+          "type": "parameter",
+          "default": 0.3
+        },
+        "nu": {
+          "type": "unknown",
+          "shape": [
+            "sp",
+            "el"
+          ]
+        },
+        "ion": {
+          "type": "unknown",
+          "shape": [
+            "sp"
+          ]
+        },
+        "act": {
+          "type": "unknown",
+          "shape": [
+            "sp"
+          ]
+        },
+        "pull": {
+          "type": "unknown",
+          "shape": [
+            "el"
+          ]
+        },
+        "rate": {
+          "type": "unknown",
+          "shape": [
+            "el"
+          ]
+        },
+        "mass": {
+          "type": "unknown",
+          "shape": [
+            "sp"
+          ]
+        }
+      },
+      "equations": [
+        {
+          "lhs": "nu",
+          "rhs": {
+            "op": "const",
+            "args": [],
+            "value": [
+              [
+                1,
+                2,
+                0,
+                1,
+                3
+              ],
+              [
+                0,
+                1,
+                2,
+                1,
+                0
+              ]
+            ]
+          }
+        },
+        {
+          "lhs": "ion",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "sp"
+              }
+            },
+            "expr": {
+              "op": "faq",
+              "args": [],
+              "output_idx": [],
+              "ranges": {
+                "e": {
+                  "from": "el"
+                }
+              },
+              "expr": {
+                "op": "*",
+                "args": [
+                  {
+                    "op": "index",
+                    "args": [
+                      "nu",
+                      "i",
+                      "e"
+                    ]
+                  },
+                  {
+                    "op": "index",
+                    "args": [
+                      "salt",
+                      "e"
+                    ]
+                  }
+                ]
+              },
+              "reduce": "+"
+            }
+          }
+        },
+        {
+          "lhs": "act",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "sp"
+              }
+            },
+            "expr": {
+              "op": "exp",
+              "args": [
+                {
+                  "op": "*",
+                  "args": [
+                    -1,
+                    "k",
+                    {
+                      "op": "index",
+                      "args": [
+                        "ion",
+                        "i"
+                      ]
+                    },
+                    {
+                      "op": "faq",
+                      "args": [],
+                      "output_idx": [],
+                      "ranges": {
+                        "l": {
+                          "from": "sp"
+                        }
+                      },
+                      "expr": {
+                        "op": "index",
+                        "args": [
+                          "ion",
+                          "l"
+                        ]
+                      },
+                      "reduce": "+"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "pull",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "e"
+            ],
+            "ranges": {
+              "e": {
+                "from": "el"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "c",
+                {
+                  "op": "index",
+                  "args": [
+                    "salt",
+                    "e"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": "mass",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "sp"
+              }
+            },
+            "expr": {
+              "op": "faq",
+              "args": [],
+              "output_idx": [],
+              "ranges": {
+                "e": {
+                  "from": "el"
+                }
+              },
+              "expr": {
+                "op": "*",
+                "args": [
+                  {
+                    "op": "index",
+                    "args": [
+                      "salt",
+                      "e"
+                    ]
+                  },
+                  {
+                    "op": "index",
+                    "args": [
+                      "salt",
+                      "e"
+                    ]
+                  }
+                ]
+              },
+              "reduce": "+"
+            }
+          }
+        },
+        {
+          "lhs": "rate",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "e"
+            ],
+            "ranges": {
+              "e": {
+                "from": "el"
+              }
+            },
+            "expr": {
+              "op": "+",
+              "args": [
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [],
+                  "ranges": {
+                    "i": {
+                      "from": "sp"
+                    }
+                  },
+                  "expr": {
+                    "op": "*",
+                    "args": [
+                      {
+                        "op": "index",
+                        "args": [
+                          "nu",
+                          "i",
+                          "e"
+                        ]
+                      },
+                      {
+                        "op": "index",
+                        "args": [
+                          "act",
+                          "i"
+                        ]
+                      }
+                    ]
+                  },
+                  "reduce": "+"
+                },
+                {
+                  "op": "*",
+                  "args": [
+                    -1,
+                    {
+                      "op": "index",
+                      "args": [
+                        "pull",
+                        "e"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [],
+                  "ranges": {
+                    "i": {
+                      "from": "sp"
+                    }
+                  },
+                  "expr": {
+                    "op": "index",
+                    "args": [
+                      "mass",
+                      "i"
+                    ]
+                  },
+                  "reduce": "+"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "salt"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "e"
+            ],
+            "ranges": {
+              "e": {
+                "from": "el"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "rate",
+                    "e"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "salt",
+                    "e"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

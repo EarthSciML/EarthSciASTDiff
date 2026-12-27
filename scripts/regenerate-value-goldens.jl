@@ -28,6 +28,9 @@ const STATE_NAMES = (
     "elementwise_quotient",
     "faq_elementwise",
     "guarded_partials",
+    "narrow_step",
+    "narrow_step_bypassed",
+    "narrow_step_shared",
     "faq_elementwise_alignment",
     "param_chain",
     "gated_column",
@@ -38,7 +41,7 @@ const STATE_NAMES = (
 # The native compiler declines a derived model whose coefficients carry a sum,
 # a filter or a non-`+` reduction (`compiler_refused_rule`); the interpreter
 # evaluates them.
-const INTERPRETED = ("contracted_ops", "contracting_observed", "filtered_scan", "semiring_reduce", "product_reduction_scan", "guarded_partials")
+const INTERPRETED = ("contracted_ops", "contracting_observed", "filtered_scan", "semiring_reduce", "product_reduction_scan", "guarded_partials", "narrow_step", "narrow_step_bypassed")
 for (name, wrt, t, tag) in Iterators.flatten(
         (
             ((n, :states, 0.7, "") for n in STATE_NAMES),
@@ -132,6 +135,8 @@ for (name, wrt, t) in (
         ("param_chain", (:states, :parameters), 0.7),
         ("param_chain", (:time, :states), 0.7),
         ("param_chain", (:time, :parameters), 0.7),
+        ("narrow_step", (:states, :states), 0.7),
+        ("narrow_step_shared", (:states, :states), 0.7),
     )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     bkw = name in INTERPRETED ? (compiler = :interpreter,) : NamedTuple()

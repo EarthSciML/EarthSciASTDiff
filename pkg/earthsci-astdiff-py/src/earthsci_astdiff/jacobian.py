@@ -420,21 +420,23 @@ def _extended_pass(
     # first pass (`seed`) and a full-mode pass through an active recurrence
     # inline, as below.
     if companions and not seed and (not act or rec_steps) and wrt != "time":
-        from .steps import steps_row, steps_setup
+        from .steps import narrow_steps, steps_row, steps_setup
 
         names = {r.name for r in recs}
         letter = {"states": "u", "parameters": "p", "forcing": "f"}[wrt]
         # each active recurrence is a column of the pass like a target (its
         # readers' bands end on it), and a row of its own (`rec_rows`)
+        nr = {k: v for k, v in src_obs.items() if k not in names}
         st = steps_setup(
             sv,
             ctx,
-            {k: v for k, v in src_obs.items() if k not in names},
+            nr,
             list(targets) + [r.name for r in act],
             scalars,
             co,
             letter,
             canonical_offsets=canonical_offsets and not co,
+            narrow={} if act else narrow_steps(sv, ctx, nr, targets, scalars),
         )
         entries: list[JacEntry] = []
         row_eq: list[int] = []

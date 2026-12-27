@@ -28,6 +28,8 @@ const SECOND_ORDER = (
     ("param_chain", (:states, :parameters)),
     ("param_chain", (:time, :states)),
     ("param_chain", (:time, :parameters)),
+    ("narrow_step", (:states, :states)),
+    ("narrow_step_shared", (:states, :states)),
 )
 _pairtag((a1, a2)) = "$a1-$a2"
 

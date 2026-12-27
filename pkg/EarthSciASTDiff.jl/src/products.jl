@@ -612,7 +612,7 @@ end
 function _product_steps(sv::SysView, wrt::Symbol, forcing, info)
     ctx, obs, recs = info.ctx, info.obs, info.recs
     targets = _targets(sv, wrt, forcing, obs)
-    return _steps_pass(sv, ctx, obs, recs, wrt, forcing, targets, _declared_scalars(sv, obs), true)
+    return _steps_pass(sv, ctx, obs, recs, wrt, forcing, targets, _declared_scalars(sv, obs), true; direct_only = true)
 end
 
 function _product_pass(sv::SysView, wrt::Symbol, forcing, info; uses::Bool = false)
