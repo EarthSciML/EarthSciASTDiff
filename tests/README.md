@@ -326,6 +326,14 @@ Cross-language test surface for EarthSciASTDiff (mirrors EarthSciAST's
     value, whose coefficients are named intermediates. Goldens: bands and
     structure-only bands. Python and Rust check the values against the closed
     form, Julia against ForwardDiff
+  - `makearray_read_in_definition.esm` — scalar definitions whose body reads
+    a `makearray` written in place at a cell (spec §3.6): a diffusion stencil
+    whose interior region is a reference to an array definition and whose
+    first region reads a boundary flux by value, reached through a second
+    definition; and a region that covers part of an earlier one. Goldens:
+    bands, structure-only bands, the `Jv`, the `Jᵀλ` and the second-order
+    document. Python and Rust check the values against the closed form, Julia
+    against ForwardDiff on the same system with its definitions written out
   - `recurrence_sweep.esm` — causal recurrences (spec §4.5, §9.7): a Thomas
     solve per column (forward elimination, forward substitution, back
     substitution on the REVERSED axis: dense lines), a lag-2 recurrence with

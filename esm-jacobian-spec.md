@@ -303,8 +303,9 @@ differentiated, when the rules of §4.2 refuse an operand. So is a reference
 whose definition's body is not a scalar at the cell or reads one array
 argument both whole and by value, and an expression written in place that is
 not array-valued or that reads a variable its subscripts read too (the site
-in both has no rule). A `faq` or `makearray` is read at a cell by §3.5; a
-shape operator has no rule.
+in both has no rule). A `faq` or `makearray` is read at a cell by §3.5, and
+a `makearray` that a definition's body reads at a cell by §3.6; a shape
+operator has no rule.
 
 **`Pre` in a right-hand side.** esm-spec §5.1 defines `Pre(a)` only inside an
 event affect, as the value of `a` immediately before the event fires, and
@@ -869,6 +870,17 @@ trailing parameters, sorted; each reference binds them to their own names).
   and the reference is never expanded. A scope index whose range is not a
   static interval or index set, and an array reference with scope
   dimensions read whole rather than through `index`, are refused.
+
+- **A `makearray` that a definition's body reads at a cell**, `index(m, i…)`
+  with `m` written in place and holding the parameter differentiated: the
+  body an element of an array expression has (esm-spec §9.6.11). `m` is an
+  intermediate array, as an array reference above: its bands are those of an
+  array expression (§3.5, a region's rows clipped where a later region
+  covers it), read at the cell `i…` and composed with the body's bands with
+  respect to `m`. A parameter that `m` reads by value has such bands too,
+  with no column index. So a column that only some regions read is in the
+  structure at those cells only, and the definition is not expanded. An `m`
+  that reads an index bound around it is refused.
 
 Points, structure and values equal those of the expansion. Every derived
 document carries the definitions its references reach (§8.1).

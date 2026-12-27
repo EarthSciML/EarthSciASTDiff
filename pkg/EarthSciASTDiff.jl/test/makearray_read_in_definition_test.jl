@@ -1,0 +1,70 @@
+# A `makearray` that a scalar definition's body reads at a cell (spec §3.6):
+# its bands are composed with the body's, so the definition is not expanded.
+
+@testset "a makearray read at a cell in a definition" begin
+    name = "makearray_read_in_definition"
+    golden(tag) = read(joinpath(@__DIR__, "..", "..", "..", "tests", "goldens", "$name.$tag.json"), String)
+    f = fixture("$name.esm")
+    sv = sysview(f, "M")
+    text(es) = stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in es])
+    es = jacobian_bands(sv)
+    @test text(es) == golden("bands")
+    @test text(jacobian_bands(sv; coefficients = false)) == golden("structure.bands")
+    hvp(f) = hvp_document(f; stages = 1)
+    for (kind, build) in (("jvp", jvp_document), ("vjp", vjp_document), ("hvp", hvp))
+        @test stable_json(first(build(f))) == golden("$kind.evaldoc")
+    end
+
+    # the boundary flux is a column of the first row only, and a region covered
+    # by a later one gives no entry
+    @test [en.band.rows for en in es if en.u == "q" && en.v == "g"] == [[(1, 1)]]
+    @test sort([(en.band.rows, en.band.cidx) for en in es if en.u == "r"]; by = string) ==
+        [([(1, 2)], [IntExpr(1)]), ([(3, 4)], [IntExpr(1)]), ([(3, 4)], [IntExpr(3)])]
+    # the derivatives stay references
+    @test any(en -> occursin("gradient_at.d_c.s", string(EarthSciASTDiff.skey(en.band.coef))), es)
+
+    # Values: EarthSciAST's Julia evaluator does not call a definition whose
+    # body reads a makearray, so the reference answer is AD of the expanded
+    # system. The documents are those of the system that keeps references.
+    flat = EarthSciAST.flatten(f)
+    expanded = EarthSciAST.expand_flattened_refs(flat)
+    f!, u0, p, _, _ = tw_build(expanded)
+    u = u0 .+ 0.1 .* (1:length(u0)) .^ 2
+    J = ad_jacobian(f!, u, p, 0.0)
+    @test count(!iszero, J) == 18
+    layout = _doc_source(expanded, nothing, NamedTuple())
+    cells(names, x) = Dict(_doc_cell(names, r) => x[i] for (i, r) in enumerate(layout.rownames))
+    function run(document, inputs, out)
+        doc, io = document
+        value = _doc_call(_doc_evaluator(doc, io.model), layout, u, p, 0.0, inputs(io))
+        return [value(_doc_cell(out(io), r)) for r in layout.rownames]
+    end
+    λ = collect(range(-1.0, 2.0; length = length(u)))
+    w = reverse(λ) .+ 0.5
+    @test run(jvp_document(flat), io -> cells(io.v, w), io -> io.jvp) ≈ J * w rtol = 1.0e-12
+    @test run(vjp_document(flat), io -> cells(io.lam, λ), io -> io.vjp) ≈ J' * λ rtol = 1.0e-12
+    # the right-hand side is quadratic, so its Jacobian's difference is exact
+    want = map(eachindex(u)) do j
+        v = copy(u); v[j] += 1.0
+        λ' * (ad_jacobian(f!, v, p, 0.0) - J) * w
+    end
+    pairs(io) = merge(cells(io.mu[1], λ), cells(io.w[1], w))
+    @test run(hvp_document(flat; stages = 1), pairs, io -> io.hvp) ≈ want rtol = 1.0e-10
+end
+
+@testset "a makearray that reads an index bound around it" begin
+    at(a, i...) = Dict{String, Any}("op" => "index", "args" => Any[a, i...])
+    d = EarthSciASTDiff.JSON3.read(
+        read(joinpath(FIXTURES, "makearray_read_in_definition.esm"), String), Dict{String, Any}
+    )
+    m = Dict{String, Any}(
+        "op" => "makearray", "args" => Any[], "regions" => Any[Any[Any[1, 4]]],
+        "values" => Any[at("u", "j")]
+    )
+    d["models"]["M"]["operators"]["patch_at"]["body"] = Dict{String, Any}(
+        "op" => "faq", "args" => Any[], "output_idx" => Any[], "ranges" => Dict("j" => Any[1, 4]),
+        "expr" => Dict{String, Any}("op" => "*", "args" => Any[at(m, "j"), "at"])
+    )
+    f = EarthSciAST.load_string(EarthSciASTDiff.JSON3.write(d))
+    @test_throws "`index` of a non-variable array expression" jacobian_bands(sysview(f, "M"))
+end

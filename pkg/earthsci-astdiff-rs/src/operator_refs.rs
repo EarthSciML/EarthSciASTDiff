@@ -1374,8 +1374,9 @@ type Found = IndexMap<String, (Expr, String, Scope)>;
 
 /// `e` with every reference read as an intermediate replaced by a
 /// placeholder (operator_refs.jl `_abstract_refs`): array-valued ones, and a
-/// scalar one that binds an array parameter to an argument reading `v`. A
-/// placeholder's cells are its scope dimensions (the indices bound around
+/// scalar one that binds an array parameter to an argument reading `v`. So
+/// is a `makearray` written in place that is read at a cell and holds `v`
+/// ([`makearray_read`]). A placeholder's cells are its scope dimensions (the indices bound around
 /// it that its bindings read, in the order they are bound), then its own.
 pub(crate) fn abstract_refs(
     l: &RefLayer,
@@ -1388,7 +1389,20 @@ pub(crate) fn abstract_refs(
     let out = abstract_walk(l, e, &mut found, &scope.to_vec(), v)?;
     let mut ps = Vec::new();
     for (_, (r, name, sc)) in found {
-        let n = ref_node(&r).unwrap();
+        let Some(n) = ref_node(&r) else {
+            let Expr::Operator(m) = &r else {
+                unreachable!("a placeholder stands for an operator node")
+            };
+            let (ext, org) = body_extents(m, ctx)?;
+            ps.push(Placeholder {
+                name,
+                r,
+                ext,
+                org,
+                scope: Vec::new(),
+            });
+            continue;
+        };
         let d = l.def(n.name.as_deref().unwrap_or(""))?;
         let (ext, org) = if d.rank > 0 {
             l.ref_extents(&d, n.bindings.as_ref().unwrap_or(&HashMap::new()), ctx)?
@@ -1435,6 +1449,20 @@ fn reads_through_array(d: &DefInfo, b: &HashMap<String, Expr>, v: Option<&str>) 
         .any(|p| d.array.contains(p) && b.get(p).is_some_and(|x| free_vars(x).contains(v)))
 }
 
+/// Whether `n`, an `index`, reads at a cell a `makearray` that holds `v`: a
+/// definition's body may read one it writes in place (the element of an array
+/// expression, esm-spec §9.6.11). One that reads an index bound around it is
+/// not read this way.
+fn makearray_read(n: &ExpressionNode, scope: &Scope, v: Option<&str>) -> bool {
+    let (Some(m @ Expr::Operator(x)), Some(v)) = (n.args.first(), v) else {
+        return false;
+    };
+    x.op == "makearray" && {
+        let fv = free_vars(m);
+        fv.contains(v) && !scope.iter().any(|(x, _)| fv.contains(x))
+    }
+}
+
 fn placeholder_of(r: &Expr, found: &mut Found, scope: &Scope) -> (String, Vec<String>) {
     let fv = free_vars(r);
     let sc: Scope = scope
@@ -1477,8 +1505,9 @@ fn abstract_walk(
     // its scope dimensions
     if n.op == "index" {
         if let Some(r @ Expr::Operator(rn)) = n.args.first() {
-            if REF_OPS.contains(&rn.op.as_str())
-                && l.def(rn.name.as_deref().unwrap_or(""))?.rank > 0
+            if makearray_read(n, scope, v)
+                || (REF_OPS.contains(&rn.op.as_str())
+                    && l.def(rn.name.as_deref().unwrap_or(""))?.rank > 0)
             {
                 let own: Vec<Expr> = n.args[1..]
                     .iter()
@@ -1604,7 +1633,11 @@ pub(crate) fn ref_value_bands(
     ctx: &Ctx,
     co: bool,
 ) -> R<Vec<Band>> {
-    let n = ref_node(r).unwrap();
+    let Some(n) = ref_node(r) else {
+        // a `makearray` read in place: its bands as an array expression
+        let shape = l.expr_shape(r, ctx)?;
+        return ref_bands(r, v, ctx, &shape, co);
+    };
     let d = l.def(n.name.as_deref().unwrap_or(""))?;
     let empty = HashMap::new();
     let b = n.bindings.as_ref().unwrap_or(&empty);

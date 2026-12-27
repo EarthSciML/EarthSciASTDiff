@@ -829,7 +829,9 @@ _pseudo_name(k::Int) = "§ref$k"
 # placeholder), and the placeholders: name → `_Pseudo`. A reference is read
 # as an intermediate when it is array-valued, or when it is scalar and binds
 # an array parameter to an argument that reads `v` (§3.6; with `v ===
-# nothing`, array-valued ones only). A placeholder's cells are, first, the
+# nothing`, array-valued ones only). So is a `makearray` written in place that
+# is read at a cell and holds `v` (`_makearray_read`). A placeholder's cells
+# are, first, the
 # values of the indices bound around the reference that its bindings read
 # (its scope dimensions, in the order they are bound: outer `faq` first,
 # within one its ranges in code-point order then its output indices, as
@@ -849,6 +851,10 @@ function _abstract_refs(L::RefLayer, e::ASTExpr, ctx::Ctx; v = nothing, scope = 
     out = _abstract!(L, e, ctx, found, collect(Pair{String, Any}, scope), v)
     ps = OrderedDict{String, _Pseudo}()
     for (_, (r, n, sc)) in found
+        if r.op == "makearray"
+            ps[n] = _Pseudo(r, _body_extents(r, ctx)..., String[])
+            continue
+        end
         D = _def!(L, r.name)
         ext, org = D.rank > 0 ? _ref_extents(L, D, r.bindings, ctx) : (Int[], Int[])
         sext = Int[]; sorg = Int[]
@@ -884,11 +890,23 @@ end
 _reads_through_array(D::_DefInfo, B, v) = v !== nothing &&
     any(p -> p in D.array && v in free_variables(B[p]), D.params)
 
+# Whether `e`, an `index`, reads at a cell a `makearray` that holds `v`: a
+# definition's body may read one it writes in place (the element of an array
+# expression, esm-spec §9.6.11). One that reads an index bound around it is
+# not read this way.
+function _makearray_read(e::OpExpr, scope, v)
+    m = e.args[1]
+    v !== nothing && m isa OpExpr && m.op == "makearray" || return false
+    fv = free_variables(m)
+    return v in fv && !any(x -> first(x) in fv, scope)
+end
+
 function _abstract!(L, e::ASTExpr, ctx, found, scope::Vector{Pair{String, Any}}, v)
     e isa OpExpr || return e
     # `index(ref, i…)` of an array-valued reference: the reference's own
     # indices follow its scope dimensions
-    if e.op == "index" && _is_ref(e.args[1]) && _def!(L, e.args[1].name).rank > 0
+    if e.op == "index" &&
+            (_makearray_read(e, scope, v) || _is_ref(e.args[1]) && _def!(L, e.args[1].name).rank > 0)
         r = e.args[1]
         own = ASTExpr[_abstract!(L, x, ctx, found, scope, v) for x in e.args[2:end]]
         n, sc = _placeholder!(L, r, found, scope)
@@ -1035,6 +1053,8 @@ argument reads `v`, the definition's bands with respect to that parameter
 arguments, composed with the bands of the argument itself.
 """
 function _ref_value_bands(L::RefLayer, r::OpExpr, v::String, ctx::Ctx, co::Bool)
+    # a `makearray` read in place: its bands as an array expression
+    r.op == "makearray" && return _ref_bands(r, v, ctx, _expr_shape(L, r, ctx), co)
     D = _def!(L, r.name)
     B = r.bindings
     sk = _shapekey(L, D, B, ctx)
