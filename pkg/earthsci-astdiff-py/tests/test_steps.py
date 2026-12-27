@@ -226,3 +226,36 @@ def test_partial_visits_dependency_chain_once(monkeypatch):
         leaf = steps.op("ifelse", c, leaf, 0)
     assert gated == leaf
     assert len(visits) <= 2 * len(guards) + 1
+
+
+@pytest.mark.parametrize("chain", [True, False])
+def test_narrow_graph_work_scales_linearly(monkeypatch, chain):
+    from types import SimpleNamespace
+
+    from earthsci_astdiff import steps
+
+    # Count name lookups instead of timing the planner. Isolate graph work
+    # from shape inference and band composition.
+    class Name(str):
+        lookups = 0
+
+        def __hash__(self):
+            Name.lookups += 1
+            return super().__hash__()
+
+    def plan(n):
+        targets = [Name(f"s{i}") for i in range(1 if chain else n)]
+        names = [Name(f"o{i}") for i in range(n)]
+        obs = dict(zip(names, targets + names[:-1] if chain else targets, strict=True))
+        shapes = {t: [5] for t in targets}
+        shapes.update({o: [2 if chain else 5] for o in names})
+        ctx = steps.Ctx({}, shapes, set())
+        base = SimpleNamespace(ctx=ctx, cols=set(names))
+        monkeypatch.setattr(steps, "steps_setup", lambda *args: base)
+        monkeypatch.setattr(steps, "steps_composed", lambda *args: [])
+        Name.lookups = 0
+        assert steps.narrow_steps(None, ctx, obs, targets, set()) == {}
+        return Name.lookups
+
+    small = plan(256)
+    assert plan(1024) < 6 * small

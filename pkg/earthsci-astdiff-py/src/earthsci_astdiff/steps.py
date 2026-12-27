@@ -38,7 +38,7 @@ from .inline import InlineError, all_names, subst_free
 from .reductions import conj, conj_list, conjuncts, fresh, split_guard
 from .simplify_branches import canon_lits, simp
 from .simplify_port import simplify_jl
-from .system import _moving_observed, _subscript_observed
+from .system import _moving_observed, _opaque_deps, _subscript_observed
 
 _CMP = {
     ">=": lambda a, b: a >= b,
@@ -132,7 +132,7 @@ def steps_setup(
     )
 
 
-def _ending_on(base: Steps, w: str, s: str, with_s: set, feeds: dict) -> Steps:
+def _ending_on(base: Steps, w: str, s: str, with_s: set, behind: set) -> Steps:
     """The layout ``base`` of the target ``s`` alone, whose bands end on
     ``w``: the observed that do not move with ``s`` are no columns, and the
     bands ``base`` holds of an observed that does not read ``w`` are kept
@@ -151,7 +151,7 @@ def _ending_on(base: Steps, w: str, s: str, with_s: set, feeds: dict) -> Steps:
         narrow={w: {s}},
     )
     for (o, exact), es in base.composed.items():
-        if o in with_s and w not in feeds[o]:
+        if o in with_s and o not in behind:
             st.composed[o, exact] = [e for e in es if e.v == s]
     return st
 
@@ -182,47 +182,72 @@ def narrow_steps(sv, ctx: Ctx, obs: dict, targets, scalars) -> dict:
     out: dict = {}
     tset = set(targets)
     base = None
-    for s in sorted(t for t in tset if size(ctx, t) > 1):
-        with_s = _moving_observed(obs, {s})
+    arrays = sorted(t for t in tset if size(ctx, t) > 1)
+    if not arrays:
+        return out
+    deps = {o: free_variables(e) for o, e in obs.items()}
+    opaque = {o for o, e in obs.items() if _opaque_deps(e)}
+    readers: dict = {}
+    for o, names in deps.items():
+        for m in names:
+            readers.setdefault(m, []).append(o)
+
+    def reachable(edges, starts):
+        seen = set()
+        work = list(starts)
+        while work:
+            for n in edges.get(work.pop(), ()):
+                if n not in seen:
+                    seen.add(n)
+                    work.append(n)
+        return seen
+
+    always = opaque | reachable(readers, opaque)
+    for s in arrays:
+        with_s = reachable(readers, [s]) | always
         if not with_s:
             continue
         if base is None:
             base = steps_setup(sv, ctx, obs, tset, scalars, False)
-        # the observed each one is formed from, among those that move with `s`
-        reads = {o: set(free_variables(obs[o])) & with_s for o in with_s}
-        feeds = {}
-        for o in with_s:
-            seen: set = set()
-            work = [o]
-            while work:
-                new = reads[work.pop()] - seen
-                seen |= new
-                work.extend(new)
-            feeds[o] = seen
-        found = []
-        for w in with_s:
-            if w not in base.cols or w not in base.ctx.shapes:
-                continue
-            if size(base.ctx, w) >= size(ctx, s):
-                continue
-            found.append((size(base.ctx, w), len(feeds[w]), w))
-        for _, _, w in sorted(found):
+        found = [
+            w
+            for w in with_s
+            if w in base.cols and w in base.ctx.shapes and size(base.ctx, w) < size(ctx, s)
+        ]
+        if not found:
+            continue
+        reads = {o: deps[o] & with_s for o in with_s}
+        # Count distinct ancestors at joins, then propagate counts down chains.
+        counts = {}
+        work = [o for o in with_s if len(reads[o]) != 1]
+        while work:
+            o = work.pop()
+            parents = reads[o]
+            counts[o] = (
+                len(reachable(reads, [o])) if len(parents) != 1 else counts[next(iter(parents))] + 1
+            )
+            work.extend(n for n in readers.get(o, ()) if len(reads[n]) == 1)
+        # Leave cycles to the usual composition error.
+        for o in with_s - counts.keys():
+            counts[o] = len(reachable(reads, [o]))
+        for w in sorted(found, key=lambda w: (size(base.ctx, w), counts[w], w)):
             own = [e for e in steps_composed(base, w) if e.v == s]
             if not own or not all(sums(e.band) for e in own):
                 continue
+            behind = reachable(readers, [w])
             rest = sorted(
-                (o for o in with_s - feeds[w] - {w} if o in base.cols),
-                key=lambda o: (len(feeds[o]), o),
+                (o for o in with_s - reachable(reads, [w]) - {w} if o in base.cols),
+                key=lambda o: (counts[o], o),
             )
             # a path beside the array: the observed that do not read it have
             # the bands of the pass without a narrow step
-            if any(wide(e, s) for o in rest if w not in feeds[o] for e in steps_composed(base, o)):
+            if any(wide(e, s) for o in rest if o not in behind for e in steps_composed(base, o)):
                 continue
             # those that read it, onto this target alone
-            st = _ending_on(base, w, s, with_s, feeds)
+            st = _ending_on(base, w, s, with_s, behind)
             through = beside = False
             for o in rest:
-                if w not in feeds[o]:
+                if o not in behind:
                     continue
                 bands = steps_composed(st, o)
                 through |= any(e.v == w for e in bands)

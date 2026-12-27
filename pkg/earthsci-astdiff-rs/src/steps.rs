@@ -126,8 +126,13 @@ pub(crate) type Narrow = HashMap<String, HashSet<String>>;
 /// observed that do not move with `s` are no columns, and the bands `base`
 /// holds of an observed that does not read `w` are kept (steps.jl
 /// `_ending_on`).
-fn ending_on(base: &Steps, w: &str, s: &str, with_s: &HashSet<String>) -> Steps {
-    let behind = moving_observed(&base.obs, &HashSet::from([w.to_string()]));
+fn ending_on(
+    base: &Steps,
+    w: &str,
+    s: &str,
+    with_s: &HashSet<String>,
+    behind: &HashSet<String>,
+) -> Steps {
     let onto_s = |es: &[JacEntry]| es.iter().filter(|e| e.v == s).cloned().collect();
     Steps {
         narrow: Narrow::from([(w.to_string(), HashSet::from([s.to_string()]))]),
@@ -176,8 +181,32 @@ pub(crate) fn narrow_steps(
     sorted.sort();
     let mut out = Narrow::new();
     let mut plain = None;
+    if sorted.is_empty() {
+        return Ok(out);
+    }
+    let mut readers: HashMap<String, Vec<String>> = HashMap::new();
+    let mut deps = HashMap::new();
+    for (o, e) in obs {
+        let names = free_variables(e);
+        for m in &names {
+            readers.entry(m.clone()).or_default().push(o.clone());
+        }
+        deps.insert(o, names);
+    }
+    fn reachable(edges: &HashMap<String, Vec<String>>, start: &str) -> HashSet<String> {
+        let mut seen = HashSet::new();
+        let mut work = vec![start];
+        while let Some(o) = work.pop() {
+            for n in edges.get(o).into_iter().flatten() {
+                if seen.insert(n.clone()) {
+                    work.push(n);
+                }
+            }
+        }
+        seen
+    }
     for s in sorted {
-        let with_s = &moving_observed(obs, &HashSet::from([s.clone()]));
+        let with_s = &reachable(&readers, s);
         if with_s.is_empty() {
             continue;
         }
@@ -193,39 +222,43 @@ pub(crate) fn narrow_steps(
             )?);
         }
         let base = plain.as_mut().expect("set above");
-        // the observed each one is formed from, among those that move with `s`
-        let mut reads: HashMap<&String, Vec<String>> = HashMap::new();
-        for o in with_s {
-            let mut ms: Vec<String> = free_variables(&obs[o])
-                .into_iter()
-                .filter(|m| with_s.contains(m))
-                .collect();
-            ms.sort();
-            reads.insert(o, ms);
-        }
-        let feeds = |w: &str| -> HashSet<String> {
-            let mut seen = HashSet::new();
-            let mut work = vec![w.to_string()];
-            while let Some(n) = work.pop() {
-                for m in &reads[&n] {
-                    if seen.insert(m.clone()) {
-                        work.push(m.clone());
-                    }
-                }
-            }
-            seen
-        };
-        let mut found: Vec<(i64, usize, &String, HashSet<String>)> = with_s
+        let mut found: Vec<_> = with_s
             .iter()
             .filter(|w| base.cols.contains(*w) && base.ctx.shapes.contains_key(*w))
             .filter(|w| size(&base.ctx, w) < size(ctx, s))
-            .map(|w| {
-                let f = feeds(w);
-                (size(&base.ctx, w), f.len(), w, f)
-            })
             .collect();
-        found.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
-        for (_, _, w, before) in found {
+        if found.is_empty() {
+            continue;
+        }
+        let reads: HashMap<String, Vec<String>> = with_s
+            .iter()
+            .map(|o| (o.clone(), deps[o].intersection(with_s).cloned().collect()))
+            .collect();
+        // Count distinct ancestors at joins, then propagate counts down chains.
+        let mut counts = HashMap::new();
+        let mut work: Vec<_> = with_s.iter().filter(|o| reads[*o].len() != 1).collect();
+        while let Some(o) = work.pop() {
+            let count = match reads[o].as_slice() {
+                [parent] => counts[parent] + 1,
+                _ => reachable(&reads, o).len(),
+            };
+            counts.insert(o, count);
+            work.extend(
+                readers
+                    .get(o)
+                    .into_iter()
+                    .flatten()
+                    .filter(|n| reads[*n].len() == 1),
+            );
+        }
+        // Leave cycles to the usual composition error.
+        for o in with_s {
+            counts
+                .entry(o)
+                .or_insert_with(|| reachable(&reads, o).len());
+        }
+        found.sort_by_key(|w| (size(&base.ctx, w), counts[*w], *w));
+        for w in found {
             // it sums over the target: no band of it reads one entry per
             // row, or only the pairs a join or a condition keeps
             let sums = |b: &Band| !b.contracted.is_empty() && b.join.is_none() && b.guard.is_none();
@@ -235,13 +268,12 @@ pub(crate) fn narrow_steps(
                 continue;
             }
             let wide = |e: &JacEntry| e.v == *s && !e.band.contracted.is_empty();
-            let mut rest: Vec<(usize, &String, bool)> = with_s
+            let before = reachable(&reads, w);
+            let behind_w = reachable(&readers, w);
+            let mut rest: Vec<_> = with_s
                 .iter()
                 .filter(|o| *o != w && !before.contains(*o) && base.cols.contains(*o))
-                .map(|o| {
-                    let f = feeds(o);
-                    (f.len(), o, f.contains(w))
-                })
+                .map(|o| (counts[o], o, behind_w.contains(o)))
                 .collect();
             rest.sort();
             // a path beside the array: the observed that do not read it have
@@ -257,7 +289,7 @@ pub(crate) fn narrow_steps(
                 continue;
             }
             // those that read it, onto this target alone
-            let mut st = ending_on(base, w, s, with_s);
+            let mut st = ending_on(base, w, s, with_s, &behind_w);
             let mut through = false;
             for (_, o, _) in rest.iter().filter(|(_, _, behind)| *behind) {
                 let bands = steps_composed(&mut st, o)?;

@@ -245,3 +245,14 @@ end
     J, _ = flat_band_jacobian(EarthSciAST.flatten(file); u)
     @test all(i -> J[("M.y[$i]", "M.x")] ≈ (17 - j_lo) * exp(1), row_lo:16)
 end
+
+@testset "direct product steps skip narrow discovery" begin
+    sv = sysview(fixture("narrow_step.esm"), "M")
+    info = EarthSciASTDiff._rec_info(sv)
+    product = EarthSciASTDiff._product_steps(sv, :states, nothing, info)
+    @test isempty(product.narrow)
+    composed = EarthSciASTDiff._steps_pass(
+        sv, info.ctx, info.obs, info.recs, :states, nothing, ["salt"], product.scalars, true
+    )
+    @test composed.narrow == Dict("ion" => Set(["salt"]))
+end

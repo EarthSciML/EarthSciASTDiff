@@ -78,8 +78,7 @@ end
 # The layout `base` of the target `s` alone, whose bands end on `w`: the
 # observed that do not move with `s` are no columns, and the bands `base` holds
 # of an observed that does not read `w` are kept.
-function _ending_on(base::_Steps, w::String, s::String, with_s::Set{String})
-    behind = _moving_observed(base.obs, Set{String}((w,)))
+function _ending_on(base::_Steps, w::String, s::String, with_s::Set{String}, behind)
     composed = Dict{Tuple{String, Bool}, Vector{JacEntry}}(
         k => JacEntry[e for e in es if e.v == s]
             for (k, es) in base.composed if k[1] in with_s && !(k[1] in behind)
@@ -110,46 +109,60 @@ function _narrow_steps(sv::SysView, ctx::Ctx, obs::Dict{String, ASTExpr}, target
     sums(b) = !isempty(b.contracted) && b.join === nothing && b.guard === nothing
     wide(e, s) = e.v == s && !isempty(e.band.contracted)
     base = nothing
-    for s in sort!(String[t for t in tset if size_of(ctx, t) > 1])
-        with_s = _moving_observed(obs, Set{String}((s,)))
+    arrays = sort!(String[t for t in tset if size_of(ctx, t) > 1])
+    isempty(arrays) && return out
+    deps = Dict(n => free_variables(e) for (n, e) in obs)
+    readers = Dict{String, Vector{String}}()
+    for (n, names) in deps, m in names
+        push!(get!(readers, m, String[]), n)
+    end
+    function reachable(edges, start)
+        seen = Set{String}()
+        stack = String[start]
+        while !isempty(stack)
+            for m in get(edges, pop!(stack), ())
+                m in seen && continue
+                push!(seen, m)
+                push!(stack, m)
+            end
+        end
+        return seen
+    end
+    for s in arrays
+        with_s = reachable(readers, s)
         isempty(with_s) && continue
         base === nothing && (base = _steps_setup(sv, ctx, obs, tset, scalars, false))
-        # the observed each one is formed from, among those that move with `s`
-        reads = Dict{String, Vector{String}}(o => String[m for m in free_variables(obs[o]) if m in with_s] for o in with_s)
-        function feeds(w)
-            seen = Set{String}()
-            work = String[w]
-            while !isempty(work)
-                for m in reads[pop!(work)]
-                    m in seen && continue
-                    push!(seen, m)
-                    push!(work, m)
-                end
+        found = String[w for w in with_s if w in base.cols && haskey(base.ctx.shapes, w) && size_of(base.ctx, w) < size_of(ctx, s)]
+        isempty(found) && continue
+        reads = Dict(o => String[m for m in deps[o] if m in with_s] for o in with_s)
+        # Only counts enter the §4.6 ordering. Count distinct ancestors at
+        # joins, then propagate counts down single-parent chains.
+        counts = Dict{String, Int}()
+        work = String[o for o in with_s if length(reads[o]) != 1]
+        while !isempty(work)
+            o = pop!(work)
+            parents = reads[o]
+            counts[o] = length(parents) == 1 ? counts[only(parents)] + 1 : length(reachable(reads, o))
+            for n in get(readers, o, ())
+                length(reads[n]) == 1 && push!(work, n)
             end
-            return seen
         end
-        found = Tuple{Int, Int, String, Set{String}}[]
-        for w in with_s
-            (w in base.cols && haskey(base.ctx.shapes, w)) || continue
-            size_of(base.ctx, w) < size_of(ctx, s) || continue
-            f = feeds(w)
-            push!(found, (size_of(base.ctx, w), length(f), w, f))
+        # Leave cycles to the usual composition error.
+        for o in with_s
+            haskey(counts, o) || (counts[o] = length(reachable(reads, o)))
         end
-        for (_, _, w, before) in sort!(found; by = x -> x[1:3])
+        for w in sort!(found; by = w -> (size_of(base.ctx, w), counts[w], w))
             own = JacEntry[e for e in _steps_composed!(base, w) if e.v == s]
             (isempty(own) || !all(e -> sums(e.band), own)) && continue
-            rest = Tuple{Int, String, Bool}[]
-            for o in with_s
-                (o != w && !(o in before) && o in base.cols) || continue
-                f = feeds(o)
-                push!(rest, (length(f), o, w in f))
-            end
+            before = reachable(reads, w)
+            behind_w = reachable(readers, w)
+            rest = [(counts[o], o, o in behind_w) for o in with_s if o != w && !(o in before) && o in base.cols]
             sort!(rest)
             # a path beside the array: the observed that do not read it have the
             # bands of the pass without a narrow step
             any(((_, o, behind),) -> !behind && any(e -> wide(e, s), _steps_composed!(base, o)), rest) && continue
             # those that read it, onto this target alone
-            st = _ending_on(base, w, s, with_s)
+            st = _ending_on(base, w, s, with_s, behind_w)
             through = beside = false
             for (_, o, behind) in rest
                 behind || continue
@@ -727,14 +740,14 @@ const _STEP_CACHE_SIZE = 8
 # `_extended_pass`, either mode): columns of the pass like the targets.
 function _steps_pass(
         sv::SysView, ctx::Ctx, src_obs, recs, wrt::Symbol, forcing, targets, scalars, co::Bool;
-        columns::Vector{String} = String[], canonical_offsets::Bool = false
+        columns::Vector{String} = String[], canonical_offsets::Bool = false, direct_only::Bool = false
     )
     # the forcing set as `forcing_names` reads it: one name (a string or a
     # symbol) or a collection of names
     fl = forcing === nothing ? nothing :
         forcing isa Union{AbstractString, Symbol} ? [String(forcing)] :
         sort!(String[String(x) for x in forcing])
-    key = (wrt, fl, co, columns, canonical_offsets)
+    key = (wrt, fl, co, columns, canonical_offsets, direct_only)
     return lock(_STEP_LOCK) do
         i = findfirst(kv -> kv[1][1] === sv && kv[1][2] == key, _STEP_CACHE)
         if i !== nothing
@@ -746,7 +759,7 @@ function _steps_pass(
         end
         rn = Set{String}(r.name for r in recs)
         nr = Dict{String, ASTExpr}(k => v for (k, v) in src_obs if !(k in rn))
-        narrow = isempty(columns) ? _narrow_steps(sv, ctx, nr, targets, scalars) : Dict{String, Set{String}}()
+        narrow = !direct_only && isempty(columns) ? _narrow_steps(sv, ctx, nr, targets, scalars) : Dict{String, Set{String}}()
         st = _steps_setup(
             sv, ctx, nr, isempty(columns) ? targets : vcat(targets, columns), scalars, co;
             letter = _STEP_LETTER[wrt], canonical_offsets = canonical_offsets, narrow = narrow
