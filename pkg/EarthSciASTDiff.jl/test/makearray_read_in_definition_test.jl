@@ -27,7 +27,7 @@ function check_makearray_products(f, nnz_expected)
         λ' * (ad_jacobian(f!, up, p, 0.0) - ad_jacobian(f!, down, p, 0.0)) * w / 2
     end
     pairs(io) = merge(cells(io.mu[1], λ), cells(io.w[1], w))
-    @test run(hvp_document(flat; stages = 1), pairs, io -> io.hvp) ≈ want rtol = 1.0e-10
+    return @test run(hvp_document(flat; stages = 1), pairs, io -> io.hvp) ≈ want rtol = 1.0e-10
 end
 
 # A `makearray` that a scalar definition's body reads at a cell (spec §3.6):
@@ -73,8 +73,10 @@ end
     model["equations"][2]["rhs"]["expr"]["bindings"]["g"] = "g"
     cell = patch["body"]
     cell["args"][1]["values"] = Any[
-        Dict("op" => "faq", "args" => Any[], "output_idx" => ["k"], "ranges" => Dict("k" => [1, 4]),
-            "expr" => Dict("op" => "+", "args" => Any[Dict("op" => "index", "args" => ["u", "k"]), "g"])),
+        Dict(
+            "op" => "faq", "args" => Any[], "output_idx" => ["k"], "ranges" => Dict("k" => [1, 4]),
+            "expr" => Dict("op" => "+", "args" => Any[Dict("op" => "index", "args" => ["u", "k"]), "g"])
+        ),
         0,
     ]
     # Only the multiplier depends on g. Its partial retains the cell read.
