@@ -457,6 +457,10 @@ impl RefLayer {
             "index" => {
                 if let Some(a) = n.args.first() {
                     self.walk_roles(a, true, ps, d)?;
+                    // Even scalar reads inside a region faq need the region's bands.
+                    if matches!(a, Expr::Operator(x) if x.op == "makearray") {
+                        d.array.extend(free_vars(a).intersection(&d.value).cloned());
+                    }
                 }
                 for x in n.args.iter().skip(1) {
                     self.walk_roles(x, false, ps, d)?;
@@ -1622,7 +1626,26 @@ pub(crate) fn ref_bands_skip(
             let outer = bands_in(&rhs2, &p.name, &ctx2, shape_u, co)?;
             out.extend(compose(&outer, &inner, co)?);
         }
-        out.into_iter().map(|b| restore_band(b, &ps)).collect()
+        // A derived scalar definition must be callable with the retained cell read.
+        let lower = co
+            && ps
+                .iter()
+                .any(|p| matches!(&p.r, Expr::Operator(x) if x.op == "makearray"));
+        out.into_iter()
+            .map(|b| {
+                let mut b = restore_band(b, &ps)?;
+                if lower {
+                    b.coef = crate::inline::inline_observed_cached(
+                        &b.coef,
+                        &HashMap::new(),
+                        &mut None,
+                        &ctx.shapes,
+                    )
+                    .map_err(|e| BandError(e.0))?;
+                }
+                Ok(b)
+            })
+            .collect()
     })
 }
 

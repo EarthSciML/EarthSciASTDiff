@@ -264,7 +264,12 @@ function _roles!(L::RefLayer, d::_DefInfo)
             end
             return
         elseif e.op == "index"
-            walk(e.args[1], :array)
+            a = e.args[1]
+            walk(a, :array)
+            # Even scalar reads inside a region faq need the region's bands.
+            if a isa OpExpr && a.op == "makearray"
+                union!(d.array, intersect(free_variables(a), d.value))
+            end
             for x in e.args[2:end]
                 walk(x, :value)
             end
@@ -987,7 +992,13 @@ function _ref_bands(rhs::ASTExpr, v::String, ctx::Ctx, shape_u::Vector{Int}, co:
             outer = bands(rhs2, n, ctx2; shape_u = shape_u, coefficients = co)
             append!(out, _compose(outer, inner, v, ctx, co))
         end
-        return Band[_restore(b, ps) for b in out]
+        restored = Band[_restore(b, ps) for b in out]
+        # A derived scalar definition must be callable with the retained cell read.
+        if co && any(P -> P.ref.op == "makearray", values(ps))
+            obs = Dict{String, ASTExpr}()
+            return Band[_rebuild(b; coef = inline_observed(b.coef, obs; shapes = ctx.shapes)) for b in restored]
+        end
+        return restored
     end
 end
 

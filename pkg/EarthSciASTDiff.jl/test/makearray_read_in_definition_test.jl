@@ -1,3 +1,33 @@
+function check_makearray_products(f, nnz_expected)
+    # Values: EarthSciAST's Julia evaluator does not call a definition whose
+    # body reads a makearray, so the reference answer is AD of the expanded
+    # system. The documents are those of the system that keeps references.
+    flat = EarthSciAST.flatten(f)
+    expanded = EarthSciAST.expand_flattened_refs(flat)
+    f!, u0, p, _, _ = tw_build(expanded)
+    u = u0 .+ 0.1 .* (1:length(u0)) .^ 2
+    J = ad_jacobian(f!, u, p, 0.0)
+    @test count(!iszero, J) == nnz_expected
+    layout = _doc_source(expanded, nothing, NamedTuple())
+    cells(names, x) = Dict(_doc_cell(names, r) => x[i] for (i, r) in enumerate(layout.rownames))
+    function run(document, inputs, out)
+        doc, io = document
+        value = _doc_call(_doc_evaluator(doc, io.model), layout, u, p, 0.0, inputs(io))
+        return [value(_doc_cell(out(io), r)) for r in layout.rownames]
+    end
+    λ = collect(range(-1.0, 2.0; length = length(u)))
+    w = reverse(λ) .+ 0.5
+    @test run(jvp_document(flat), io -> cells(io.v, w), io -> io.jvp) ≈ J * w rtol = 1.0e-12
+    @test run(vjp_document(flat), io -> cells(io.lam, λ), io -> io.vjp) ≈ J' * λ rtol = 1.0e-12
+    # the right-hand side is quadratic, so its Jacobian's difference is exact
+    want = map(eachindex(u)) do j
+        v = copy(u); v[j] += 1.0
+        λ' * (ad_jacobian(f!, v, p, 0.0) - J) * w
+    end
+    pairs(io) = merge(cells(io.mu[1], λ), cells(io.w[1], w))
+    @test run(hvp_document(flat; stages = 1), pairs, io -> io.hvp) ≈ want rtol = 1.0e-10
+end
+
 # A `makearray` that a scalar definition's body reads at a cell (spec §3.6):
 # its bands are composed with the body's, so the definition is not expanded.
 
@@ -23,33 +53,29 @@
     # the derivatives stay references
     @test any(en -> occursin("gradient_at.d_c.s", string(EarthSciASTDiff.skey(en.band.coef))), es)
 
-    # Values: EarthSciAST's Julia evaluator does not call a definition whose
-    # body reads a makearray, so the reference answer is AD of the expanded
-    # system. The documents are those of the system that keeps references.
-    flat = EarthSciAST.flatten(f)
-    expanded = EarthSciAST.expand_flattened_refs(flat)
-    f!, u0, p, _, _ = tw_build(expanded)
-    u = u0 .+ 0.1 .* (1:length(u0)) .^ 2
-    J = ad_jacobian(f!, u, p, 0.0)
-    @test count(!iszero, J) == 18
-    layout = _doc_source(expanded, nothing, NamedTuple())
-    cells(names, x) = Dict(_doc_cell(names, r) => x[i] for (i, r) in enumerate(layout.rownames))
-    function run(document, inputs, out)
-        doc, io = document
-        value = _doc_call(_doc_evaluator(doc, io.model), layout, u, p, 0.0, inputs(io))
-        return [value(_doc_cell(out(io), r)) for r in layout.rownames]
+    check_makearray_products(f, 18)
+
+    # Square a read whose first region alone depends on the scalar g.
+    d = EarthSciASTDiff.JSON3.read(
+        read(joinpath(FIXTURES, "$name.esm"), String), Dict{String, Any}
+    )
+    model = d["models"]["M"]
+    patch = model["operators"]["patch_at"]
+    push!(patch["params"], "g")
+    model["equations"][2]["rhs"]["expr"]["bindings"]["g"] = "g"
+    cell = patch["body"]
+    cell["args"][1]["values"] = Any[
+        Dict("op" => "faq", "args" => Any[], "output_idx" => ["k"], "ranges" => Dict("k" => [1, 4]),
+            "expr" => Dict("op" => "+", "args" => Any[Dict("op" => "index", "args" => ["u", "k"]), "g"])),
+        0,
+    ]
+    patch["body"] = Dict("op" => "^", "args" => Any[cell, 2])
+    squared = EarthSciAST.load_string(EarthSciASTDiff.JSON3.write(d))
+    for co in (true, false)
+        bs = jacobian_bands(sysview(squared, "M"); coefficients = co)
+        @test [en.band.rows for en in bs if en.u == "r" && en.v == "g"] == [[(1, 2)]]
     end
-    λ = collect(range(-1.0, 2.0; length = length(u)))
-    w = reverse(λ) .+ 0.5
-    @test run(jvp_document(flat), io -> cells(io.v, w), io -> io.jvp) ≈ J * w rtol = 1.0e-12
-    @test run(vjp_document(flat), io -> cells(io.lam, λ), io -> io.vjp) ≈ J' * λ rtol = 1.0e-12
-    # the right-hand side is quadratic, so its Jacobian's difference is exact
-    want = map(eachindex(u)) do j
-        v = copy(u); v[j] += 1.0
-        λ' * (ad_jacobian(f!, v, p, 0.0) - J) * w
-    end
-    pairs(io) = merge(cells(io.mu[1], λ), cells(io.w[1], w))
-    @test run(hvp_document(flat; stages = 1), pairs, io -> io.hvp) ≈ want rtol = 1.0e-10
+    check_makearray_products(squared, 16)
 end
 
 @testset "a makearray that reads an index bound around it" begin

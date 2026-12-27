@@ -127,3 +127,41 @@ fn a_makearray_that_reads_an_index_bound_around_it_is_refused() {
         "{e}"
     );
 }
+
+#[test]
+fn squared_read_with_a_scalar_in_a_region_faq() {
+    let path = root().join(format!("tests/valid/{NAME}.esm"));
+    let mut d: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let model = &mut d["models"]["M"];
+    model["equations"][1]["rhs"]["expr"]["bindings"]["g"] = json!("g");
+    let patch = &mut model["operators"]["patch_at"];
+    patch["params"] = json!(["u", "at", "g"]);
+    let mut cell = patch["body"].take();
+    cell["args"][0]["values"] = json!([
+        {"op":"faq", "args":[], "output_idx":["k"], "ranges":{"k":[1,4]},
+         "expr":{"op":"+", "args":[{"op":"index", "args":["u","k"]}, "g"]}},
+        0
+    ]);
+    patch["body"] = json!({"op":"^", "args":[cell, 2]});
+    let file = earthsci_ast::load_string(&d.to_string()).unwrap();
+    let sv = sysview(&file, Some("M")).unwrap();
+    let rows: Vec<_> = jacobian_structure_view(&sv, Wrt::States, None)
+        .unwrap()
+        .into_iter()
+        .filter(|b| b.u == "r" && b.v == "g")
+        .map(|b| b.band.rows)
+        .collect();
+    assert_eq!(rows, [vec![(1, 2)]]);
+    let env = Env {
+        states: HashMap::from([
+            ("q".into(), json!([1.0, 2.5, -3.0, 0.75])),
+            ("r".into(), json!([0.0, 0.0, 0.0, 0.0])),
+            ("g".into(), json!(0.5)),
+        ]),
+        params: HashMap::new(),
+        t: 0.0,
+    };
+    let j = doc_jacobian(&file, Some("M"), Wrt::States, None, &env).unwrap();
+    assert_eq!(j[&("r[1]".into(), "g".into())], 3.0);
+    assert_eq!(j[&("r[2]".into(), "g".into())], 6.0);
+}
