@@ -67,3 +67,20 @@ def test_multiplied_read_values(valid_dir):
     got = {cell: v for cell, v in got.items() if cell[0].startswith("r[")}
     for cell in set(got) | set(want):
         assert got.get(cell, 0.0) == pytest.approx(want.get(cell, 0.0), rel=1e-12, abs=1e-12), cell
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="_beta_faq uses positions as FAQ indices after the loader expands cubes",
+)
+def test_offset_reference_values(valid_dir):
+    # cubes spans k = 2:3, so D(s)[i] = 2 q[i+1]^3 for i = 1, 2.
+    states = {"q[1]": 1.0, "q[2]": 2.5, "q[3]": -3.0, "q[4]": 0.75}
+    got = doc_jacobian(ea.load_path(str(valid_dir / f"{BY_POSITION}.esm")), "M", states=states).J
+    want = {
+        ("s[1]", "q[2]"): 6.0 * states["q[2]"] ** 2,
+        ("s[2]", "q[3]"): 6.0 * states["q[3]"] ** 2,
+    }
+    got = {cell: v for cell, v in got.items() if cell[0].startswith("s[") and v != 0}
+    assert got == pytest.approx(want)
