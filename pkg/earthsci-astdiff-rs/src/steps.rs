@@ -41,8 +41,10 @@ type R<T> = Result<T, BandError>;
 /// definition, contracted dimensions added); `partials` the reads of the
 /// named direct partials (§4.6), by observed, column, direct band and
 /// position, and `npartials` how many each observed has; `taken` the names
-/// an intermediate's name must be clear of.
+/// an intermediate's name must be clear of; `narrow` the narrow steps
+/// ([`narrow_steps`]), each with the targets whose bands end on it.
 pub(crate) struct Steps {
+    pub(crate) narrow: Narrow,
     letter: String,
     taken: HashSet<String>,
     pub(crate) inters: HashMap<String, (String, Expr, usize)>,
@@ -94,6 +96,7 @@ pub(crate) fn steps_setup(
     }
     let inline = sub.iter().map(|n| (n.clone(), obs[n].clone())).collect();
     Ok(Steps {
+        narrow: Narrow::new(),
         letter: letter.to_string(),
         taken,
         inters: HashMap::new(),
@@ -114,6 +117,197 @@ pub(crate) fn steps_setup(
     })
 }
 
+/// The narrow steps of a pass (§4.6): each array with the targets whose
+/// bands end on it. Another target's bands pass through the array as through
+/// any observed.
+pub(crate) type Narrow = HashMap<String, HashSet<String>>;
+
+/// The layout `base` of the target `s` alone, whose bands end on `w`: the
+/// observed that do not move with `s` are no columns, and the bands `base`
+/// holds of an observed that does not read `w` are kept (steps.jl
+/// `_ending_on`).
+fn ending_on(
+    base: &Steps,
+    w: &str,
+    s: &str,
+    with_s: &HashSet<String>,
+    behind: &HashSet<String>,
+) -> Steps {
+    let onto_s = |es: &[JacEntry]| es.iter().filter(|e| e.v == s).cloned().collect();
+    Steps {
+        narrow: Narrow::from([(w.to_string(), HashSet::from([s.to_string()]))]),
+        letter: base.letter.clone(),
+        taken: base.taken.clone(),
+        inters: HashMap::new(),
+        targets: HashSet::from([s.to_string()]),
+        cols: base.cols.intersection(with_s).cloned().collect(),
+        inline: base.inline.clone(),
+        obs: base.obs.clone(),
+        ctx: base.ctx.clone(),
+        scalars: base.scalars.clone(),
+        co: base.co,
+        canonical_offsets: base.canonical_offsets,
+        composed: base
+            .composed
+            .iter()
+            .filter(|(o, _)| with_s.contains(*o) && !behind.contains(*o))
+            .map(|(o, es)| (o.clone(), onto_s(es)))
+            .collect(),
+        composed_canonical: HashMap::new(),
+        direct: HashMap::new(),
+        partials: HashMap::new(),
+        npartials: HashMap::new(),
+        busy: HashSet::new(),
+    }
+}
+
+/// The narrow steps of a single axis's pass over `targets` (§4.6), at most
+/// one per target: the smallest array observed that moves with the target,
+/// holds fewer values than it, and through which the target
+/// reaches every other observed, but for the observed the array is formed
+/// from and for bands that read one entry of the target per row. Chosen from
+/// the source's observed graph, their shapes and the structure of their
+/// bands, never from a value. `obs` is every observed definition of the
+/// source with the recurrences left out (steps.jl `_narrow_steps`).
+pub(crate) fn narrow_steps(
+    sv: &SysView,
+    ctx: &Ctx,
+    obs: &HashMap<String, Expr>,
+    targets: &HashSet<String>,
+    scalars: &HashSet<String>,
+) -> R<Narrow> {
+    let size = |c: &Ctx, n: &str| -> i64 { c.shapes.get(n).map_or(1, |s| s.iter().product()) };
+    let mut sorted: Vec<&String> = targets.iter().filter(|s| size(ctx, s) > 1).collect();
+    sorted.sort();
+    let mut out = Narrow::new();
+    let mut plain = None;
+    if sorted.is_empty() {
+        return Ok(out);
+    }
+    let mut readers: HashMap<String, Vec<String>> = HashMap::new();
+    let mut deps = HashMap::new();
+    for (o, e) in obs {
+        let names = free_variables(e);
+        for m in &names {
+            readers.entry(m.clone()).or_default().push(o.clone());
+        }
+        deps.insert(o, names);
+    }
+    fn reachable(edges: &HashMap<String, Vec<String>>, start: &str) -> HashSet<String> {
+        let mut seen = HashSet::new();
+        let mut work = vec![start];
+        while let Some(o) = work.pop() {
+            for n in edges.get(o).into_iter().flatten() {
+                if seen.insert(n.clone()) {
+                    work.push(n);
+                }
+            }
+        }
+        seen
+    }
+    for s in sorted {
+        let with_s = &reachable(&readers, s);
+        if with_s.is_empty() {
+            continue;
+        }
+        if plain.is_none() {
+            plain = Some(steps_setup(
+                sv,
+                ctx,
+                obs.clone(),
+                targets,
+                scalars,
+                false,
+                "u",
+            )?);
+        }
+        let base = plain.as_mut().expect("set above");
+        let mut found: Vec<_> = with_s
+            .iter()
+            .filter(|w| base.cols.contains(*w) && base.ctx.shapes.contains_key(*w))
+            .filter(|w| size(&base.ctx, w) < size(ctx, s))
+            .collect();
+        if found.is_empty() {
+            continue;
+        }
+        let reads: HashMap<String, Vec<String>> = with_s
+            .iter()
+            .map(|o| (o.clone(), deps[o].intersection(with_s).cloned().collect()))
+            .collect();
+        // Count distinct ancestors at joins, then propagate counts down chains.
+        let mut counts = HashMap::new();
+        let mut work: Vec<_> = with_s.iter().filter(|o| reads[*o].len() != 1).collect();
+        while let Some(o) = work.pop() {
+            let count = match reads[o].as_slice() {
+                [parent] => counts[parent] + 1,
+                _ => reachable(&reads, o).len(),
+            };
+            counts.insert(o, count);
+            work.extend(
+                readers
+                    .get(o)
+                    .into_iter()
+                    .flatten()
+                    .filter(|n| reads[*n].len() == 1),
+            );
+        }
+        // Leave cycles to the usual composition error.
+        for o in with_s {
+            counts
+                .entry(o)
+                .or_insert_with(|| reachable(&reads, o).len());
+        }
+        found.sort_by_key(|w| (size(&base.ctx, w), counts[*w], *w));
+        for w in found {
+            // it sums over the target: no band of it reads one entry per
+            // row, or only the pairs a join or a condition keeps
+            let sums = |b: &Band| !b.contracted.is_empty() && b.join.is_none() && b.guard.is_none();
+            let mut own = steps_composed(base, w)?;
+            own.retain(|e| e.v == *s);
+            if own.is_empty() || !own.iter().all(|e| sums(&e.band)) {
+                continue;
+            }
+            let wide = |e: &JacEntry| e.v == *s && !e.band.contracted.is_empty();
+            let before = reachable(&reads, w);
+            let behind_w = reachable(&readers, w);
+            let mut rest: Vec<_> = with_s
+                .iter()
+                .filter(|o| *o != w && !before.contains(*o) && base.cols.contains(*o))
+                .map(|o| (counts[o], o, behind_w.contains(o)))
+                .collect();
+            rest.sort();
+            // a path beside the array: the observed that do not read it have
+            // the bands of the pass without a narrow step
+            let mut beside = false;
+            for (_, o, _) in rest.iter().filter(|(_, _, behind)| !behind) {
+                beside |= steps_composed(base, o)?.iter().any(wide);
+                if beside {
+                    break;
+                }
+            }
+            if beside {
+                continue;
+            }
+            // those that read it, onto this target alone
+            let mut st = ending_on(base, w, s, with_s, &behind_w);
+            let mut through = false;
+            for (_, o, _) in rest.iter().filter(|(_, _, behind)| *behind) {
+                let bands = steps_composed(&mut st, o)?;
+                through |= bands.iter().any(|e| e.v == *w);
+                beside |= bands.iter().any(wide);
+                if beside {
+                    break;
+                }
+            }
+            if through && !beside {
+                out.entry(w.clone()).or_default().insert(s.clone());
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The bands of one row (`rhs`, rows `u` of shape `shape_u`) onto the
 /// targets: its direct bands onto each target, and each direct band onto an
 /// observed column composed with that observed's composed bands. Columns in
@@ -126,7 +320,104 @@ pub(crate) fn steps_row(
     inl: &HashMap<String, Expr>,
     shape_u: &[i64],
 ) -> R<Vec<JacEntry>> {
-    steps_row_in(st, u, rhs, inl, shape_u, st.canonical_offsets, false)
+    let canonical_offsets = st.canonical_offsets;
+    let out = steps_row_in(st, u, rhs, inl, shape_u, canonical_offsets, false)?;
+    if !out.iter().any(|e| st.narrow.contains_key(&e.v)) {
+        return Ok(out);
+    }
+    // a row's bands onto a narrow step pass through it to its targets
+    let mut bycol: BTreeMap<String, Vec<Band>> = BTreeMap::new();
+    let mut through: BTreeMap<String, Vec<Band>> = BTreeMap::new();
+    for e in out {
+        let to = if st.narrow.contains_key(&e.v) {
+            &mut through
+        } else {
+            &mut bycol
+        };
+        to.entry(e.v).or_default().push(e.band);
+    }
+    for (v, bs) in through {
+        steps_through(st, &v, &bs, canonical_offsets, &mut bycol)?;
+    }
+    Ok(steps_collect(u, bycol, canonical_offsets, st.co))
+}
+
+/// Whether every column index of `bs` is a canonical inner band's at integer
+/// index bindings: otherwise the original spelling is kept, since the read
+/// can substitute other values.
+fn exact_columns(bs: &[Band]) -> bool {
+    bs.iter().all(|b| {
+        let bounds = index_box(b);
+        b.cidx
+            .iter()
+            .all(|c| exact_index_magnitude(c, &bounds).is_some())
+    })
+}
+
+/// The bands `bs` onto narrow step `v` composed with `v`'s bands onto the
+/// targets it is one of, added to `bycol` by column.
+fn steps_through(
+    st: &mut Steps,
+    v: &str,
+    bs: &[Band],
+    canonical_offsets: bool,
+    bycol: &mut BTreeMap<String, Vec<Band>>,
+) -> R<()> {
+    let mut inner = steps_composed_in(st, v, canonical_offsets && exact_columns(bs))?;
+    inner.retain(|e| st.narrow[v].contains(&e.v));
+    compose_onto(bs, &inner, st.co, bycol)
+}
+
+/// `bs` composed with the inner entries, added to `bycol` by column, in
+/// column order.
+fn compose_onto(
+    bs: &[Band],
+    inner: &[JacEntry],
+    co: bool,
+    bycol: &mut BTreeMap<String, Vec<Band>>,
+) -> R<()> {
+    let mut by: BTreeMap<&String, Vec<Band>> = BTreeMap::new();
+    for e in inner {
+        by.entry(&e.v).or_default().push(e.band.clone());
+    }
+    for (w, ib) in by {
+        let got = compose(bs, &ib, co)?;
+        bycol
+            .entry(w.clone())
+            .or_default()
+            .extend(got.iter().map(|x| steps_sum_free(x, co)));
+    }
+    Ok(())
+}
+
+/// The bands of row `u` collected by column: those of one structure
+/// combined, merged and normalized.
+fn steps_collect(
+    u: &str,
+    bycol: BTreeMap<String, Vec<Band>>,
+    canonical_offsets: bool,
+    co: bool,
+) -> Vec<JacEntry> {
+    let mut out = Vec::new();
+    for (w, mut bs) in bycol {
+        // Direct and composed bands must use the same column spelling.
+        if canonical_offsets {
+            for b in &mut bs {
+                let bounds = index_box(b);
+                for c in &mut b.cidx {
+                    *c = canon_index(c, &bounds);
+                }
+            }
+        }
+        for b in merge_bands(steps_combine(bs, co)) {
+            out.push(JacEntry {
+                u: u.to_string(),
+                v: w.clone(),
+                band: normalize_band(&b),
+            });
+        }
+    }
+    out
 }
 
 /// `name_partials` (an observed's own row, full mode): each direct band's
@@ -169,55 +460,22 @@ pub(crate) fn steps_row_in(
         check_cell_read(&bs, v, &st.ctx)?;
         // A canonical inner band is equivalent at integer index bindings.
         // Keep the original spelling if this read can substitute other values.
-        let exact = canonical_offsets
-            && bs.iter().all(|b| {
-                let bounds = index_box(b);
-                b.cidx
-                    .iter()
-                    .all(|c| exact_index_magnitude(c, &bounds).is_some())
-            });
-        let inner = steps_composed_in(st, v, exact)?;
+        let exact = canonical_offsets && exact_columns(&bs);
+        let mut inner = steps_composed_in(st, v, exact)?;
+        if let Some(ends) = st.narrow.get(v) {
+            inner.retain(|e| !ends.contains(&e.v));
+        }
         let bs = if name_partials && !inner.is_empty() {
             steps_partials(st, u, v, bs, shape_u)
         } else {
             bs
         };
-        let mut ws: Vec<String> = inner.iter().map(|e| e.v.clone()).collect();
-        ws.sort();
-        ws.dedup();
-        for w in ws {
-            let ib: Vec<Band> = inner
-                .iter()
-                .filter(|e| e.v == w)
-                .map(|e| e.band.clone())
-                .collect();
-            let got = compose(&bs, &ib, st.co)?;
-            bycol
-                .entry(w)
-                .or_default()
-                .extend(got.iter().map(|x| steps_sum_free(x, st.co)));
+        compose_onto(&bs, &inner, st.co, &mut bycol)?;
+        if st.narrow.contains_key(v) {
+            bycol.entry(v.clone()).or_default().extend(bs);
         }
     }
-    let mut out = Vec::new();
-    for (w, mut bs) in bycol {
-        // Direct and composed bands must use the same column spelling.
-        if canonical_offsets {
-            for b in &mut bs {
-                let bounds = index_box(b);
-                for c in &mut b.cidx {
-                    *c = canon_index(c, &bounds);
-                }
-            }
-        }
-        for b in merge_bands(steps_combine(bs, st.co)) {
-            out.push(JacEntry {
-                u: u.to_string(),
-                v: w.clone(),
-                band: normalize_band(&b),
-            });
-        }
-    }
-    Ok(out)
+    Ok(steps_collect(u, bycol, canonical_offsets, st.co))
 }
 
 /// A kept observed is read with one index per dimension of its shape:
@@ -871,6 +1129,7 @@ pub(crate) fn intermediates(
     let level = |n: &str| level(n, &isinter);
     let chain = |acc: &mut Vec<String>, n: String| chain(acc, n, &isinter);
     let mut passes: HashMap<(Wrt, usize), Steps> = HashMap::new();
+    let mut narrow: HashMap<Wrt, Narrow> = HashMap::new();
     let mut defs: BTreeMap<String, (String, Expr, usize)> = BTreeMap::new();
     let mut pending: Vec<String> = Vec::new();
     for n in work {
@@ -898,11 +1157,20 @@ pub(crate) fn intermediates(
                         crate::jacobian::targets(sv, wrt, forcing, &obs)?
                             .into_iter()
                             .collect();
+                    let act = crate::recurrence::active(&recs, &obs, &tset);
+                    // the same narrow steps as the pass that named `n`
+                    if let std::collections::hash_map::Entry::Vacant(e) = narrow.entry(wrt) {
+                        let found = if act.is_empty() {
+                            narrow_steps(sv, &ctx, &nr, &tset, &scalars)?
+                        } else {
+                            Narrow::new()
+                        };
+                        e.insert(found);
+                    }
                     // a single axis's pass has its active recurrences as
                     // columns (jacobian.rs `extended_pass_in`): the same
                     // pass, so the same names
-                    if lv == 0 && !recs.is_empty() {
-                        let act = crate::recurrence::active(&recs, &obs, &tset);
+                    if lv == 0 {
                         tset.extend(act.into_iter().map(|r| r.name));
                     }
                     let letter = match wrt {
@@ -910,7 +1178,9 @@ pub(crate) fn intermediates(
                         Wrt::Parameters => "p",
                         _ => "f",
                     };
-                    e.insert(steps_setup(sv, &ctx, o2, &tset, &scalars, true, letter)?)
+                    let mut st = steps_setup(sv, &ctx, o2, &tset, &scalars, true, letter)?;
+                    st.narrow = narrow[&wrt].clone();
+                    e.insert(st)
                 }
             };
             if !st.inters.contains_key(&n) {
@@ -1122,4 +1392,48 @@ fn merge_sum(e: &Expr, ix: &mut StructIndex) -> Expr {
         op("ifelse", vec![arg(g[0], 0), a, b])
     });
     add(merged.collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `free` moves the array the salts' bands end on: its own bands, their
+    /// coefficients and the intermediates they read are what they are with
+    /// no narrow step, and no band onto it ends on the array.
+    #[test]
+    fn another_target_of_a_narrow_step_keeps_its_bands() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/valid/");
+        let file = earthsci_ast::load_path(format!("{root}narrow_step_shared.esm")).unwrap();
+        let sv = crate::system::sysview(&file, None).unwrap();
+        let obs = crate::system::observed_defs(&sv).unwrap();
+        let ctx = crate::system::ctx_of(&sv).unwrap();
+        let targets = HashSet::from(["salt".to_string(), "free".to_string()]);
+        let scalars = crate::jacobian::declared_scalars(&sv, &obs);
+        let narrow = narrow_steps(&sv, &ctx, &obs, &targets, &scalars).unwrap();
+        let salts = HashSet::from(["salt".to_string()]);
+        assert_eq!(narrow, Narrow::from([("ion".to_string(), salts)]));
+        let onto_free = |narrow: Narrow| -> Vec<String> {
+            let mut st =
+                steps_setup(&sv, &ctx, obs.clone(), &targets, &scalars, true, "u").unwrap();
+            st.narrow = narrow;
+            let mut out = Vec::new();
+            for o in ["ion", "act"] {
+                for e in steps_composed(&mut st, o).unwrap() {
+                    if e.v == "free" {
+                        // the intermediate's number counts all of `o`'s bands
+                        let mut names = free_variables(&e.band.coef).into_iter();
+                        let def = names.find_map(|n| st.inters.get(&n));
+                        let mut e = e.clone();
+                        e.band.coef = def.map_or(e.band.coef.clone(), |d| d.1.clone());
+                        out.push(stable_json(&serialize_band(&e)));
+                    }
+                }
+            }
+            out
+        };
+        let (with, without) = (onto_free(narrow), onto_free(Narrow::new()));
+        assert_eq!(with.len(), 3, "{with:#?}");
+        assert_eq!(with, without);
+    }
 }

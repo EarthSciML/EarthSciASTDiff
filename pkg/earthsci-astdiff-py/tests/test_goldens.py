@@ -29,6 +29,9 @@ GOLDEN_NAMES = (
     "elementwise_quotient",
     "faq_elementwise",
     "guarded_partials",
+    "narrow_step",
+    "narrow_step_bypassed",
+    "narrow_step_shared",
     "product_reduction_scan",
 )
 

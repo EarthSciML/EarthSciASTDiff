@@ -26,7 +26,7 @@ include("docvals.jl")
 
 # The native compiler declines a model whose coefficients carry a filtered or
 # non-`+` faq node (`compiler_refused_rule`); the interpreter evaluates them.
-_hkw(name) = name in ("filtered_scan", "semiring_reduce") ?
+_hkw(name) = name in ("filtered_scan", "semiring_reduce", "narrow_step", "narrow_step_shared") ?
     (compiler = :interpreter,) : NamedTuple()
 
 # ForwardDiff oracle: dense Jacobian of the tree-walk RHS w.r.t. states.

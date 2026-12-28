@@ -649,7 +649,13 @@ pub(crate) fn extended_pass_in(
         // readers' bands end on it), and a row of its own (`rec_rows`)
         let mut cols = tset.clone();
         cols.extend(act.iter().map(|r| r.name.clone()));
+        let narrow = if act.is_empty() {
+            crate::steps::narrow_steps(sv, ctx, &nr, &tset, &scalars)?
+        } else {
+            crate::steps::Narrow::new()
+        };
         let mut st = crate::steps::steps_setup(sv, ctx, nr, &cols, &scalars, co, letter)?;
+        st.narrow = narrow;
         st.canonical_offsets = !co && structure.is_some_and(|opts| opts.canonical_offsets);
         let mut entries = Vec::new();
         let mut row_eq = Vec::new();
