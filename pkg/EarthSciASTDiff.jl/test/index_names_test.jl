@@ -139,8 +139,12 @@ end
         eqs = [EarthSciAST.Equation(VarExpr("y"), e)]
         return @allocated EarthSciASTDiff._resolve_captures(reg, eqs)
     end
-    for body in ("p", Dict("op" => "faq", "args" => [], "output_idx" => [],
-                "ranges" => Dict("i" => [1, 2]), "expr" => "p"))
+    for body in (
+            "p", Dict(
+                "op" => "faq", "args" => [], "output_idx" => [],
+                "ranges" => Dict("i" => [1, 2]), "expr" => "p"
+            ),
+        )
         preflight_bytes(body, 1)
         @test preflight_bytes(body, 512) < 8 * preflight_bytes(body, 128)
     end

@@ -66,6 +66,7 @@ function _loop_name(n::String, taken, outer = (), local_names = ())
         candidate in taken || candidate in outer || candidate in local_names || return candidate
         k += 1
     end
+    return
 end
 
 _wire_loops(x::AbstractDict) = String[
