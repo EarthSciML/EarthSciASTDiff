@@ -16,7 +16,13 @@ from earthsci_astdiff import (
 
 
 @pytest.mark.parametrize(
-    "name", ["index_named_as_name", "index_over_equation", "argument_names_index"]
+    "name",
+    [
+        "index_named_as_name",
+        "index_over_equation",
+        "argument_names_index",
+        "index_named_as_generated",
+    ],
 )
 def test_goldens(name, valid_dir, golden_dir):
     file = ea.load_path(str(valid_dir / f"{name}.esm"))
@@ -94,5 +100,20 @@ def test_an_argument_that_names_an_index_of_the_definition(valid_dir):
     at = {"s": s}
     for name, x in (("u", u), ("v", v), ("b", b), ("h", h)):
         at |= {f"{name}[{k}]": x[k - 1] for k in (1, 2, 3)}
+    _check(file, at, states)
+    _check(file, at, params, wrt="parameters")
+
+
+def test_an_index_with_the_name_the_reverse_sweep_gives_its_own(valid_dir):
+    file = ea.load_path(str(valid_dir / "index_named_as_generated.esm"))
+    # total(v) = 3 v: D(y)[i] = 9 (y[i+1] + q) (y[i] + q) for i = 1, 2;
+    # D(y)[3] = 3 y[3]
+    q, y = 0.8, [1.4, 2.0, -2.8]
+    states, params = {("y[3]", "y[3]"): 3.0}, {}
+    for i in (1, 2):
+        states[f"y[{i}]", f"y[{i}]"] = 9 * (y[i] + q)
+        states[f"y[{i}]", f"y[{i + 1}]"] = 9 * (y[i - 1] + q)
+        params[f"y[{i}]", "q"] = 9 * (y[i - 1] + y[i] + 2 * q)
+    at = {f"y[{k}]": y[k - 1] for k in (1, 2, 3)}
     _check(file, at, states)
     _check(file, at, params, wrt="parameters")

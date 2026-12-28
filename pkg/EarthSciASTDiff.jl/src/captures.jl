@@ -285,3 +285,60 @@ function _resolve_captures(reg, eqs)
     end
     return merge!(reg2, C.out), eqs2
 end
+
+"""
+    _separate_loops!(doc, key) -> doc
+
+The finished document `doc`, whose models hold their definitions under `key`,
+with no argument of a reference naming an index of the definition. The calculus
+means every argument it writes as a value at the site, but names its indices
+without regard to the loops of the definitions it passes them to: where an
+argument would name such a loop, the loop is renamed, in every model alike, to
+a name the document does not hold.
+"""
+function _separate_loops!(doc, key)
+    C = _Captures(Dict(), Dict(), Dict(), Dict(), Dict(), OrderedDict{String, Any}())
+    blocks = [m[key] for m in values(doc["models"]) if get(m, key, nothing) isa AbstractDict]
+    for block in blocks, (n, e) in block
+        params = String[String(p) for p in something(_entry_get(e, "params"), Any[])]
+        C.defs[String(n)] = (params, _entry_get(e, "body"))
+    end
+    hit = Set{String}()
+    function walk(x, params)
+        if x isa AbstractVector
+            foreach(y -> walk(y, params), x)
+        elseif x isa AbstractDict
+            if _wire_ref(x) && haskey(C.defs, x["name"])
+                around = _capture_names(C, String(x["name"]))
+                for (p, b) in _wire_bindings(x)
+                    loops = get(around, String(p), nothing)
+                    (loops === nothing || isempty(loops)) && continue
+                    union!(hit, (n for n in _wire_reads(b) if n in loops && !(n in params)))
+                end
+            end
+            foreach(y -> walk(y, params), values(x))
+        end
+        return
+    end
+    foreach(((params, body),) -> walk(body, params), values(C.defs))
+    for m in values(doc["models"]), (k, v) in m
+        k == key || walk(v, ())
+    end
+    isempty(hit) && return doc
+    taken = _strings!(Set{String}(), doc)
+    for n in sort!(collect(keys(C.defs)))
+        params, body = C.defs[n]
+        isdisjoint(_all_wire_loops!(Set{String}(), body), hit) && continue
+        body = _params_wire(body, Set{String}(params), taken, String[])
+        _strings!(taken, body)
+        body = _loops_wire(body, hit, taken, Dict{String, String}())
+        _strings!(taken, body)
+        for block in blocks
+            haskey(block, n) || continue
+            block[n] = OrderedDict{String, Any}(
+                String(k) => String(k) == "body" ? body : v for (k, v) in pairs(block[n])
+            )
+        end
+    end
+    return doc
+end

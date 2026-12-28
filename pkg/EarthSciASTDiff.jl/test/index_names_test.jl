@@ -95,3 +95,20 @@ end
     _check_named_jacobian(f, x, states)
     _check_named_jacobian(f, x, params; wrt = :parameters)
 end
+
+@testset "an index with the name the reverse sweep gives its own" begin
+    _check_index_goldens("index_named_as_generated")
+    f = fixture("index_named_as_generated.esm")
+    # total(v) = 3 v: D(y)[i] = 9 (y[i+1] + q) (y[i] + q) for i = 1, 2;
+    # D(y)[3] = 3 y[3]
+    q, y = 0.8, [1.4, 2.0, -2.8]
+    states = Dict(("y[3]", "y[3]") => 3.0)
+    params = Dict{Tuple{String, String}, Float64}()
+    for i in 1:2
+        states["y[$i]", "y[$i]"] = 9 * (y[i + 1] + q)
+        states["y[$i]", "y[$(i + 1)]"] = 9 * (y[i] + q)
+        params["y[$i]", "q"] = 9 * (y[i] + y[i + 1] + 2q)
+    end
+    _check_named_jacobian(f, y, states)
+    _check_named_jacobian(f, y, params; wrt = :parameters)
+end

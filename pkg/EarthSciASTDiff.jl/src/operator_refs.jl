@@ -1472,7 +1472,8 @@ _operators_key(L::RefLayer) = L.refop == "apply_operator" ? "operators" : "expre
 
 Give each top-level model of the derived document `doc` that holds an
 operator reference (anywhere in its subtree) the `operators` block of the
-definitions its references reach.
+definitions its references reach, their loops clear of the arguments
+(`_separate_loops!`).
 """
 function _operators_blocks!(doc, sv)
     L = sv.refs
@@ -1482,5 +1483,5 @@ function _operators_blocks!(doc, sv)
         isempty(refs) && continue
         m[_operators_key(L)] = _operators_block(L, _reached!(L, refs))
     end
-    return doc
+    return _separate_loops!(doc, _operators_key(L))
 end

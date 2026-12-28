@@ -28,7 +28,9 @@ use serde_json::{json, Map, Value};
 
 use crate::bands::BandError;
 use crate::helpers::{free_vars, stable_json};
-use crate::loop_names::{distinct_loops, loop_name, loops, strings, typed, wire, WIRE_EXPRS};
+use crate::loop_names::{
+    distinct_loops, loop_name, loops, loops_wire, params_wire, strings, typed, wire, WIRE_EXPRS,
+};
 use crate::operator_refs::REF_OPS;
 
 type R<T> = Result<T, BandError>;
@@ -470,4 +472,95 @@ pub(crate) fn resolve_captures(reg: IndexMap<String, Value>, eqs: &[Equation]) -
     }
     out.extend(c.out);
     Ok((out, new))
+}
+
+/// The finished document `doc`, whose models hold their definitions under
+/// `key`, with no argument of a reference naming an index of the definition.
+/// The calculus means every argument it writes as a value at the site, but
+/// names its indices without regard to the loops of the definitions it passes
+/// them to: where an argument would name such a loop, the loop is renamed, in
+/// every model alike, to a name the document does not hold.
+pub(crate) fn separate_loops(doc: &mut Value, key: &str) {
+    let Some(models) = doc.get("models").and_then(Value::as_object) else {
+        return;
+    };
+    let mut c = Captures::default();
+    for (n, e) in models
+        .values()
+        .filter_map(|m| m.get(key)?.as_object())
+        .flatten()
+    {
+        let params = e.get("params").and_then(Value::as_array);
+        let names = params.into_iter().flatten().filter_map(Value::as_str);
+        let d = Def {
+            params: names.map(String::from).collect(),
+            body: e.get("body").cloned().unwrap_or_default(),
+        };
+        c.defs.insert(n.clone(), Rc::new(d));
+    }
+    let mut hit = HashSet::new();
+    for d in c.defs.clone().into_values() {
+        c.hits(&d.body, &d.params, &mut hit);
+    }
+    for m in models.values().filter_map(Value::as_object) {
+        for (_, v) in m.iter().filter(|(k, _)| *k != key) {
+            c.hits(v, &[], &mut hit);
+        }
+    }
+    if hit.is_empty() {
+        return;
+    }
+    let mut taken = HashSet::new();
+    strings(doc, &mut taken);
+    let mut renamed: HashMap<&String, Value> = HashMap::new();
+    for (n, d) in &c.defs {
+        let mut own = HashSet::new();
+        all_loops(&d.body, &mut own);
+        if own.is_disjoint(&hit) {
+            continue;
+        }
+        let params = d.params.iter().cloned().collect();
+        let body = params_wire(&d.body, &params, &taken, &[]);
+        strings(&body, &mut taken);
+        let body = loops_wire(&body, &hit, &taken, &BTreeMap::new());
+        strings(&body, &mut taken);
+        renamed.insert(n, body);
+    }
+    let models = doc["models"].as_object_mut().expect("read above");
+    for m in models.values_mut() {
+        let block = m.get_mut(key).and_then(Value::as_object_mut);
+        for (n, e) in block.into_iter().flatten() {
+            if let Some(body) = renamed.get(n) {
+                e["body"] = body.clone();
+            }
+        }
+    }
+}
+
+impl Captures {
+    /// Adds to `hit` the names that arguments in `x` read and a loop of the
+    /// definition binds, but for `params`, those of the definition `x` is the
+    /// body of.
+    fn hits(&mut self, x: &Value, params: &[String], hit: &mut HashSet<String>) {
+        let m = match x {
+            Value::Array(a) => return a.iter().for_each(|y| self.hits(y, params, hit)),
+            Value::Object(m) => m,
+            _ => return,
+        };
+        if let Some(name) = wire_ref(m).filter(|n| self.defs.contains_key(*n)) {
+            let around = self.capture_names(name);
+            for (p, b) in object(m, "bindings").into_iter().flatten() {
+                let Some(loops) = around.get(p).filter(|l| !l.is_empty()) else {
+                    continue;
+                };
+                let read = reads_of(b);
+                hit.extend(
+                    read.intersection(loops)
+                        .filter(|n| !params.contains(n))
+                        .cloned(),
+                );
+            }
+        }
+        m.values().for_each(|y| self.hits(y, params, hit));
+    }
 }

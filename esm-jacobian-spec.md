@@ -790,6 +790,11 @@ references in that body are taken the same way. A name in a definition's body
 that is a parameter of that definition is no index: its own argument takes its
 place first.
 
+Every argument a producer writes in a derived document is a value at the site.
+Where it would name an index of the definition it is passed to, that loop
+symbol is renamed in the document's copy of the definition, to a `_c<k>_n` that
+the document does not hold.
+
 - **Scalar definition** (its body is a scalar). For each parameter `p` read in
   a value position, `∂D/∂p` is the derivative of the body with respect to the
   bare parameter, by the rules of this section, written as the derived

@@ -1,0 +1,192 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "IndexNamedAsGenerated",
+    "description": "A definition whose loop index has the name the reverse sweep gives its own (spec \u00a73.6)."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "operators": {
+        "total": {
+          "params": [
+            "v"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "_i1": [
+                1,
+                2
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "_i1",
+                "v"
+              ]
+            }
+          }
+        },
+        "rates": {
+          "params": [
+            "a",
+            "g"
+          ],
+          "body": {
+            "op": "makearray",
+            "args": [],
+            "regions": [
+              [
+                [
+                  1,
+                  2
+                ]
+              ],
+              [
+                [
+                  3,
+                  3
+                ]
+              ]
+            ],
+            "values": [
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "i"
+                ],
+                "ranges": {
+                  "i": [
+                    1,
+                    2
+                  ]
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    {
+                      "op": "apply_operator",
+                      "args": [],
+                      "name": "total",
+                      "bindings": {
+                        "v": {
+                          "op": "+",
+                          "args": [
+                            {
+                              "op": "index",
+                              "args": [
+                                "a",
+                                {
+                                  "op": "+",
+                                  "args": [
+                                    "i",
+                                    1
+                                  ]
+                                }
+                              ]
+                            },
+                            "g"
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "op": "apply_operator",
+                      "args": [],
+                      "name": "total",
+                      "bindings": {
+                        "v": {
+                          "op": "+",
+                          "args": [
+                            {
+                              "op": "index",
+                              "args": [
+                                "a",
+                                "i"
+                              ]
+                            },
+                            "g"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "i"
+                ],
+                "ranges": {
+                  "i": [
+                    3,
+                    3
+                  ]
+                },
+                "expr": {
+                  "op": "apply_operator",
+                  "args": [],
+                  "name": "total",
+                  "bindings": {
+                    "v": {
+                      "op": "index",
+                      "args": [
+                        "a",
+                        "i"
+                      ]
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "variables": {
+        "y": {
+          "type": "unknown",
+          "shape": [
+            "x"
+          ],
+          "default": 1.0
+        },
+        "q": {
+          "type": "parameter",
+          "default": 0.8
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "y"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "rates",
+            "bindings": {
+              "a": "y",
+              "g": "q"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

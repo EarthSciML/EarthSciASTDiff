@@ -539,7 +539,10 @@ end
 # Loop symbols spelled like a parameter of their definition or a variable of
 # their model, and arguments that name one (spec §3.6): bands, structure-only
 # entries and the product documents.
-for name in ("index_named_as_name", "index_over_equation", "argument_names_index")
+for name in (
+        "index_named_as_name", "index_over_equation", "argument_names_index",
+        "index_named_as_generated",
+    )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     sv = sysview(file, "M")
     for (tag, text) in (

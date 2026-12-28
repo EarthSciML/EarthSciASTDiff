@@ -340,7 +340,9 @@ Cross-language test surface for EarthSciASTDiff (mirrors EarthSciAST's
     definition, plain and under an overlap join (the form of EarthSciAST's
     overlap library), two calls of one definition in a `makearray` with
     different arguments (the form of a halo operator), and a parameter that
-    fills an `output_idx`. Goldens: bands, structure-only bands, the `Jv`
+    fills an `output_idx`. In `index_named_as_generated.esm` a definition
+    sums over an index `_i1`, the name the reverse sweep gives an index of its
+    own. Goldens: bands, structure-only bands, the `Jv`
     and the `Jᵀλ` document. Every binding checks the values against the closed
     form
   - `whole_array_read.esm`, `whole_array_read_refs.esm` — a whole-array

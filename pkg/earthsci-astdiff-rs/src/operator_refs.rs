@@ -2273,7 +2273,8 @@ impl RefLayer {
 }
 
 /// Give each top-level model of a derived document that holds an operator
-/// reference the `operators` block of the definitions its references reach.
+/// reference the `operators` block of the definitions its references reach,
+/// their loops clear of the arguments (`captures::separate_loops`).
 pub(crate) fn operators_blocks(doc: &mut Value, l: &Option<Rc<RefLayer>>) -> R<()> {
     let Some(l) = l else { return Ok(()) };
     let key = if l.refop == "apply_operator" {
@@ -2295,6 +2296,7 @@ pub(crate) fn operators_blocks(doc: &mut Value, l: &Option<Rc<RefLayer>>) -> R<(
             mm.insert(key.to_string(), Value::Object(l.block(&names)));
         }
     }
+    crate::captures::separate_loops(doc, key);
     Ok(())
 }
 

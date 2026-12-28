@@ -190,3 +190,29 @@ fn an_argument_that_names_an_index_of_the_definition() {
     check_jacobian(name, &env, &rows, Wrt::States, &states);
     check_jacobian(name, &env, &rows, Wrt::Parameters, &params);
 }
+
+#[test]
+fn an_index_with_the_name_the_reverse_sweep_gives_its_own() {
+    let name = "index_named_as_generated";
+    check_goldens(name);
+    // total(v) = 3 v: D(y)[i] = 9 (y[i+1] + q) (y[i] + q) for i = 1, 2;
+    // D(y)[3] = 3 y[3]
+    let (q, y) = (0.8, [1.4, 2.0, -2.8]);
+    let env = Env {
+        states: HashMap::from([("y".to_string(), json!(y))]),
+        params: HashMap::new(),
+        t: 0.0,
+    };
+    let cell = |k: usize| format!("y[{k}]");
+    let mut states = Jacobian::from([((cell(3), cell(3)), 3.0)]);
+    let mut params = Jacobian::new();
+    for i in 1..=2 {
+        let (here, next) = (y[i - 1] + q, y[i] + q);
+        states.insert((cell(i), cell(i)), 9.0 * next);
+        states.insert((cell(i), cell(i + 1)), 9.0 * here);
+        params.insert((cell(i), "q".to_string()), 9.0 * (here + next));
+    }
+    let rows = ["y[1]", "y[2]", "y[3]"];
+    check_jacobian(name, &env, &rows, Wrt::States, &states);
+    check_jacobian(name, &env, &rows, Wrt::Parameters, &params);
+}

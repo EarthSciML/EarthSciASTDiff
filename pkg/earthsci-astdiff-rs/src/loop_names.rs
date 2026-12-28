@@ -159,7 +159,12 @@ fn distinct_loops_beside(e: &Expr, names: &HashSet<String>, beside: Option<&Expr
     typed(loops_wire(&w, names, &taken, &Names::new()))
 }
 
-fn loops_wire(x: &Value, names: &HashSet<String>, taken: &HashSet<String>, ren: &Names) -> Value {
+pub(crate) fn loops_wire(
+    x: &Value,
+    names: &HashSet<String>,
+    taken: &HashSet<String>,
+    ren: &Names,
+) -> Value {
     let m = match x {
         Value::String(s) => return ren.get(s).map_or_else(|| x.clone(), |n| n.as_str().into()),
         Value::Array(a) => return a.iter().map(|y| loops_wire(y, names, taken, ren)).collect(),
@@ -237,7 +242,7 @@ pub(crate) fn distinct_params(body: Expr, params: &[String]) -> R<Expr> {
     typed(params_wire(&w, &ps, &taken, &[]))
 }
 
-fn params_wire(
+pub(crate) fn params_wire(
     x: &Value,
     params: &HashSet<String>,
     taken: &HashSet<String>,
