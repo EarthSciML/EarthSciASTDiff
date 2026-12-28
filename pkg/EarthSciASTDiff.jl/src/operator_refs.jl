@@ -249,9 +249,11 @@ function _roles!(L::RefLayer, d::_DefInfo)
         x isa EarthSciAST.IndexSetRef && scal!(x.from)
         return
     end
+    reads_makearray = false
+    subscripts = Set{String}()
     function walk(e, pos::Symbol)
         if e isa VarExpr
-            e.name in ps && push!(pos == :array ? d.array : d.value, e.name)
+            e.name in ps && push!(pos == :array ? d.array : pos == :subscript ? subscripts : d.value, e.name)
             return
         end
         e isa OpExpr || return
@@ -273,9 +275,15 @@ function _roles!(L::RefLayer, d::_DefInfo)
             end
             return
         elseif e.op == "index"
-            walk(e.args[1], :array)
+            a = e.args[1]
+            walk(a, :array)
+            # Even scalar reads inside a region faq need the region's bands.
+            if a isa OpExpr && a.op == "makearray"
+                reads_makearray = true
+                union!(d.array, intersect(free_variables(a), d.value))
+            end
             for x in e.args[2:end]
-                walk(x, :value)
+                walk(x, :subscript)
             end
             return
         elseif e.op == "faq"
@@ -296,6 +304,10 @@ function _roles!(L::RefLayer, d::_DefInfo)
     end
     walk(d.body, :value)
     d.rank = _body_rank(L, d.body)
+    # A scalar multiplier's partial can retain the read too. Use site bands
+    # so it is lowered with the binding shape, unlike a generic D.d_p.
+    reads_makearray && d.rank == 0 && union!(d.array, d.value)
+    union!(d.value, subscripts)
     return d
 end
 
@@ -839,14 +851,19 @@ _pseudo_name(k::Int) = "§ref$k"
 # placeholder), and the placeholders: name → `_Pseudo`. A reference is read
 # as an intermediate when it is array-valued, or when it is scalar and binds
 # an array parameter to an argument that reads `v` (§3.6; with `v ===
-# nothing`, array-valued ones only). A placeholder's cells are, first, the
+# nothing`, array-valued ones only). So is a `makearray` written in place that
+# is read at a cell (`_makearray_read`). A placeholder's cells
+# are, first, the
 # values of the indices bound around the reference that its bindings read
 # (its scope dimensions, in the order they are bound: outer `faq` first,
 # within one its ranges in code-point order then its output indices, as
 # `_binders`), then the index values the reference's own array takes (a
 # `faq` body's own range values, a `makearray`'s positions). A read
 # `index(ref, i…)` becomes `index(placeholder, s…, i…)`; a scalar reference
-# with scope dimensions `index(placeholder, s…)`.
+# with scope dimensions `index(placeholder, s…)`. A reference is read by
+# position (esm-spec §4.3.3), its placeholder by index value: the read's own
+# subscripts are shifted by the origin less one here (`_by_value`), and back
+# where the reference is read again (`_restore_expr`).
 struct _Pseudo
     ref::OpExpr
     ext::Vector{Int}
@@ -859,6 +876,10 @@ function _abstract_refs(L::RefLayer, e::ASTExpr, ctx::Ctx; v = nothing, scope = 
     out = _abstract!(L, e, ctx, found, collect(Pair{String, Any}, scope), v)
     ps = OrderedDict{String, _Pseudo}()
     for (_, (r, n, sc)) in found
+        if r.op == "makearray"
+            ps[n] = _Pseudo(r, _body_extents(r, ctx)..., String[])
+            continue
+        end
         D = _def!(L, r.name)
         ext, org = D.rank > 0 ? _ref_extents(L, D, r.bindings, ctx) : (Int[], Int[])
         sext = Int[]; sorg = Int[]
@@ -868,7 +889,23 @@ function _abstract_refs(L::RefLayer, e::ASTExpr, ctx::Ctx; v = nothing, scope = 
         end
         ps[n] = _Pseudo(r, vcat(sext, ext), vcat(sorg, org), String[first(x) for x in sc])
     end
+    any(P -> any(!=(0), _own_shift(P)), values(ps)) && (out = _by_value(out, ps))
     return out, ps
+end
+
+# What a subscript of the reference itself (not of a scope dimension) counts
+# more by index value than by position, per dimension.
+_own_shift(P::_Pseudo) = Int[o - 1 for o in P.org[(length(P.scope) + 1):end]]
+
+# `e` with the reads of placeholders by position made reads by index value.
+function _by_value(e::ASTExpr, ps::AbstractDict)
+    e isa OpExpr || return e
+    e = map_children(c -> _by_value(c, ps), e)
+    e.op == "index" && e.args[1] isa VarExpr && haskey(ps, e.args[1].name) || return e
+    P = ps[e.args[1].name]
+    m = length(P.scope) + 1
+    own = ASTExpr[add(x, lit(d)) for (x, d) in zip(e.args[(m + 1):end], _own_shift(P))]
+    return op("index", e.args[1:m]..., own...)
 end
 
 # The static `[lo, hi]` of a scope index's range spec.
@@ -894,11 +931,23 @@ end
 _reads_through_array(D::_DefInfo, B, v) = v !== nothing &&
     any(p -> p in D.array && v in free_variables(B[p]), D.params)
 
+# Whether `e`, an `index`, reads a `makearray` at a cell: a
+# definition's body may read one it writes in place (the element of an array
+# expression, esm-spec §9.6.11). One that reads an index bound around it is
+# not read this way. Even a read independent of `v` can survive in a partial.
+function _makearray_read(e::OpExpr, scope, v)
+    m = e.args[1]
+    v !== nothing && m isa OpExpr && m.op == "makearray" || return false
+    fv = free_variables(m)
+    return !any(x -> first(x) in fv, scope)
+end
+
 function _abstract!(L, e::ASTExpr, ctx, found, scope::Vector{Pair{String, Any}}, v)
     e isa OpExpr || return e
     # `index(ref, i…)` of an array-valued reference: the reference's own
     # indices follow its scope dimensions
-    if e.op == "index" && _is_ref(e.args[1]) && _def!(L, e.args[1].name).rank > 0
+    if e.op == "index" &&
+            (_makearray_read(e, scope, v) || _is_ref(e.args[1]) && _def!(L, e.args[1].name).rank > 0)
         r = e.args[1]
         own = ASTExpr[_abstract!(L, x, ctx, found, scope, v) for x in e.args[2:end]]
         n, sc = _placeholder!(L, r, found, scope)
@@ -979,7 +1028,13 @@ function _ref_bands(rhs::ASTExpr, v::String, ctx::Ctx, shape_u::Vector{Int}, co:
             outer = bands(rhs2, n, ctx2; shape_u = shape_u, coefficients = co)
             append!(out, _compose(outer, inner, v, ctx, co))
         end
-        return Band[_restore(b, ps) for b in out]
+        restored = Band[_restore(b, ps) for b in out]
+        # A derived scalar definition must be callable with the retained cell read.
+        if co && any(P -> P.ref.op == "makearray", values(ps))
+            obs = Dict{String, ASTExpr}()
+            return Band[_rebuild(b; coef = inline_observed(b.coef, obs; shapes = ctx.shapes)) for b in restored]
+        end
+        return restored
     end
 end
 
@@ -1029,7 +1084,7 @@ function _restore_expr(e::ASTExpr, ps::AbstractDict)
         a = ASTExpr[_restore_expr(x, ps) for x in e.args[2:end]]
         sub = Dict{String, ASTExpr}(P.scope[d] => a[d] for d in 1:m)
         r = isempty(sub) ? P.ref : _bind(P.ref, sub)
-        own = a[(m + 1):end]
+        own = ASTExpr[add(x, lit(-d)) for (x, d) in zip(a[(m + 1):end], _own_shift(P))]
         return isempty(own) ? r : op("index", r, own...)
     end
     return map_children(c -> _restore_expr(c, ps), e)
@@ -1045,6 +1100,8 @@ argument reads `v`, the definition's bands with respect to that parameter
 arguments, composed with the bands of the argument itself.
 """
 function _ref_value_bands(L::RefLayer, r::OpExpr, v::String, ctx::Ctx, co::Bool)
+    # a `makearray` read in place: its bands as an array expression
+    r.op == "makearray" && return _ref_bands(r, v, ctx, _expr_shape(L, r, ctx), co)
     D = _def!(L, r.name)
     B = r.bindings
     sk = _shapekey(L, D, B, ctx)

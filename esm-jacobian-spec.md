@@ -303,8 +303,9 @@ differentiated, when the rules of §4.2 refuse an operand. So is a reference
 whose definition's body is not a scalar at the cell or reads one array
 argument both whole and by value, and an expression written in place that is
 not array-valued or that reads a variable its subscripts read too (the site
-in both has no rule). A `faq` or `makearray` is read at a cell by §3.5; a
-shape operator has no rule.
+in both has no rule). A `faq` or `makearray` is read at a cell by §3.5, and
+a `makearray` that a definition's body reads at a cell by §3.6; a shape
+operator has no rule.
 
 **`Pre` in a right-hand side.** esm-spec §5.1 defines `Pre(a)` only inside an
 event affect, as the value of `a` immediately before the event fires, and
@@ -368,8 +369,8 @@ earlier ones, so a band from an overwritten sub-region MUST NOT be emitted
 (equivalently: emission may lower a per-cell read of a `makearray` to nested
 region-membership `ifelse`, folded first-region-outward). An array-valued
 region value fills its region by position: the value's element at its own
-index `origin + p` (a `faq` value's range start; 1 for a `makearray` or an
-array variable) is the region's element at `lo + p`, along every dim the
+index `origin + p` (a `faq` value's range start; 1 for a `makearray`, an
+array variable or an operator reference) is the region's element at `lo + p`, along every dim the
 value spans. A value spans either every region dim, singleton dims
 included, or only the non-singleton dims; both lowerings (bands and the
 per-cell `ifelse`) MUST read it this way. A value that is an `index` read has its base's rank
@@ -811,7 +812,11 @@ trailing parameters, sorted; each reference binds them to their own names).
   cells) are composed with its own bands bound to the use's arguments and
   composed with the arguments' bands — inner row names read the outer
   column indices, coefficients multiply, contractions concatenate, and the
-  inner row box joins the guard, decided over the outer box (§2.2).
+  inner row box joins the guard, decided over the outer box (§2.2). A read
+  `index(ref, e…)` names positions (esm-spec §4.3.3) and D's bands the
+  body's own index values: along a dim whose range starts at `lo`, the column
+  is `e + lo - 1`, and a derivative that keeps the read keeps `e`. The
+  definition's body is never written out in its place.
 - **Adjoint definition** (the transpose of an array definition's bands,
   written by a `Jᵀλ` document, §9.3). For an array definition D, a
   parameter `p` and a binding shape, `D.vjp_p@<shape>` (`<shape>` as above)
@@ -1003,6 +1008,18 @@ trailing parameters, sorted; each reference binds them to their own names).
   and the reference is never expanded. A scope index whose range is not a
   static interval or index set, and an array reference with scope
   dimensions read whole rather than through `index`, are refused.
+
+- **A `makearray` that a definition's body reads at a cell**, `index(m, i…)`
+  with `m` written in place and holding the parameter differentiated: the
+  body an element of an array expression has (esm-spec §9.6.11). `m` is an
+  intermediate array, as an array reference above: its bands are those of an
+  array expression (§3.5, a region's rows clipped where a later region
+  covers it), read at the cell `i…` and composed with the body's bands with
+  respect to `m`. A parameter that `m` reads by value has such bands too,
+  with no column index, and so has a parameter that a scalar body reads by
+  value beside `m`: its derivative may keep the read of `m`. So a column that only some regions read is in the
+  structure at those cells only, and the definition is not expanded. An `m`
+  that reads an index bound around it is refused.
 
 Points, structure and values equal those of the expansion. Every derived
 document carries the definitions its references reach (§8.1).
