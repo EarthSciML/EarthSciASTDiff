@@ -219,7 +219,7 @@ fn an_index_with_the_name_the_reverse_sweep_gives_its_own() {
 
 #[test]
 fn permuted_cells() {
-    let file = earthsci_ast::load_path(&root().join("tests/support/permuted_cells.esm")).unwrap();
+    let file = earthsci_ast::load_path(root().join("tests/support/permuted_cells.esm")).unwrap();
     let env = Env {
         states: HashMap::from([("u".to_string(), json!([[1.0, 1.0, 1.0], [1.0, 1.0, 1.0]]))]),
         params: HashMap::new(),
