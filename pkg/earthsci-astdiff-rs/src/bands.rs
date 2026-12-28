@@ -1625,7 +1625,7 @@ fn faq_at(n: &ExpressionNode, idx: &[Expr], ctx: &Ctx) -> R<Expr> {
         bound_names(f, &mut bound);
     }
     for x in idx {
-        if let Some(c) = free_vars(x).into_iter().find(|v| bound.contains(v)) {
+        if let Some(c) = free_vars(x).into_iter().filter(|v| bound.contains(v)).min() {
             return refuse(format!(
                 "the cell index `{c}` would be captured by its binder"
             ));

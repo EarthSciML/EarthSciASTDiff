@@ -112,6 +112,14 @@ fn shortest_digits(f: f64) -> (String, i32) {
     (ds, int.len() as i32 - 1 - lead as i32 + exp)
 }
 
+/// The names of a set in code-point order: a set iterates in another order in
+/// every run, so whatever is built from its elements in turn reads it here.
+pub(crate) fn sorted(names: std::collections::HashSet<String>) -> Vec<String> {
+    let mut out: Vec<String> = names.into_iter().collect();
+    out.sort_unstable();
+    out
+}
+
 /// Deterministic JSON: sorted object keys at every level, floats in the
 /// reference's layout ([`canonical_float`]), every other scalar by
 /// serde_json. A `const` node's `value` is written in canonical-number form
@@ -628,12 +636,12 @@ pub fn occurs_var(e: &Expr, v: &str) -> bool {
     earthsci_ast::free_variables(e).contains(v)
 }
 
-/// Rebuild an operator node with mapped children (Expr-level wrapper).
+/// Rebuild an operator node with mapped children, visited in the order of
+/// `for_each_child`. `ExpressionNode::map_children` visits a reference's
+/// arguments in hash order, another in every run, so an `f` that names or
+/// collects what it meets must not be called from it.
 pub fn map_expr_children(e: &Expr, f: &mut impl FnMut(&Expr) -> Expr) -> Expr {
-    match e {
-        Expr::Operator(n) => Expr::operator(n.map_children(f)),
-        _ => e.clone(),
-    }
+    crate::hashcons::map_children_shared(e, f)
 }
 
 fn has_ref(e: &Expr) -> bool {

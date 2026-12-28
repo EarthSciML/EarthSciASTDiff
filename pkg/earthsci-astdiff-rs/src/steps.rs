@@ -17,7 +17,7 @@ use crate::companions::{faq_over, index_of, obs_extents, region_array, row_names
 use crate::emit::serialize_band;
 use crate::hashcons::{map_children_shared, StructIndex};
 use crate::helpers::stable_json;
-use crate::helpers::{add, mul, op, skey};
+use crate::helpers::{add, mul, op, skey, sorted};
 use crate::jacobian::JacEntry;
 use crate::jacobian::Wrt;
 use crate::operator_refs::{compose, holds_guard, is_guard, ref_bands};
@@ -1078,7 +1078,7 @@ pub(crate) fn intermediates(
     let mut work: Vec<String> = Vec::new();
     for b in bands {
         for x in std::iter::once(&b.coef).chain(b.guard.iter()) {
-            for n in free_variables(x) {
+            for n in sorted(free_variables(x)) {
                 if isinter(&n) {
                     work.push(n.clone());
                 }
@@ -1189,7 +1189,7 @@ pub(crate) fn intermediates(
             let hit = st.inters.get(&n).cloned().ok_or_else(|| {
                 BandError(format!("no named intermediate `{n}` (observed `{o}`)"))
             })?;
-            for m in free_variables(&hit.1) {
+            for m in sorted(free_variables(&hit.1)) {
                 if !isinter(&m) || defs.contains_key(&m) {
                     continue;
                 }

@@ -1618,7 +1618,7 @@ fn compose(
         binder_names(e, &mut bound, &mut seen);
     }
     let read: HashSet<String> = sigma.values().flat_map(free_vars).collect();
-    if let Some(n) = bound.iter().find(|n| read.contains(*n)) {
+    if let Some(n) = bound.iter().filter(|n| read.contains(*n)).min() {
         return Err(BandError(format!(
             "composing through a recurrence would capture `{n}` under a nested sum"
         )));

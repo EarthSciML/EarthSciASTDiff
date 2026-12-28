@@ -29,7 +29,7 @@ use crate::bands::{
 };
 use crate::branches::simp;
 use crate::clip::{index_bounds, index_box, RIdx};
-use crate::helpers::{mul, op, ser_expr, skey};
+use crate::helpers::{mul, op, ser_expr, skey, sorted};
 use crate::inline::{all_names, inline_observed_aligned};
 use crate::jacobian::declared_scalars;
 use crate::operator_refs::{ref_node, with_layer};
@@ -771,7 +771,7 @@ pub(crate) fn time_companions(
     let mut cand: Vec<String> = Vec::new();
     for b in bands {
         for x in std::iter::once(&b.coef).chain(b.guard.iter()) {
-            for n in free_variables(x) {
+            for n in sorted(free_variables(x)) {
                 let last = n.rsplit('.').next().unwrap_or(&n);
                 if last.starts_with("_dt_") {
                     cand.push(n);
@@ -817,7 +817,7 @@ pub(crate) fn time_companions(
         let o = byname[&n].clone();
         let shape = cs.ctx.shapes.get(&o).cloned().unwrap_or_default();
         let d = companion_definition(&companion_bands(&mut cs, &o)?, &shape);
-        for m in free_variables(&d) {
+        for m in sorted(free_variables(&d)) {
             if byname.contains_key(&m) && !defs.contains_key(&m) {
                 read.push(m);
             }
