@@ -58,13 +58,14 @@ end
 
 # A new name for the loop symbol `n`, clear of `taken`, spelled as the
 # inliner's renamed indices are (`_Fresh`).
-function _loop_name(n::String, taken)
+function _loop_name(n::String, taken, outer = (), local_names = ())
     base = replace(n, r"^_c\d+_" => "")
     k = 1
-    while "_c$(k)_$base" in taken
+    while true
+        candidate = "_c$(k)_$base"
+        candidate in taken || candidate in outer || candidate in local_names || return candidate
         k += 1
     end
-    return "_c$(k)_$base"
 end
 
 _wire_loops(x::AbstractDict) = String[
@@ -79,7 +80,7 @@ function _new_loop_names(x, names, taken, outer)
     new = Dict{String, String}()
     for n in sort!(unique!(_wire_loops(x)))
         n in names || continue
-        new[n] = _loop_name(n, union(taken, outer, values(new)))
+        new[n] = _loop_name(n, taken, outer, values(new))
     end
     return new
 end
@@ -202,11 +203,14 @@ end
 function _at_cells(rhs::ASTExpr, refs)::ASTExpr
     axes = _axes_of(rhs, refs)
     (axes === nothing || rhs.op != "faq" || !allunique(axes)) && return rhs
-    cell = ASTExpr[VarExpr(String(s)) for s in rhs.output_idx]
+    cell = Dict(a => VarExpr(String(s)) for (a, s) in zip(axes, rhs.output_idx))
     function at(e)
         e isa OpExpr || return e
         a = _axes_of(e, refs)
-        a === nothing || return a == axes ? op("index", e, cell...) : e
+        if a !== nothing
+            length(a) == length(axes) && issetequal(a, axes) || return e
+            return op("index", e, (cell[n] for n in a)...)
+        end
         (e.op in ("index", "makearray") || _is_ref(e) || e.expr_body !== nothing) && return e
         return map_children(at, e)
     end

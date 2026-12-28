@@ -74,11 +74,16 @@ def _at_cells(rhs: Expr) -> Expr:
     if axes is None or len(set(axes)) < len(axes):
         return rhs
 
+    cell = dict(zip(axes, rhs.output_idx, strict=True))
+
     def at(e: Expr) -> Expr:
         if not isinstance(e, ExprNode):
             return e
         if e.op == "faq":
-            return ExprNode(op="index", args=[e, *rhs.output_idx]) if _axes_of(e) == axes else e
+            a = _axes_of(e)
+            if a is None or len(a) != len(axes) or set(a) != cell.keys():
+                return e
+            return ExprNode(op="index", args=[e, *(cell[n] for n in a)])
         if e.op in ("index", "makearray") or e.expr is not None:
             return e
         args = [at(x) for x in e.args]

@@ -216,3 +216,20 @@ fn an_index_with_the_name_the_reverse_sweep_gives_its_own() {
     check_jacobian(name, &env, &rows, Wrt::States, &states);
     check_jacobian(name, &env, &rows, Wrt::Parameters, &params);
 }
+
+#[test]
+fn permuted_cells() {
+    let file = earthsci_ast::load_path(&root().join("tests/support/permuted_cells.esm")).unwrap();
+    let env = Env {
+        states: HashMap::from([("u".to_string(), json!([[1.0, 1.0, 1.0], [1.0, 1.0, 1.0]]))]),
+        params: HashMap::new(),
+        t: 0.0,
+    };
+    let got = doc_jacobian(&file, Some("M"), Wrt::States, None, &env).unwrap();
+    for i in 1..=2 {
+        for j in 1..=3 {
+            let c = format!("u[{i},{j}]");
+            assert_eq!(got[&(c.clone(), c)], (10 * i + j) as f64);
+        }
+    }
+}

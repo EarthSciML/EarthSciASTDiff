@@ -335,17 +335,23 @@ pub(crate) fn distinct_equations<'n>(
 /// is aligned by the names of its index sets (esm-spec §4.3.4). `None` when it
 /// has none.
 fn at_cells(rhs: &Expr, refs: Option<&RefLayer>) -> Option<Expr> {
-    fn at(e: &Expr, axes: &[String], cell: &[Expr], refs: Option<&RefLayer>) -> Option<Expr> {
+    fn at(e: &Expr, cell: &HashMap<String, Expr>, refs: Option<&RefLayer>) -> Option<Expr> {
         let Expr::Operator(n) = e else { return None };
         if let Some(a) = axes_of(e, refs) {
-            let args = std::iter::once(e.clone()).chain(cell.iter().cloned());
-            return (a == axes).then(|| crate::helpers::op("index", args.collect()));
+            if a.len() != cell.len() || a.iter().collect::<HashSet<_>>().len() != a.len() {
+                return None;
+            }
+            let mut args = vec![e.clone()];
+            for axis in a {
+                args.push(cell.get(&axis)?.clone());
+            }
+            return Some(crate::helpers::op("index", args));
         }
         let whole = matches!(n.op.as_str(), "index" | "makearray") || n.expr.is_some();
         if whole || crate::operator_refs::ref_node(e).is_some() {
             return None;
         }
-        let new: Vec<_> = n.args.iter().map(|x| at(x, axes, cell, refs)).collect();
+        let new: Vec<_> = n.args.iter().map(|x| at(x, cell, refs)).collect();
         if new.iter().all(Option::is_none) {
             return None;
         }
@@ -363,17 +369,15 @@ fn at_cells(rhs: &Expr, refs: Option<&RefLayer>) -> Option<Expr> {
         return None;
     }
     let axes = axes_of(rhs, refs)?;
-    if axes.iter().collect::<HashSet<_>>().len() < axes.len() {
+    let cell: HashMap<_, _> = axes
+        .iter()
+        .cloned()
+        .zip(n.output_idx.as_ref()?.iter().cloned().map(Expr::Variable))
+        .collect();
+    if cell.len() != axes.len() {
         return None;
     }
-    let cell: Vec<Expr> = n
-        .output_idx
-        .iter()
-        .flatten()
-        .cloned()
-        .map(Expr::Variable)
-        .collect();
-    let body = at(n.expr.as_deref()?, &axes, &cell, refs)?;
+    let body = at(n.expr.as_deref()?, &cell, refs)?;
     let mut out = rhs.clone();
     out.node_mut().expect("an operator node").expr = Some(Box::new(body));
     Some(out)

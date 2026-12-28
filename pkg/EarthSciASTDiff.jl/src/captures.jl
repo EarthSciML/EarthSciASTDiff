@@ -251,15 +251,19 @@ function _resolve_captures(reg, eqs)
         params = String[String(p) for p in something(_entry_get(e, "params"), Any[])]
         C.defs[String(n)] = (params, EarthSciAST.serialize_expression(expression_from_json(body)))
     end
+    # Nested calls share their argument subtrees within each equation side.
+    memo = IdDict{OpExpr, Set{String}}()
+    reads(b) = b isa OpExpr ? EarthSciAST._free_variables_dag(b, memo) : free_variables(b)
     function names_an_index(r::OpExpr)
         n = String(r.name)
         haskey(C.defs, n) && r.bindings !== nothing || return false
         around, outs = _capture_names(C, n), _output_params(C, n)
         return any(r.bindings) do (p, b)
-            p in outs || haskey(around, p) && !isdisjoint(free_variables(b), around[p])
+            p in outs || haskey(around, p) && !isempty(around[p]) && !isdisjoint(reads(b), around[p])
         end
     end
     function resolved(e::ASTExpr)
+        empty!(memo)
         found = Ref(false)
         _foreach_ref(r -> (found[] = found[] || names_an_index(r)), e)
         found[] || return e

@@ -117,3 +117,9 @@ def test_an_index_with_the_name_the_reverse_sweep_gives_its_own(valid_dir):
     at = {f"y[{k}]": y[k - 1] for k in (1, 2, 3)}
     _check(file, at, states)
     _check(file, at, params, wrt="parameters")
+
+
+def test_permuted_cells(valid_dir):
+    file = ea.load_path(str(valid_dir.parent / "support" / "permuted_cells.esm"))
+    diag = {f"u[{i},{j}]": 10 * i + j for i in range(1, 3) for j in range(1, 4)}
+    _check(file, dict.fromkeys(diag, 1.0), {(c, c): v for c, v in diag.items()})

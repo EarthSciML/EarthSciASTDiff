@@ -112,3 +112,35 @@ end
     _check_named_jacobian(f, y, states)
     _check_named_jacobian(f, y, params; wrt = :parameters)
 end
+
+@testset "permuted cells" begin
+    f = EarthSciAST.load_path(joinpath(@__DIR__, "../../../tests/support/permuted_cells.esm"))
+    want = Dict(("u[$i,$j]", "u[$i,$j]") => 10i + j for i in 1:2 for j in 1:3)
+    _check_named_jacobian(f, ones(6), want)
+end
+
+@testset "fresh names only probe the taken set" begin
+    node = Dict("ranges" => Dict("i" => [1, 2]))
+    choose(taken) = EarthSciASTDiff._new_loop_names(node, ("i",), taken, ("_c2_i",))
+    small = Set(["_c1_i"])
+    large = union(small, Set("u$i" for i in 1:4096))
+    @test choose(small) == choose(large) == Dict("i" => "_c3_i")
+    @test (@allocated choose(large)) < 2 * (@allocated choose(small))
+end
+
+@testset "capture preflight scales with nested calls" begin
+    function preflight_bytes(body, depth)
+        reg = Dict("f" => Dict("params" => ["p"], "body" => body))
+        e = VarExpr("u")
+        for _ in 1:depth
+            e = OpExpr("apply_operator", ASTExpr[]; name = "f", bindings = Dict{String, ASTExpr}("p" => e))
+        end
+        eqs = [EarthSciAST.Equation(VarExpr("y"), e)]
+        return @allocated EarthSciASTDiff._resolve_captures(reg, eqs)
+    end
+    for body in ("p", Dict("op" => "faq", "args" => [], "output_idx" => [],
+                "ranges" => Dict("i" => [1, 2]), "expr" => "p"))
+        preflight_bytes(body, 1)
+        @test preflight_bytes(body, 128) < 8 * preflight_bytes(body, 32)
+    end
+end
