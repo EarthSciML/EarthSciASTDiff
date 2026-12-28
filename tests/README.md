@@ -327,6 +327,24 @@ Cross-language test surface for EarthSciASTDiff (mirrors EarthSciAST's
     without the rule. Goldens as for `guarded_partials`, and the pair
     (states, states) of the first and the third; the values are checked against a Jacobian
     written by hand (Rust) and ForwardDiff (Julia)
+  - `index_named_as_name.esm`, `index_over_equation.esm` — loop symbols
+    spelled like another name (spec §3.6 "Names of indices"). In the first,
+    three definitions bind an index named like one of their parameters, where
+    the parameter wins (esm-spec §9.6.3 constraint 5): the body of `twice` is
+    `2·v·y`, not a sum over `v`; and an equation of the model sums over an
+    index named like its parameter `v`, where the index wins (esm-spec §4.3).
+    In the second, a left-hand `faq` binds `i` over its whole equation, in a
+    model with a parameter `i`. In `argument_names_index.esm` the arguments of
+    references name indices of the definition (spec §3.6): the loop index of
+    an enclosing sum that the body binds again, the two indices of a nested
+    definition, plain and under an overlap join (the form of EarthSciAST's
+    overlap library), two calls of one definition in a `makearray` with
+    different arguments (the form of a halo operator), and a parameter that
+    fills an `output_idx`. In `index_named_as_generated.esm` a definition
+    sums over an index `_i1`, the name the reverse sweep gives an index of its
+    own. Goldens: bands, structure-only bands, the `Jv`
+    and the `Jᵀλ` document. Every binding checks the values against the closed
+    form
   - `whole_array_read.esm`, `whole_array_read_refs.esm` — a whole-array
     expression read at a cell, `index(A, i…)` with the site in `A` (spec
     §3.2, EarthSciASTDiff#141): an observed defined by a reference to a

@@ -396,11 +396,15 @@ fn reverse_sweep_projected_filter_capture() {
     let src = fs::read_to_string(root().join("tests/support/projected_stencil.esm")).unwrap();
     let file = earthsci_ast::load_string(&src.replace("wet", "i")).unwrap();
     let sv = earthsci_astdiff::sysview(&file, None).unwrap();
+    // the loop of `row` binds the name the mask is given (spec §3.6)
     let (doc, _) =
         earthsci_astdiff::vjp_document_view(&sv, Wrt::Parameters, &Default::default()).unwrap();
-    let ops = doc["models"]["VjpEval"]["operators"].as_object().unwrap();
-    assert!(ops.contains_key("grid"));
-    assert!(!ops.contains_key("grid.swept1@4,4"));
+    let row = &doc["models"]["VjpEval"]["operators"]["row.captured1"];
+    assert_eq!(row["params"], json!(["a", "b"]));
+    assert_eq!(
+        row["body"]["filter"]["args"][0],
+        row["body"]["output_idx"][0]
+    );
 }
 
 /// An array definition a stencil node's body references is evaluated as

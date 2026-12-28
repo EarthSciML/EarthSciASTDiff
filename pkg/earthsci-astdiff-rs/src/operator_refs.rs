@@ -367,6 +367,8 @@ impl RefLayer {
                     "operator `{name}`: its body has no typed form ({e})"
                 ))
             })?;
+            // from here on no loop symbol of the body is spelled like a parameter
+            let body = crate::loop_names::distinct_params(body, &params)?;
             let d = self.roles(name, params, body, entry.clone())?;
             self.st
                 .borrow_mut()
@@ -610,6 +612,9 @@ impl RefLayer {
         body: Expr,
         what: &str,
     ) -> R<()> {
+        // the calculus reads a name under a loop of that name as the index;
+        // a definition's body as its parameter (§9.6.3 constraint 5)
+        let body = crate::loop_names::distinct_loops(&body, &params.iter().cloned().collect())?;
         if self.registry.contains_key(name) {
             return Err(BandError(format!(
                 "the derived definition name `{name}` ({what}) is already a definition of the system"
@@ -2234,6 +2239,11 @@ pub(crate) fn is_array_ref(e: &Expr) -> bool {
 // the same way (operator_refs.jl `_close_registry`), so every analysis meets
 // closed bodies whatever the input. A flattened registry is closed already
 // (a no-op).
+//
+// A callee's free name that a loop around the reference binds is that loop's
+// index, not free in the caller. A free name that another loop of the body
+// binds would be the new parameter under that loop too (§9.6.3 constraint 5),
+// so the loop symbol is renamed first, as `flatten` does.
 
 /// A definition name → the free names its references must bind.
 pub(crate) type Closing = HashMap<String, Vec<String>>;
@@ -2264,21 +2274,16 @@ pub(crate) fn close_registry(
             return Ok(Vec::new());
         };
         let ps: HashSet<&str> = d.params.iter().map(String::as_str).collect();
-        let mut acc: std::collections::BTreeSet<String> = d
-            .free_names()
-            .iter()
-            .filter(|x| !ps.contains(x.as_str()))
-            .cloned()
-            .collect();
+        let mut acc: std::collections::BTreeSet<String> = d.free_names().iter().cloned().collect();
         stack.push(n.to_string());
         for c in d.callees() {
-            for x in fr(c, defs, stack, free)? {
-                if !ps.contains(x.as_str()) {
-                    acc.insert(x);
-                }
-            }
+            fr(c, defs, stack, free)?;
         }
         stack.pop();
+        if let Some(body) = &d.body {
+            acc.extend(crate::loop_names::names_read(body, free));
+            acc.retain(|x| !ps.contains(x.as_str()));
+        }
         let out: Vec<String> = acc.into_iter().collect();
         free.insert(n.to_string(), out.clone());
         Ok(out)
@@ -2302,13 +2307,13 @@ pub(crate) fn close_registry(
         };
         let mut e = e.clone();
         let mut params: Vec<Value> = d.params.iter().map(|p| Value::from(p.as_str())).collect();
-        for x in closing.get(n).into_iter().flatten() {
-            if !d.params.contains(x) {
-                params.push(Value::from(x.as_str()));
-            }
-        }
+        let added = closing.get(n).map_or(&[][..], Vec::as_slice);
+        params.extend(added.iter().map(|x| Value::from(x.as_str())));
         let body = d.body.as_ref().expect("a definition with a body");
-        let closed = close_refs(body, &closing);
+        let closed = crate::loop_names::distinct_loops(
+            &close_refs(body, &closing),
+            &added.iter().cloned().collect(),
+        )?;
         if let Value::Object(m) = &mut e {
             m.insert("params".into(), Value::Array(params));
             if closed != *body {
@@ -2405,7 +2410,8 @@ impl RefLayer {
 }
 
 /// Give each top-level model of a derived document that holds an operator
-/// reference the `operators` block of the definitions its references reach.
+/// reference the `operators` block of the definitions its references reach,
+/// their loops clear of the arguments (`captures::separate_loops`).
 pub(crate) fn operators_blocks(doc: &mut Value, l: &Option<Rc<RefLayer>>) -> R<()> {
     let Some(l) = l else { return Ok(()) };
     let key = if l.refop == "apply_operator" {
@@ -2427,6 +2433,7 @@ pub(crate) fn operators_blocks(doc: &mut Value, l: &Option<Rc<RefLayer>>) -> R<(
             mm.insert(key.to_string(), Value::Object(l.block(&names)));
         }
     }
+    crate::captures::separate_loops(doc, key);
     Ok(())
 }
 

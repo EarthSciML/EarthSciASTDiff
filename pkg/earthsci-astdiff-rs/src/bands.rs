@@ -1725,7 +1725,7 @@ fn try_map_children(e: &Expr, f: &mut dyn FnMut(&Expr) -> R<Expr>) -> R<Expr> {
 }
 
 /// A faq names its axes when every output ranges over an index set.
-fn faq_axes(n: &ExpressionNode) -> Option<Vec<String>> {
+pub(crate) fn faq_axes(n: &ExpressionNode) -> Option<Vec<String>> {
     let output = n.output_idx.as_ref().filter(|idx| !idx.is_empty())?;
     let ranges = n.ranges.as_ref()?;
     output

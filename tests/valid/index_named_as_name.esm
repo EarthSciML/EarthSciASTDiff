@@ -1,0 +1,274 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "index_named_as_name",
+    "description": "Loop symbols spelled like a parameter of their definition (the parameter wins, esm-spec 9.6.3 constraint 5) and like a variable of their model (the loop symbol wins, esm-spec 4.3)."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "shape": [
+            "x"
+          ],
+          "default": 1.0
+        },
+        "w": {
+          "type": "unknown",
+          "shape": [
+            "x"
+          ],
+          "default": 1.0
+        },
+        "s": {
+          "type": "unknown",
+          "default": 1.0
+        },
+        "q": {
+          "type": "parameter",
+          "default": 0.8
+        },
+        "v": {
+          "type": "parameter",
+          "default": 0.6
+        }
+      },
+      "operators": {
+        "twice": {
+          "params": [
+            "v",
+            "y"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "v": [
+                1,
+                2
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "v",
+                "y"
+              ]
+            }
+          }
+        },
+        "pick": {
+          "params": [
+            "v",
+            "c",
+            "y"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "v": [
+                1,
+                3
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "c",
+                    "v"
+                  ]
+                },
+                "y"
+              ]
+            }
+          }
+        },
+        "cells": {
+          "params": [
+            "j",
+            "c"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "k"
+            ],
+            "ranges": {
+              "k": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "j",
+                {
+                  "op": "index",
+                  "args": [
+                    "c",
+                    "k"
+                  ]
+                },
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [],
+                  "ranges": {
+                    "j": [
+                      1,
+                      3
+                    ]
+                  },
+                  "expr": {
+                    "op": "*",
+                    "args": [
+                      "j",
+                      {
+                        "op": "index",
+                        "args": [
+                          "c",
+                          "k"
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "apply_operator",
+              "args": [],
+              "name": "pick",
+              "bindings": {
+                "v": 2,
+                "c": "u",
+                "y": {
+                  "op": "*",
+                  "args": [
+                    "q",
+                    {
+                      "op": "index",
+                      "args": [
+                        "u",
+                        "i"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "w"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "cells",
+            "bindings": {
+              "j": "q",
+              "c": "w"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "twice",
+                "bindings": {
+                  "v": {
+                    "op": "*",
+                    "args": [
+                      "q",
+                      "s"
+                    ]
+                  },
+                  "y": "s"
+                }
+              },
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "v": [
+                    1,
+                    2
+                  ]
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    "v",
+                    "s"
+                  ]
+                }
+              },
+              {
+                "op": "*",
+                "args": [
+                  "v",
+                  "s"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

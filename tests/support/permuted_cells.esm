@@ -1,0 +1,21 @@
+{
+  "esm": "2.4.0",
+  "metadata": {"name": "PermutedCells"},
+  "index_sets": {"x": {"kind": "interval", "size": 2}, "y": {"kind": "interval", "size": 3}},
+  "models": {
+    "M": {
+      "variables": {"u": {"type": "unknown", "shape": ["x", "y"], "default": 1.0}},
+      "equations": [
+        {"lhs": {"op": "D", "args": ["u"], "wrt": "t"},
+         "rhs": {"op": "faq", "args": [], "output_idx": ["i", "j"],
+          "ranges": {"i": {"from": "x"}, "j": {"from": "y"}},
+          "expr": {"op": "*", "args": [
+            {"op": "index", "args": ["u", "i", "j"]},
+            {"op": "faq", "args": [], "output_idx": ["b", "a"],
+             "ranges": {"a": {"from": "x"}, "b": {"from": "y"}},
+             "expr": {"op": "+", "args": [{"op": "*", "args": [10, "a"]}, "b"]}}
+          ]}}}
+      ]
+    }
+  }
+}

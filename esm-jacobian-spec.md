@@ -759,6 +759,43 @@ esm-spec §9.6.4 rule 7), or a model's own `operators` block closed the same
 way (each body's free names, through the definitions it references, become
 trailing parameters, sorted; each reference binds them to their own names).
 
+**Names of indices.** A loop symbol may be spelled like another name in scope,
+and esm-spec says which one an occurrence is: in an equation of a model the
+loop symbol (§4.3 "Shadowing"; a left-hand `faq` binds its output symbols over
+the whole equation), in the body of a definition the parameter (§9.6.3
+constraint 5: every occurrence but a `ranges` key is the argument, so
+`faq{}(v·y, v ∈ 1:2)` with a parameter `v` is `2·v·y`). A producer renames such
+loop symbols before it differentiates: in an equation those named like a
+variable or parameter of the view or like `t`, with the reads they bind; in a
+body the `ranges` keys named like a parameter, without them. The new name of
+`n` is the first `_c<k>_n` (k = 1, 2, …; an `n` that starts with `_c<j>_` loses
+that prefix first) that the expression does not hold, which is a name in the
+derived entries and documents. An equation whose right-hand side reads the
+output symbols of its left-hand `faq` is taken as that right-hand side in a
+`faq` over them, the form `flatten` writes. In the body of a right-hand `faq`,
+an array operand of an elementwise operator (a `faq`, or a reference to a
+definition whose body is one) that spans the same index sets is read at the
+cell, `index(A, i)` (esm-spec §4.3.4).
+
+**Arguments that name an index.** Substitution is syntactic, so a name that an
+argument reads and a loop around the parameter in the body binds, or a loop of
+a definition the body passes the parameter on to, is that loop's index there;
+and a parameter that fills an entry of an `output_idx` is the name of the index.
+`pairs(area = cell(i, j))`, with the loops over `i` and `j` in `pairs`, is such
+a reference. An argument is otherwise a value at the site, and the rules below
+take it as one. So a producer first takes such a reference to `D` as one to the
+definition `D.captured<k>` (k = 1, 2, … over the distinct ones of `D`): D's
+body with those arguments in the place of their parameters, over D's other
+parameters and then, sorted, the names the arguments read besides. The
+references in that body are taken the same way. A name in a definition's body
+that is a parameter of that definition is no index: its own argument takes its
+place first.
+
+Every argument a producer writes in a derived document is a value at the site.
+Where it would name an index of the definition it is passed to, that loop
+symbol is renamed in the document's copy of the definition, to a `_c<k>_n` that
+the document does not hold.
+
 - **Scalar definition** (its body is a scalar). For each parameter `p` read in
   a value position, `∂D/∂p` is the derivative of the body with respect to the
   bare parameter, by the rules of this section, written as the derived

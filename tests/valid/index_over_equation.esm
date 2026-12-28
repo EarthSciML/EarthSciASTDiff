@@ -1,0 +1,143 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "index_over_equation",
+    "description": "Per-cell left-hand sides whose index is bound over the whole equation (esm-spec 4.3) and is spelled like a parameter of the model."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "r": {
+          "type": "unknown",
+          "shape": [
+            "x"
+          ],
+          "default": 1.0
+        },
+        "y": {
+          "type": "unknown",
+          "shape": [
+            "x"
+          ]
+        },
+        "i": {
+          "type": "parameter",
+          "default": 0.8
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "index",
+              "args": [
+                "y",
+                "i"
+              ]
+            }
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                "i",
+                {
+                  "op": "index",
+                  "args": [
+                    "r",
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "D",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "r",
+                    "i"
+                  ]
+                }
+              ],
+              "wrt": "t"
+            }
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              "i",
+              {
+                "op": "index",
+                "args": [
+                  "r",
+                  "i"
+                ]
+              },
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [
+                  "i"
+                ],
+                "ranges": {
+                  "i": {
+                    "from": "x"
+                  }
+                },
+                "expr": {
+                  "op": "index",
+                  "args": [
+                    "y",
+                    "i"
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

@@ -536,6 +536,26 @@ for name in ("special_functions", "gamma_ops")
     write(path, stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in entries]))
     println("wrote ", path)
 end
+# Loop symbols spelled like a parameter of their definition or a variable of
+# their model, and arguments that name one (spec §3.6): bands, structure-only
+# entries and the product documents.
+for name in (
+        "index_named_as_name", "index_over_equation", "argument_names_index",
+        "index_named_as_generated",
+    )
+    file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
+    sv = sysview(file, "M")
+    for (tag, text) in (
+            "bands" => stable_json([EarthSciASTDiff.serialize_band(en) for en in jacobian_bands(sv)]),
+            "structure.bands" => stable_json([EarthSciASTDiff.serialize_band(en) for en in jacobian_bands(sv; coefficients = false)]),
+            "jvp.evaldoc" => stable_json(first(jvp_document(file))),
+            "vjp.evaldoc" => stable_json(first(vjp_document(file))),
+        )
+        path = joinpath(root, "tests", "goldens", "$name.$tag.json")
+        write(path, text)
+        println("wrote ", path)
+    end
+end
 # Whole-array expressions read at a cell, `index(A, i…)` with the site in `A`
 # (spec §3.2): bands and structure-only entries.
 for name in (

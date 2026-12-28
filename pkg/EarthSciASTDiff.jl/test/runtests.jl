@@ -73,6 +73,7 @@ end
             "steps_test.jl",
             "canonical_offsets_test.jl",
             "join_test.jl",
+            "index_names_test.jl",
             "makearray_of_reads_test.jl",
             "guarded_quotient_test.jl",
             "zero_power_test.jl",

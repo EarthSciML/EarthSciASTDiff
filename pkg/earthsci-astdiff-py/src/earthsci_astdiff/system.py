@@ -13,6 +13,7 @@ from earthsci_ast.expr_walk import map_children
 from earthsci_ast.expression import free_variables
 
 from .bands import BandError, Ctx
+from .loop_names import distinct_equations
 
 
 @dataclass
@@ -79,7 +80,7 @@ def _sysview(obj, model_name, data_sources) -> SysView:
         model = expanded.models[name]
         return SysView(
             dict(model.variables),
-            list(model.equations),
+            distinct_equations(list(model.equations), model.variables),
             dict(expanded.index_sets),
             getattr(expanded, "domain", None),
             data_sources if data_sources is not None else getattr(obj, "data_sources", None),
@@ -91,7 +92,11 @@ def _sysview(obj, model_name, data_sources) -> SysView:
     index_sets = dict(obj.index_sets)
     _promote_lifted(vars, index_sets, getattr(obj, "lifted_shapes", None) or {})
     return SysView(
-        vars, list(obj.equations), index_sets, getattr(obj, "domain", None), data_sources
+        vars,
+        distinct_equations(list(obj.equations), vars),
+        index_sets,
+        getattr(obj, "domain", None),
+        data_sources,
     )
 
 
@@ -373,6 +378,13 @@ def _indexed_definition(eq) -> tuple[str, Expr | None] | None:
     name, sub = lhs.args[0], list(lhs.args[1:])
     if faq is None or [str(x) for x in faq.output_idx or []] != sub or len(set(sub)) != len(sub):
         return name, None
+    # a right-hand side over the same symbols (`faq{i}(y[i]) ~ faq{i}(…)`, the
+    # same equation, esm-spec §6.3.1) is that form already; the left-hand side
+    # gives the output ranges (esm-spec §4.3.1.2)
+    if isinstance(eq.rhs, ExprNode) and eq.rhs.op == "faq" and eq.rhs.output_idx == sub:
+        own = {n: r for n, r in (eq.rhs.ranges or {}).items() if n not in sub}
+        given = {n: r for n, r in (faq.ranges or {}).items() if n in sub}
+        return name, dataclasses.replace(eq.rhs, ranges=given | own)
     return name, ExprNode(
         op="faq",
         args=[],
