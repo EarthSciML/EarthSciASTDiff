@@ -251,9 +251,29 @@ function _resolve_captures(reg, eqs)
         params = String[String(p) for p in something(_entry_get(e, "params"), Any[])]
         C.defs[String(n)] = (params, EarthSciAST.serialize_expression(expression_from_json(body)))
     end
-    # Nested calls share their argument subtrees within each equation side.
+    # Nested calls share argument subtrees. Keep only possible index reads in
+    # the memo so distinct state names don't accumulate at every ancestor.
+    indices = Set{String}()
+    for (_, body) in values(C.defs)
+        _all_wire_loops!(indices, body)
+    end
     memo = IdDict{OpExpr, Set{String}}()
-    reads(b) = b isa OpExpr ? EarthSciAST._free_variables_dag(b, memo) : free_variables(b)
+    function reads(b::OpExpr)
+        return get!(memo, b) do
+            names = Set{String}()
+            for c in EarthSciAST.child_exprs(b)
+                if c isa OpExpr
+                    union!(names, reads(c))
+                elseif c isa VarExpr && c.name in indices
+                    push!(names, c.name)
+                end
+            end
+            setdiff!(names, EarthSciAST._bound_symbols(b))
+            b.wrt in indices && push!(names, b.wrt)
+            names
+        end
+    end
+    reads(b) = free_variables(b)
     function names_an_index(r::OpExpr)
         n = String(r.name)
         haskey(C.defs, n) && r.bindings !== nothing || return false

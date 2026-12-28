@@ -132,7 +132,8 @@ end
     function preflight_bytes(body, depth)
         reg = Dict("f" => Dict("params" => ["p"], "body" => body))
         e = VarExpr("u")
-        for _ in 1:depth
+        for k in 1:depth
+            e = OpExpr("+", ASTExpr[e, VarExpr("u$k")])
             e = OpExpr("apply_operator", ASTExpr[]; name = "f", bindings = Dict{String, ASTExpr}("p" => e))
         end
         eqs = [EarthSciAST.Equation(VarExpr("y"), e)]
@@ -141,6 +142,6 @@ end
     for body in ("p", Dict("op" => "faq", "args" => [], "output_idx" => [],
                 "ranges" => Dict("i" => [1, 2]), "expr" => "p"))
         preflight_bytes(body, 1)
-        @test preflight_bytes(body, 128) < 8 * preflight_bytes(body, 32)
+        @test preflight_bytes(body, 512) < 8 * preflight_bytes(body, 128)
     end
 end
