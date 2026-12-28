@@ -34,7 +34,9 @@ use crate::bands::{
 };
 use crate::branches::{canon_lits, simp};
 use crate::clip::RIdx;
-use crate::helpers::{add, free_vars, is_zero, mul, op, ser_expr, skey, Site, SiteScan};
+use crate::helpers::{
+    add, free_vars, is_zero, map_expr_children, mul, op, ser_expr, skey, sorted, Site, SiteScan,
+};
 use crate::inline::{all_names, binders};
 use crate::reductions::{conj, conj_list, fresh, split_guard};
 use crate::rules::{dscalar_in, DerivativeRuleError};
@@ -1141,7 +1143,7 @@ impl RefLayer {
             })
             .collect();
         names.extend(b.contracted.iter().map(|(n, _, _)| n.clone()));
-        let fv = free_vars(c);
+        let fv = sorted(free_vars(c));
         for n in &fv {
             if !names.contains(n) && !d.params.contains(n) {
                 return Err(BandError(format!(
@@ -1154,8 +1156,7 @@ impl RefLayer {
         if leafy(c) {
             return Ok(c.clone());
         }
-        let mut extra: Vec<String> = fv.into_iter().filter(|n| names.contains(n)).collect();
-        extra.sort();
+        let extra: Vec<String> = fv.into_iter().filter(|n| names.contains(n)).collect();
         let letter = if d.rank == 0 { "s" } else { "b" };
         let name = format!("{}.d_{}.{letter}{}@{}", d.name, p, k, shape_tag(sk));
         let mut params = used_params(c, &d.params);
@@ -1436,13 +1437,13 @@ fn restore_expr(e: &Expr, ps: &HashMap<&str, &Placeholder>) -> R<Expr> {
                 }
             }
             let mut err = None;
-            let out = Expr::operator(n.map_children(&mut |c: &Expr| match restore_expr(c, ps) {
+            let out = map_expr_children(e, &mut |c: &Expr| match restore_expr(c, ps) {
                 Ok(x) => x,
                 Err(er) => {
                     err.get_or_insert(er);
                     c.clone()
                 }
-            }));
+            });
             match err {
                 Some(e) => Err(e),
                 None => Ok(out),
@@ -1659,15 +1660,16 @@ fn abstract_walk(
         }
     }
     let mut err = None;
-    let out = Expr::operator(n.map_children(&mut |c: &Expr| match abstract_walk(
-        l, c, found, &scope2, v,
-    ) {
-        Ok(x) => x,
-        Err(er) => {
-            err.get_or_insert(er);
-            c.clone()
-        }
-    }));
+    let out = map_expr_children(
+        e,
+        &mut |c: &Expr| match abstract_walk(l, c, found, &scope2, v) {
+            Ok(x) => x,
+            Err(er) => {
+                err.get_or_insert(er);
+                c.clone()
+            }
+        },
+    );
     match err {
         Some(e) => Err(e),
         None => Ok(out),
@@ -1882,8 +1884,10 @@ fn bind_band(b: &Band, args: &HashMap<String, Expr>, params: &[String], dname: &
     if let Some(j) = &b.join {
         let text = crate::helpers::stable_json(&serde_json::Value::Array(j.clauses.clone()));
         let mut jm = HashMap::new();
-        for (p, x) in args {
-            match x {
+        let mut keys: Vec<&String> = args.keys().collect();
+        keys.sort_unstable();
+        for p in keys {
+            match &args[p] {
                 Expr::Variable(v) => {
                     jm.insert(p.clone(), v.clone());
                 }

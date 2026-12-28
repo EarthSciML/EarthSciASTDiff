@@ -781,7 +781,7 @@ pub fn inlinable_observed(
     targets: &HashSet<String>,
 ) -> HashMap<String, Expr> {
     let mut keep = moving_observed(obs, targets);
-    let scan: Vec<String> = keep.iter().cloned().collect();
+    let scan: Vec<_> = keep.iter().cloned().collect();
     subscript_observed(&mut keep, obs, equations, &scan);
     keep.into_iter()
         .map(|n| {

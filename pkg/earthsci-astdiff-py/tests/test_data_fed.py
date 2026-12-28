@@ -20,6 +20,8 @@ from earthsci_astdiff import (
     sysview,
 )
 from earthsci_astdiff.emit import _evaluation_document
+from earthsci_astdiff.expr_helpers import ser_expr
+from earthsci_astdiff.jacobian import _data_rules
 
 NAME = "data_fed_flat"
 FED = ["Box.P", "Chem.E", "Chem.T"]
@@ -113,8 +115,13 @@ def test_kept_rule_keeps_the_observed_it_reads(product, valid_dir):
     chem["variables"]["E"]["update"]["from"]["unit_conversion"] = "f"
     file = ea.load_string(json.dumps(d))
     make = jvp_document if product else evaluation_document
-    doc, _ = make(ea.flatten(file), data_sources=file.data_sources)
+    flat = ea.flatten(file)
+    # EarthSciAST versions differ in whether flatten qualifies the reference.
+    (rule,) = _data_rules(sysview(flat, data_sources=file.data_sources).variables["Chem.E"])
+    conversion = ser_expr(rule.from_source.unit_conversion)
+    assert conversion in ("f", "Chem.f")
+    doc, _ = make(flat, data_sources=file.data_sources)
     chem = doc["models"]["Chem"]["variables"]
-    assert chem["E"]["update"]["from"]["unit_conversion"] == "f"
+    assert chem["E"]["update"]["from"]["unit_conversion"] == conversion
     assert "f" in chem
     ea.load_string(stable_json(doc))
