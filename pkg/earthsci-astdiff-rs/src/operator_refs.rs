@@ -56,6 +56,24 @@ pub fn is_ref(e: &Expr) -> bool {
     ref_node(e).is_some()
 }
 
+/// Where an expression stands in a definition's body.
+#[derive(Clone, Copy)]
+enum Role {
+    Value,
+    Array,
+    /// a subscript of an `index`
+    Subscript,
+}
+
+/// What `walk_roles` meets of the reads at a cell.
+#[derive(Default)]
+struct CellReads {
+    /// the parameters a subscript reads
+    subscripts: HashSet<String>,
+    /// whether a `makearray` is read at a cell
+    makearray: bool,
+}
+
 /// A parsed definition and its parameters' roles (esm-spec §9.6.11).
 #[derive(Debug)]
 pub(crate) struct DefInfo {
@@ -419,19 +437,33 @@ impl RefLayer {
             rank: 0,
             scalar_bodies: RefCell::default(),
         };
-        self.walk_roles(&body, false, &ps, &mut d)?;
+        let mut reads = CellReads::default();
+        self.walk_roles(&body, Role::Value, &ps, &mut d, &mut reads)?;
         d.rank = self.body_rank(&body)?;
+        // A scalar multiplier's partial can retain the read too. Use site bands
+        // so it is lowered with the binding shape, unlike a generic D.d_p.
+        if reads.makearray && d.rank == 0 {
+            d.array.extend(d.value.iter().cloned());
+        }
+        d.value.extend(reads.subscripts);
         Ok(Rc::new(d))
     }
 
-    fn walk_roles(&self, e: &Expr, array: bool, ps: &HashSet<String>, d: &mut DefInfo) -> R<()> {
+    fn walk_roles(
+        &self,
+        e: &Expr,
+        role: Role,
+        ps: &HashSet<String>,
+        d: &mut DefInfo,
+        reads: &mut CellReads,
+    ) -> R<()> {
         let n = match e {
             Expr::Variable(v) => {
                 if ps.contains(v) {
-                    if array {
-                        d.array.insert(v.clone())
-                    } else {
-                        d.value.insert(v.clone())
+                    match role {
+                        Role::Array => d.array.insert(v.clone()),
+                        Role::Subscript => reads.subscripts.insert(v.clone()),
+                        Role::Value => d.value.insert(v.clone()),
                     };
                 }
                 return Ok(());
@@ -477,7 +509,14 @@ impl RefLayer {
                             d.structural.insert(v.clone());
                         }
                     }
-                    _ => self.walk_roles(b, callee.array.contains(q), ps, d)?,
+                    _ => {
+                        let role = if callee.array.contains(q) {
+                            Role::Array
+                        } else {
+                            Role::Value
+                        };
+                        self.walk_roles(b, role, ps, d, reads)?
+                    }
                 }
             }
             return Ok(());
@@ -485,33 +524,38 @@ impl RefLayer {
         match n.op.as_str() {
             "index" => {
                 if let Some(a) = n.args.first() {
-                    self.walk_roles(a, true, ps, d)?;
+                    self.walk_roles(a, Role::Array, ps, d, reads)?;
+                    // Even scalar reads inside a region faq need the region's bands.
+                    if matches!(a, Expr::Operator(x) if x.op == "makearray") {
+                        reads.makearray = true;
+                        d.array.extend(free_vars(a).intersection(&d.value).cloned());
+                    }
                 }
                 for x in n.args.iter().skip(1) {
-                    self.walk_roles(x, false, ps, d)?;
+                    self.walk_roles(x, Role::Subscript, ps, d, reads)?;
                 }
             }
             "faq" => {
                 for x in &n.args {
-                    self.walk_roles(x, true, ps, d)?;
+                    self.walk_roles(x, Role::Array, ps, d, reads)?;
                 }
                 if let Some(b) = &n.expr {
-                    self.walk_roles(b, false, ps, d)?;
+                    self.walk_roles(b, Role::Value, ps, d, reads)?;
                 }
                 if let Some(f) = &n.filter {
-                    self.walk_roles(f, false, ps, d)?;
+                    self.walk_roles(f, Role::Value, ps, d, reads)?;
                 }
             }
             "makearray" => {
                 for x in n.values.iter().flatten() {
-                    self.walk_roles(x, true, ps, d)?;
+                    self.walk_roles(x, Role::Array, ps, d, reads)?;
                 }
             }
             _ => {
                 let mut err = None;
                 n.for_each_child(&mut |c: &Expr| {
                     if err.is_none() {
-                        if let Err(e) = self.walk_roles(c, array, ps, d) {
+                        if let Err(e) = self.walk_roles(c, role, ps, d, reads) {
                             err = Some(e);
                         }
                     }
@@ -1294,6 +1338,14 @@ impl Placeholder {
         ctx.origins.insert(self.name.clone(), self.org.clone());
     }
 
+    /// What a subscript of the reference itself (not of a scope dimension)
+    /// counts more by index value than by position, per dimension: a
+    /// reference is read by position (esm-spec §4.3.3), its placeholder by
+    /// index value.
+    fn own_shift(&self) -> impl Iterator<Item = i64> + '_ {
+        self.org[self.scope.len()..].iter().map(|o| o - 1)
+    }
+
     /// A band of the reference's value with the scope dimensions put first:
     /// rows over their ranges, named by the scope indices.
     pub(crate) fn with_scope(&self, mut b: Band) -> Band {
@@ -1373,7 +1425,11 @@ fn restore_expr(e: &Expr, ps: &HashMap<&str, &Placeholder>) -> R<Expr> {
                         } else {
                             bind(&p.r, &sub)
                         };
-                        let own = a[m..].to_vec();
+                        let own: Vec<Expr> = a[m..]
+                            .iter()
+                            .zip(p.own_shift())
+                            .map(|(x, d)| add(vec![x.clone(), Expr::Integer(-d)]))
+                            .collect();
                         return Ok(if own.is_empty() {
                             r
                         } else {
@@ -1406,9 +1462,11 @@ type Found = IndexMap<String, (Expr, String, Scope)>;
 
 /// `e` with every reference read as an intermediate replaced by a
 /// placeholder (operator_refs.jl `_abstract_refs`): array-valued ones, and a
-/// scalar one that binds an array parameter to an argument reading `v`. A
-/// placeholder's cells are its scope dimensions (the indices bound around
-/// it that its bindings read, in the order they are bound), then its own.
+/// scalar one that binds an array parameter to an argument reading `v`. So
+/// is a `makearray` written in place that is read at a cell
+/// ([`makearray_read`]). A placeholder's cells are its scope dimensions (the
+/// indices bound around it that its bindings read, in the order they are
+/// bound), then its own, read by index value ([`Placeholder::own_shift`]).
 pub(crate) fn abstract_refs(
     l: &RefLayer,
     e: &Expr,
@@ -1420,7 +1478,20 @@ pub(crate) fn abstract_refs(
     let out = abstract_walk(l, e, &mut found, &scope.to_vec(), v)?;
     let mut ps = Vec::new();
     for (_, (r, name, sc)) in found {
-        let n = ref_node(&r).unwrap();
+        let Some(n) = ref_node(&r) else {
+            let Expr::Operator(m) = &r else {
+                unreachable!("a placeholder stands for an operator node")
+            };
+            let (ext, org) = body_extents(m, ctx)?;
+            ps.push(Placeholder {
+                name,
+                r,
+                ext,
+                org,
+                scope: Vec::new(),
+            });
+            continue;
+        };
         let d = l.def(n.name.as_deref().unwrap_or(""))?;
         let (ext, org) = if d.rank > 0 {
             l.ref_extents(&d, n.bindings.as_ref().unwrap_or(&HashMap::new()), ctx)?
@@ -1444,7 +1515,31 @@ pub(crate) fn abstract_refs(
             scope,
         });
     }
+    let out = if ps.iter().any(|p| p.own_shift().any(|d| d != 0)) {
+        by_value(&out, &ps.iter().map(|p| (p.name.as_str(), p)).collect())
+    } else {
+        out
+    };
     Ok((out, ps))
+}
+
+/// `e` with the reads of placeholders by position made reads by index value.
+fn by_value(e: &Expr, ps: &HashMap<&str, &Placeholder>) -> Expr {
+    let Expr::Operator(n) = e else {
+        return e.clone();
+    };
+    let mut n = n.map_children(&mut |c: &Expr| by_value(c, ps));
+    if n.op == "index" {
+        if let Some(Expr::Variable(v)) = n.args.first() {
+            if let Some(p) = ps.get(v.as_str()) {
+                let own = n.args.iter_mut().skip(1 + p.scope.len());
+                for (x, d) in own.zip(p.own_shift()) {
+                    *x = add(vec![x.clone(), Expr::Integer(d)]);
+                }
+            }
+        }
+    }
+    Expr::operator(n)
 }
 
 /// The static `[lo, hi]` of a scope index's range.
@@ -1465,6 +1560,20 @@ fn reads_through_array(d: &DefInfo, b: &HashMap<String, Expr>, v: Option<&str>) 
     d.params
         .iter()
         .any(|p| d.array.contains(p) && b.get(p).is_some_and(|x| free_vars(x).contains(v)))
+}
+
+/// Whether `n`, an `index`, reads a `makearray` at a cell: a definition's body
+/// may read one it writes in place (the element of an array expression,
+/// esm-spec §9.6.11). One that reads an index bound around it is not read this
+/// way. Even a read independent of `v` can survive in a partial.
+fn makearray_read(n: &ExpressionNode, scope: &Scope, v: Option<&str>) -> bool {
+    let (Some(m @ Expr::Operator(x)), Some(_)) = (n.args.first(), v) else {
+        return false;
+    };
+    x.op == "makearray" && {
+        let fv = free_vars(m);
+        !scope.iter().any(|(x, _)| fv.contains(x))
+    }
 }
 
 fn placeholder_of(r: &Expr, found: &mut Found, scope: &Scope) -> (String, Vec<String>) {
@@ -1509,8 +1618,9 @@ fn abstract_walk(
     // its scope dimensions
     if n.op == "index" {
         if let Some(r @ Expr::Operator(rn)) = n.args.first() {
-            if REF_OPS.contains(&rn.op.as_str())
-                && l.def(rn.name.as_deref().unwrap_or(""))?.rank > 0
+            if makearray_read(n, scope, v)
+                || (REF_OPS.contains(&rn.op.as_str())
+                    && l.def(rn.name.as_deref().unwrap_or(""))?.rank > 0)
             {
                 let own: Vec<Expr> = n.args[1..]
                     .iter()
@@ -1625,7 +1735,26 @@ pub(crate) fn ref_bands_skip(
             let outer = bands_in(&rhs2, &p.name, &ctx2, shape_u, co)?;
             out.extend(compose(&outer, &inner, co)?);
         }
-        out.into_iter().map(|b| restore_band(b, &ps)).collect()
+        // A derived scalar definition must be callable with the retained cell read.
+        let lower = co
+            && ps
+                .iter()
+                .any(|p| matches!(&p.r, Expr::Operator(x) if x.op == "makearray"));
+        out.into_iter()
+            .map(|b| {
+                let mut b = restore_band(b, &ps)?;
+                if lower {
+                    b.coef = crate::inline::inline_observed_cached(
+                        &b.coef,
+                        &HashMap::new(),
+                        &mut None,
+                        &ctx.shapes,
+                    )
+                    .map_err(|e| BandError(e.0))?;
+                }
+                Ok(b)
+            })
+            .collect()
     })
 }
 
@@ -1636,7 +1765,11 @@ pub(crate) fn ref_value_bands(
     ctx: &Ctx,
     co: bool,
 ) -> R<Vec<Band>> {
-    let n = ref_node(r).unwrap();
+    let Some(n) = ref_node(r) else {
+        // a `makearray` read in place: its bands as an array expression
+        let shape = l.expr_shape(r, ctx)?;
+        return ref_bands(r, v, ctx, &shape, co);
+    };
     let d = l.def(n.name.as_deref().unwrap_or(""))?;
     let empty = HashMap::new();
     let b = n.bindings.as_ref().unwrap_or(&empty);
