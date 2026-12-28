@@ -100,7 +100,10 @@ jobs:
               # A restored registry can predate the release selected by the
               # matrix and still be within the automatic update cooldown.
               Pkg.Registry.update()
-              Pkg.add(name="EarthSciAST", version=ENV["EARTHSCI_AST_VERSION"])
+              # Let Pkg.test precompile with its own flags. Compiling the
+              # default configuration here costs another six minutes.
+              Pkg.add(name="EarthSciAST", version=ENV["EARTHSCI_AST_VERSION"],
+                      allow_autoprecomp=false)
             else
               Pkg.develop(path="EarthSciAST/pkg/EarthSciAST.jl")
             end
