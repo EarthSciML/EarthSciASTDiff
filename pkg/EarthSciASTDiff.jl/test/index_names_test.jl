@@ -9,7 +9,7 @@ function _check_named_jacobian(f, u, want; wrt = :states)
     @test cols == r.colnames
     J = [get(want, (a, b), 0.0) for a in r.rownames, b in r.colnames]
     @test Matrix(r.J) ≈ J rtol = 1.0e-13
-    @test g ≈ J' * λ rtol = 1.0e-13
+    return @test g ≈ J' * λ rtol = 1.0e-13
 end
 
 _golden_text(name, tag) =
@@ -22,7 +22,7 @@ function _check_index_goldens(name)
         @test stable_json(Any[EarthSciASTDiff.serialize_band(en) for en in es]) == _golden_text(name, tag)
     end
     @test stable_json(first(jvp_document(f))) == _golden_text(name, "jvp.evaldoc")
-    @test stable_json(first(vjp_document(f))) == _golden_text(name, "vjp.evaldoc")
+    return @test stable_json(first(vjp_document(f))) == _golden_text(name, "vjp.evaldoc")
 end
 
 @testset "an index named like a parameter or a variable" begin
