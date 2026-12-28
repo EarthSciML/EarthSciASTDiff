@@ -29,8 +29,7 @@ fn documents(file: &EsmFile) -> Vec<(String, String)> {
             Wrt::Time => (Wrt::Time, Wrt::States),
             _ => (Wrt::States, w),
         };
-        let hvp = hvp_document_view(&sv, pair, 1, HvpForm::Contract, &o)
-            .map(|d| stable_json(&d.0));
+        let hvp = hvp_document_view(&sv, pair, 1, HvpForm::Contract, &o).map(|d| stable_json(&d.0));
         let evaluation = jacobian_bands_view(&sv, w, None)
             .and_then(|b| evaluation_document(&sv, &b, true, 12))
             .map(|d| stable_json(&d.0));
