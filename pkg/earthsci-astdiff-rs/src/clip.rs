@@ -354,7 +354,7 @@ fn breakpoints(bp: &mut BTreeMap<String, BTreeSet<i64>>, e: &Expr, names: &[Stri
     n.for_each_child(&mut |c: &Expr| breakpoints(bp, c, names));
 }
 
-fn uniform(cond: &Expr, env: &BTreeMap<String, (i64, i64)>) -> Option<bool> {
+pub(crate) fn uniform(cond: &Expr, env: &BTreeMap<String, (i64, i64)>) -> Option<bool> {
     let Expr::Operator(n) = cond else { return None };
     if CMP_OPS.contains(&n.op.as_str()) && n.args.len() == 2 {
         let (nm, &(lo, hi)) = sole_env_name(cond, env)?;

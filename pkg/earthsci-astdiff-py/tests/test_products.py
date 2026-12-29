@@ -61,6 +61,8 @@ PRODUCT_AXES = (
     ("guarded_quotient", "states"),
     ("product_support_hoisted", "states"),
     ("product_reduction_scan", "states"),
+    ("sum_terms", "states"),
+    ("sum_terms", "parameters"),
 )
 
 
@@ -734,3 +736,57 @@ def test_reverse_sweep_sized_by_the_rhs(valid_dir):
     for n in (4, 64):
         s4, s8, s16 = (builds[0](_param_chain(valid_dir, n, lv)) for lv in (4, 8, 16))
         assert (s16 - s8) <= 1.05 * 2 * (s8 - s4) + 100
+
+
+@pytest.mark.parametrize("filtered", [False, True])
+def test_guarded_sum_terms(filtered):
+    source = json.loads((REPO_ROOT / "tests/support/guarded_sum.esm").read_text())
+    if filtered:
+        rhs = source["models"]["M"]["equations"][0]["rhs"]
+        condition, rhs["expr"], _ = rhs["expr"]["args"]
+        rhs["expr"]["args"][0]["filter"] = condition
+    file = ea.load_string(stable_json(source))
+    doc, io = vjp_document(file)
+    assert not any("_terms" in v for v in doc["models"][io["model"]]["variables"])
+    cells = [f"q[{i}]" for i in range(1, 5)]
+    inputs = {_doc_cell(io["lam"], c): 1.0 for c in cells}
+    val = _eval_product(doc, io["model"], dict.fromkeys(cells, -1.0), inputs, 0.0)
+    assert all(val(_doc_cell(io["vjp"], c)) == 0.0 for c in cells)
+
+
+def test_sum_terms_under_nested_guards():
+    file = ea.load_path(REPO_ROOT / "tests/support/nested_guards.esm")
+    doc, io = vjp_document(file)
+    # The VJP must need the primal log for this to exercise domain safety.
+    assert '"op":"log"' in stable_json(doc)
+    # the branch no row reaches keeps its sum, the one row 1 reaches does not
+    variables = doc["models"][io["model"]]["variables"]
+    assert [v for v in variables if v.startswith("_vbar_") and "_terms" in v] == ["_vbar_q_terms1"]
+    cells = [f"q[{i}]" for i in range(1, 5)]
+    inputs = {_doc_cell(io["lam"], c): 1.0 for c in cells}
+    val = _eval_product(doc, io["model"], dict.fromkeys(cells, -1.0), inputs, 0.0)
+    got = [val(_doc_cell(io["vjp"], c)) for c in cells]
+    assert got == pytest.approx([-9.0, -18.0, -18.0, -9.0])
+
+
+def test_sum_terms_linear_walk(monkeypatch):
+    from earthsci_astdiff import recurrence, sum_terms
+    from earthsci_astdiff.expr_helpers import op
+
+    visits = 0
+    original = sum_terms.map_children
+
+    def counted(e, f):
+        nonlocal visits
+        visits += 1
+        return original(e, f)
+
+    monkeypatch.setattr(sum_terms, "map_children", counted)
+    monkeypatch.setattr(recurrence, "map_children", counted)
+    for n in (16, 64):
+        e = 0
+        for i in range(n):
+            e = op("+", e, op("index", "q", i + 1))
+        visits = 0
+        sum_terms._Walk(None, {"q"}, None).lift(e, sum_terms._Around())
+        assert visits <= 4 * n

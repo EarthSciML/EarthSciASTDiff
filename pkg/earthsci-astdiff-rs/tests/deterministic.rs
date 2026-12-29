@@ -105,6 +105,7 @@ fn fixtures() {
         "join_regrid",
         "narrow_step",
         "scoped_stencils",
+        "sum_terms_ref",
         "whole_array_read_refs",
     ] {
         check(name, || load(name));

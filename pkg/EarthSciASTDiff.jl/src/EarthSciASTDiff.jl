@@ -108,6 +108,7 @@ include("factorization.jl")  # factorization-info interface + block-diagonal pla
 include("second_order.jl")   # second-order bands (§4.4)
 include("products.jl")       # product documents: Jv, Jᵀλ, hvp as ESM documents (§9)
 include("stencil_nodes.jl")  # the scalar definitions a stencil shares between cells, as arrays (§3.6)
+include("sum_terms.jl")      # the terms of a sum that read a column, as an array (§9.3)
 include("adjoint_refs.jl")   # use nodes and adjoint definitions of the reverse sweep (§3.6, §9.3)
 include("scatter.jl")        # scatter plans: band fields → consumer storage layouts
 

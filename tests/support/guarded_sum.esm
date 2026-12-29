@@ -1,0 +1,39 @@
+{
+ "esm": "2.4.0",
+ "metadata": {
+  "name": "GuardedSum",
+  "description": "The disabled sum must never evaluate log of a negative number.",
+  "authors": ["EarthSciML Authors and Contributors"]
+ },
+ "index_sets": {"x": {"kind": "interval", "size": 4}},
+ "models": {
+  "M": {
+   "variables": {
+    "q": {"type": "unknown", "shape": ["x"], "default": -1.0},
+    "enabled": {"type": "parameter", "default": 0.0}
+   },
+   "equations": [{
+    "lhs": {"op": "D", "args": ["q"], "wrt": "t"},
+    "rhs": {
+     "op": "faq", "args": [], "output_idx": ["i"], "ranges": {"i": {"from": "x"}},
+     "expr": {
+      "op": "ifelse", "args": [
+       {"op": ">", "args": ["enabled", 0]},
+       {"op": "sin", "args": [{
+        "op": "faq", "args": [], "output_idx": [], "ranges": {"k": [1, 3]},
+        "expr": {"op": "*", "args": [
+         "i",
+         {"op": "log", "args": [{"op": "+", "args": [
+          {"op": "index", "args": ["q", "k"]},
+          {"op": "index", "args": ["q", {"op": "+", "args": ["k", 1]}]}
+         ]}]}
+        ]}
+       }]},
+       0.0
+      ]
+     }
+    }
+   }]
+  }
+ }
+}

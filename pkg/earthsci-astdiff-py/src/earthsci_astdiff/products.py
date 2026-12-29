@@ -32,6 +32,7 @@ from .emit import (
 from .expr_helpers import is_zero, op, ser_expr
 from .jacobian import _AXES, JacEntry, _FirstOrder, _targets, jacobian_columns
 from .second_order import JacEntry2, _bands2, axis_pair
+from .sum_terms import sum_view
 from .system import (
     SysView,
     ctx_of,
@@ -2065,6 +2066,10 @@ def vjp_document(
     info = _rec_info(sv)
     if _through_recurrence(info, _targets(sv, wrt, forcing, info.obs)):
         return _vjp_sweeps(sv, _first_pass(sv, wrt, forcing), wrt, forcing, cse, cse_min_nodes)
+    # the sums that read a column through an array of their terms (§9.3)
+    lifted = sum_view(sv, wrt, _targets(sv, wrt, forcing, info.obs), info.obs, info.ctx)
+    if lifted is not sv:
+        sv, info = lifted, _rec_info(lifted)
     pp = _product_pass(sv, wrt, forcing, info)
     return _vjp_document(sv, pp, forcing, cse=cse, cse_min_nodes=cse_min_nodes)
 

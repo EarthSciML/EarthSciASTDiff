@@ -375,6 +375,22 @@ fn reverse_sweep_through_stencil_nodes() {
     }
 }
 
+/// Sums inside referenced definitions through the arrays of their terms (spec
+/// §9.3): byte for byte the reference's goldens.
+#[test]
+fn reverse_sweep_through_sum_terms() {
+    let file = load("sum_terms_ref");
+    let sv = earthsci_astdiff::sysview(&file, None).unwrap();
+    for (wrt, tag) in [(Wrt::States, ""), (Wrt::Parameters, ".parameters")] {
+        let (doc, _) = earthsci_astdiff::vjp_document_view(&sv, wrt, &Default::default()).unwrap();
+        assert_eq!(
+            stable_json(&doc),
+            golden(&format!("sum_terms_ref{tag}.vjp.evaldoc.json")),
+            "{tag}"
+        );
+    }
+}
+
 #[test]
 fn reverse_sweep_projected_regions() {
     let file = earthsci_ast::load_path(root().join("tests/support/projected_stencil.esm")).unwrap();
@@ -419,4 +435,24 @@ fn reverse_sweep_array_definition_inside_a_node() {
     let ops = doc["models"]["VjpEval"]["operators"].as_object().unwrap();
     assert!(ops.contains_key("through.swept@8.vjp__n1@7"));
     assert!(!ops.keys().any(|k| k.starts_with("ends.on@")));
+}
+
+#[test]
+fn guarded_sum_terms() {
+    // under nested guards, only the branch some row reaches gets an array
+    for (name, arrays) in [
+        ("guarded_sum", &[][..]),
+        ("nested_guards", &["_vbar_q_terms1"]),
+    ] {
+        let path = root().join(format!("tests/support/{name}.esm"));
+        let file = earthsci_ast::load_path(path).unwrap();
+        let sv = earthsci_astdiff::sysview(&file, None).unwrap();
+        let (doc, _) =
+            earthsci_astdiff::vjp_document_view(&sv, Wrt::States, &Default::default()).unwrap();
+        let variables = doc["models"]["VjpEval"]["variables"].as_object().unwrap();
+        let found: Vec<&String> = (variables.keys())
+            .filter(|v| v.starts_with("_vbar_") && v.contains("_terms"))
+            .collect();
+        assert_eq!(found, arrays, "{name}");
+    }
 }

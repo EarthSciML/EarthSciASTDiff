@@ -29,6 +29,7 @@ pub mod second_order;
 pub mod simplify_port;
 mod stencil_nodes;
 pub(crate) mod steps;
+mod sum_terms;
 pub mod system;
 
 pub use bands::{bands, merge_bands, normalize_band, Band, BandError, Ctx};

@@ -138,8 +138,9 @@ end
 # used by two states; a WENO operator whose scalar definitions read the
 # array at the cell index bound to them; and one whose reconstruction is a flat
 # body that computes its smoothness indicators and weights many times; and
-# stencils whose names and references the sweep must keep apart
-for name in ("shared_stencil", "indexed_stencil", "repeated_values", "scoped_stencils"), wrt in (:states, :parameters)
+# stencils whose names and references the sweep must keep apart; and through the
+# arrays of the terms of sums inside referenced definitions
+for name in ("shared_stencil", "indexed_stencil", "repeated_values", "scoped_stencils", "sum_terms_ref"), wrt in (:states, :parameters)
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     tag = wrt == :states ? "" : ".$wrt"
     path = joinpath(root, "tests", "goldens", "$name$tag.vjp.evaldoc.json")
@@ -362,6 +363,7 @@ for (name, wrt) in (
         ("gated_column", :states), ("guarded_quotient", :states),
         ("product_support_hoisted", :states),
         ("product_reduction_scan", :states),
+        ("sum_terms", :states), ("sum_terms", :parameters),
     )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     tag = wrt == :states ? "" : ".$wrt"

@@ -1,0 +1,652 @@
+{
+ "esm": "2.4.0",
+ "metadata": {
+  "name": "SumTermsRef",
+  "description": "Array definitions whose sums weight a part that reads their field at several points, read by reference: once for two readers, with one and with two field arguments, one definition inside another, and one that reads its field at an index it is given as a number (spec \u00a73.2, \u00a79.3).",
+  "authors": [
+   "EarthSciML Authors and Contributors"
+  ]
+ },
+ "index_sets": {
+  "x": {
+   "kind": "interval",
+   "size": 6
+  },
+  "g": {
+   "kind": "interval",
+   "size": 4
+  },
+  "y": {
+   "kind": "interval",
+   "size": 3
+  }
+ },
+ "models": {
+  "M": {
+   "operators": {
+    "at": {
+     "params": [
+      "v",
+      "k"
+     ],
+     "body": {
+      "op": "index",
+      "args": [
+       "v",
+       "k"
+      ]
+     }
+    },
+    "interp": {
+     "params": [
+      "v",
+      "w"
+     ],
+     "body": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+       "i"
+      ],
+      "ranges": {
+       "i": {
+        "from": "x"
+       }
+      },
+      "expr": {
+       "op": "faq",
+       "args": [],
+       "output_idx": [],
+       "ranges": {
+        "k": {
+         "from": "g"
+        }
+       },
+       "expr": {
+        "op": "*",
+        "args": [
+         {
+          "op": "index",
+          "args": [
+           "w",
+           "i",
+           "k"
+          ]
+         },
+         {
+          "op": "+",
+          "args": [
+           {
+            "op": "ifelse",
+            "args": [
+             {
+              "op": "==",
+              "args": [
+               "k",
+               1
+              ]
+             },
+             {
+              "op": "apply_operator",
+              "args": [],
+              "name": "at",
+              "bindings": {
+               "v": "v",
+               "k": 1
+              }
+             },
+             {
+              "op": "apply_operator",
+              "args": [],
+              "name": "at",
+              "bindings": {
+               "v": "v",
+               "k": {
+                "op": "-",
+                "args": [
+                 "k",
+                 1
+                ]
+               }
+              }
+             }
+            ]
+           },
+           {
+            "op": "*",
+            "args": [
+             2.0,
+             {
+              "op": "apply_operator",
+              "args": [],
+              "name": "at",
+              "bindings": {
+               "v": "v",
+               "k": "k"
+              }
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      }
+     }
+    },
+    "both": {
+     "params": [
+      "v",
+      "r",
+      "w"
+     ],
+     "body": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+       "i"
+      ],
+      "ranges": {
+       "i": {
+        "from": "x"
+       }
+      },
+      "expr": {
+       "op": "faq",
+       "args": [],
+       "output_idx": [],
+       "ranges": {
+        "k": {
+         "from": "g"
+        }
+       },
+       "expr": {
+        "op": "*",
+        "args": [
+         {
+          "op": "index",
+          "args": [
+           "w",
+           "i",
+           "k"
+          ]
+         },
+         {
+          "op": "-",
+          "args": [
+           {
+            "op": "*",
+            "args": [
+             {
+              "op": "index",
+              "args": [
+               "v",
+               "k"
+              ]
+             },
+             {
+              "op": "index",
+              "args": [
+               "r",
+               {
+                "op": "+",
+                "args": [
+                 "k",
+                 1
+                ]
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "op": "index",
+            "args": [
+             "v",
+             {
+              "op": "+",
+              "args": [
+               "k",
+               1
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      }
+     }
+    },
+    "outer": {
+     "params": [
+      "v",
+      "w"
+     ],
+     "body": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+       "i"
+      ],
+      "ranges": {
+       "i": {
+        "from": "x"
+       }
+      },
+      "expr": {
+       "op": "+",
+       "args": [
+        {
+         "op": "index",
+         "args": [
+          {
+           "op": "apply_operator",
+           "args": [],
+           "name": "interp",
+           "bindings": {
+            "v": "v",
+            "w": "w"
+           }
+          },
+          "i"
+         ]
+        },
+        {
+         "op": "faq",
+         "args": [],
+         "output_idx": [],
+         "ranges": {
+          "k": [
+           2,
+           5
+          ]
+         },
+         "expr": {
+          "op": "*",
+          "args": [
+           "i",
+           {
+            "op": "*",
+            "args": [
+             {
+              "op": "index",
+              "args": [
+               "v",
+               {
+                "op": "-",
+                "args": [
+                 "k",
+                 1
+                ]
+               }
+              ]
+             },
+             {
+              "op": "index",
+              "args": [
+               "v",
+               {
+                "op": "+",
+                "args": [
+                 "k",
+                 1
+                ]
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    },
+    "layer": {
+     "params": [
+      "z",
+      "n"
+     ],
+     "body": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+       "i"
+      ],
+      "ranges": {
+       "i": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "*",
+       "args": [
+        {
+         "op": "index",
+         "args": [
+          "z",
+          "n",
+          "i"
+         ]
+        },
+        {
+         "op": "index",
+         "args": [
+          "z",
+          {
+           "op": "+",
+           "args": [
+            "n",
+            1
+           ]
+          },
+          "i"
+         ]
+        }
+       ]
+      }
+     }
+    }
+   },
+   "variables": {
+    "q": {
+     "type": "unknown",
+     "shape": [
+      "x"
+     ],
+     "default": 0.6
+    },
+    "r": {
+     "type": "unknown",
+     "shape": [
+      "x"
+     ],
+     "default": 0.3
+    },
+    "s": {
+     "type": "unknown",
+     "shape": [
+      "g",
+      "y"
+     ],
+     "default": 0.4
+    },
+    "a": {
+     "type": "unknown",
+     "shape": [
+      "x"
+     ],
+     "default": 0.1
+    },
+    "b": {
+     "type": "unknown",
+     "shape": [
+      "x"
+     ],
+     "default": 0.1
+    },
+    "c": {
+     "type": "unknown",
+     "shape": [
+      "x"
+     ],
+     "default": 0.1
+    },
+    "d": {
+     "type": "unknown",
+     "shape": [
+      "x"
+     ],
+     "default": 0.1
+    },
+    "e": {
+     "type": "unknown",
+     "shape": [
+      "y"
+     ],
+     "default": 0.1
+    },
+    "W": {
+     "type": "parameter",
+     "shape": [
+      "x",
+      "g"
+     ],
+     "default": 0.25
+    }
+   },
+   "equations": [
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "q"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+       "i"
+      ],
+      "ranges": {
+       "i": {
+        "from": "x"
+       }
+      },
+      "expr": {
+       "op": "*",
+       "args": [
+        -0.1,
+        {
+         "op": "index",
+         "args": [
+          "q",
+          "i"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "r"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+       "i"
+      ],
+      "ranges": {
+       "i": {
+        "from": "x"
+       }
+      },
+      "expr": {
+       "op": "*",
+       "args": [
+        -0.3,
+        {
+         "op": "index",
+         "args": [
+          "r",
+          "i"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "s"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "ranges": {
+       "i": {
+        "from": "g"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "*",
+       "args": [
+        -0.2,
+        {
+         "op": "index",
+         "args": [
+          "s",
+          "i",
+          "j"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "a"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "apply_operator",
+      "args": [],
+      "name": "interp",
+      "bindings": {
+       "v": "q",
+       "w": "W"
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "b"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "+",
+      "args": [
+       {
+        "op": "apply_operator",
+        "args": [],
+        "name": "interp",
+        "bindings": {
+         "v": "q",
+         "w": "W"
+        }
+       },
+       {
+        "op": "apply_operator",
+        "args": [],
+        "name": "both",
+        "bindings": {
+         "v": "q",
+         "r": "r",
+         "w": "W"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "c"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "apply_operator",
+      "args": [],
+      "name": "both",
+      "bindings": {
+       "v": "r",
+       "r": "r",
+       "w": "W"
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "d"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "apply_operator",
+      "args": [],
+      "name": "outer",
+      "bindings": {
+       "v": "q",
+       "w": "W"
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "e"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "+",
+      "args": [
+       {
+        "op": "apply_operator",
+        "args": [],
+        "name": "layer",
+        "bindings": {
+         "z": "s",
+         "n": 2
+        }
+       },
+       {
+        "op": "apply_operator",
+        "args": [],
+        "name": "layer",
+        "bindings": {
+         "z": "s",
+         "n": 1
+        }
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

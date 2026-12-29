@@ -26,6 +26,7 @@ const PRODUCT_AXES = (
     ("gated_column", :states), ("guarded_quotient", :states),
     ("product_support_hoisted", :states),
     ("product_reduction_scan", :states),
+    ("sum_terms", :states), ("sum_terms", :parameters),
 )
 _axistag(wrt::Symbol) = wrt == :states ? "" : ".$wrt"
 
@@ -613,7 +614,7 @@ end
     for (name, nodes) in (
                 "shared_stencil" => ["face", "slope"], "indexed_stencil" => ["rec", "wt"],
                 "repeated_values" => ["weno5", "weno5_part1", "weno5_part3"],
-                "scoped_stencils" => ["mid"],
+                "scoped_stencils" => ["mid"], "sum_terms_ref" => [],
             ), wrt in (:states, :parameters)
         file = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "valid", "$name.esm"))
         doc, io = vjp_document(file; wrt)
@@ -654,6 +655,59 @@ end
             end
         end
     end
+end
+
+# Which sums are written through the array of their terms (§9.3), and that a
+# definition's name alone writes it again.
+@testset "sum terms: which sums, and their definitions" begin
+    ops(d, io) = get(d["models"][io.model], "operators", Dict())
+    cots(d, io) = sort!([String(k) for k in keys(d["models"][io.model]["variables"]) if occursin(r"^_vbar_.*_terms\d+$", k)])
+    guarded = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "support", "guarded_sum.esm"))
+    doc, io = vjp_document(guarded)
+    @test isempty(cots(doc, io))
+    # the branch no row reaches keeps its sum, the one row 1 reaches does not
+    nested = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "support", "nested_guards.esm"))
+    doc, io = vjp_document(nested)
+    @test cots(doc, io) == ["_vbar_q_terms1"]
+    u = Dict("q[$i]" => -1.0 for i in 1:4)
+    g = _eval_product(doc, io.model, u, Dict("$(io.lam["q"])[$i]" => 1.0 for i in 1:4), 0.0; compiler = :native)
+    @test [g("$(io.vjp["q"])[$i]") for i in 1:4] ≈ [-9.0, -18.0, -18.0, -9.0]
+    doc, io = vjp_document(fixture("sum_terms.esm"))
+    @test cots(doc, io) == ["_vbar_$(v)_terms1" for v in ("a", "b", "d", "h")]
+    doc, io = vjp_document(fixture("sum_terms_ref.esm"))
+    names = keys(ops(doc, io))
+    @test any(startswith("interp.summed.v@6,6x4"), names)
+    @test !any(startswith("layer.summed"), names)
+    # a field read at the number an argument gives: no loop over that axis
+    @test !occursin("_oh1", stable_json(doc))
+    sv = sysview(fixture("sum_terms_ref.esm"), "M")
+    EarthSciASTDiff._with_layer(sv.refs) do
+        # `outer` has the terms of its own sum and those of the definition inside
+        d = EarthSciASTDiff._def!(sv.refs, "outer.summed.v@6,6x4")
+        @test d.params == ["v", "w", "_s1", "_s2"] || d.params == ["w", "_s1", "_s2"]
+        @test EarthSciASTDiff._def!(sv.refs, "interp.terms1.v@6,6x4").rank == 1
+        @test_throws BandError EarthSciASTDiff._def!(sv.refs, "layer.summed.z@4x3")
+        @test_throws BandError EarthSciASTDiff._def!(sv.refs, "interp.terms1.nope@6,6x4")
+    end
+end
+
+@testset "sum terms: definition registration scales with the number of sums" begin
+    function registration(n)
+        sv = sysview(fixture("sum_terms_ref.esm"), "M")
+        EarthSciASTDiff._with_layer(sv.refs) do
+            outer = EarthSciASTDiff._def!(sv.refs, "outer")
+            ref, term = outer.body.expr_body.args
+            # Each local sum gets its own definition. Repeated nested references
+            # all pass the same additional parameter.
+            args = vcat(fill(term, n), ASTExpr[ref, ref])
+            outer.body = EarthSciAST.reconstruct(outer.body; expr_body = OpExpr("+", args))
+            d = EarthSciASTDiff._def!(sv.refs, "outer.summed.v@6,6x4")
+            return count(p -> startswith(p, "_s"), d.params)
+        end
+    end
+    @test registration(4) == 5
+    small = @allocated registration(16)
+    @test (@allocated registration(64)) < 7 * small
 end
 
 @testset "stencil nodes: scalar parameters against the forward product" begin

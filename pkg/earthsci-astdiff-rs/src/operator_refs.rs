@@ -41,6 +41,7 @@ use crate::inline::{all_names, binders};
 use crate::reductions::{conj, conj_list, fresh, split_guard};
 use crate::rules::{dscalar_in, DerivativeRuleError};
 use crate::simplify_port::simplify_jl;
+use crate::sum_terms::{Reads, Summed};
 
 type R<T> = Result<T, BandError>;
 
@@ -101,6 +102,10 @@ struct State {
     adjoint: HashMap<String, Option<String>>,
     /// (D, shape key) → D through its stencil nodes, or `None`
     sweep: HashMap<String, Option<crate::stencil_nodes::Swept>>,
+    /// (D, shape key, active parameters) → D through its sums' terms, or `None`
+    summed: HashMap<String, Option<Summed>>,
+    /// (scalar definition, active parameters) → its reads of them, or `None`
+    reads: HashMap<String, Option<Rc<Reads>>>,
 }
 
 /// The reference-aware analysis state of one view: the registry its
@@ -149,6 +154,24 @@ impl RefLayer {
 
     pub(crate) fn set_sweep_memo(&self, key: String, v: Option<crate::stencil_nodes::Swept>) {
         self.st.borrow_mut().sweep.insert(key, v);
+    }
+
+    /// The memoized sums of `key` (sum_terms.rs).
+    pub(crate) fn summed_memo(&self, key: &str) -> Option<Option<Summed>> {
+        self.st.borrow().summed.get(key).cloned()
+    }
+
+    pub(crate) fn set_summed_memo(&self, key: String, v: Option<Summed>) {
+        self.st.borrow_mut().summed.insert(key, v);
+    }
+
+    /// The memoized reads of `key` (sum_terms.rs).
+    pub(crate) fn reads_memo(&self, key: &str) -> Option<Option<Rc<Reads>>> {
+        self.st.borrow().reads.get(key).cloned()
+    }
+
+    pub(crate) fn set_reads_memo(&self, key: String, v: Option<Rc<Reads>>) {
+        self.st.borrow_mut().reads.insert(key, v);
     }
 
     /// The definition `name` when it has been read or written.
@@ -392,7 +415,10 @@ impl RefLayer {
             });
         }
         let derived = derived_name(name);
-        if derived.is_none() && crate::stencil_nodes::stencil_def(self, name)? {
+        if derived.is_none()
+            && (crate::stencil_nodes::stencil_def(self, name)?
+                || crate::sum_terms::summed_from_name(self, name)?)
+        {
             if let Some(d) = self.written(name) {
                 return Ok(d);
             }
@@ -1118,11 +1144,11 @@ impl RefLayer {
         } else {
             body_extents(n, &ctx)?.0
         };
-        // a scalar body's sites: its value parameters index like names; an
-        // array body's (or one reached from another definition's sites)
-        // reads none, so what is memoized never depends on where it was
-        // reached from (operator_refs.jl `_with_index_params`)
-        let ip = (d.rank == 0).then(|| d.value.clone());
+        // D's value parameters index like names here: at a use, where they are
+        // bound, a column that still reads a value is made one-hot. What is
+        // memoized never depends on where it was reached from
+        // (operator_refs.jl `_with_index_params`)
+        let ip = Some(d.value.clone());
         let raw = crate::reductions::with_index_params(ip, || ref_bands(&body, p, &ctx, &ext, co))?;
         let bs: Vec<Band> = merge_bands(raw).iter().map(normalize_band).collect();
         let mut out = Vec::new();
@@ -1366,8 +1392,8 @@ impl Placeholder {
     }
 }
 
-/// A band whose column reads a value at the use (a scalar definition's
-/// parameter bound to data) made one-hot.
+/// A band whose column reads a value at the use (a definition's parameter
+/// bound to data) made one-hot.
 pub(crate) fn one_hot_band(mut b: Band, v: &str, ctx: &Ctx) -> R<Band> {
     let (cidx, coef, contracted) = crate::reductions::one_hot(
         std::mem::take(&mut b.cidx),

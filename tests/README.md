@@ -127,6 +127,18 @@ Cross-language test surface for EarthSciASTDiff (mirrors EarthSciAST's
     goldens (derived definitions `pair.d_w.s<k>@<shape>`) are checked byte
     for byte by Julia and Rust (Python expands references at load); the
     Julia reference checks points and values against the expanded system
+  - `sum_terms.esm` — sums of a weight times a part that reads a state at
+    several points (spec §9.3, sum terms): with a branch inside the part, a
+    range that starts at 2, a sum inside the summand, a filter on another
+    index, and the forms that keep the sum as written (a filter on the
+    part's index or on a state, `max`, one read, a part over every index).
+    Its `.{jvp,vjp}.evaldoc.json` and `.parameters.*` goldens are checked
+    byte for byte, and its values against `.jvals.json`, by every binding
+  - `sum_terms_ref.esm` — the same through references: one definition for
+    two readers, with one and with two field arguments, one inside another,
+    and one that reads its field at an index it is given as a number. Its
+    `.vjp.evaldoc.json` and `.parameters.vjp.evaldoc.json` goldens are
+    checked byte for byte by Julia and Rust
   - `join_regrid.esm` — a regrid through a spatial overlap join (spec
     §3.5): six points binned into four cells, the join of the points'
     (X, Y) and the cells' envelopes the sum's only gate, reading a state
