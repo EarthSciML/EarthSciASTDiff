@@ -757,6 +757,8 @@ def test_guarded_sum_terms(filtered):
 def test_sum_terms_under_nested_guards():
     file = ea.load_path(REPO_ROOT / "tests/support/nested_guards.esm")
     doc, io = vjp_document(file)
+    # The VJP must need the primal log for this to exercise domain safety.
+    assert '"op":"log"' in stable_json(doc)
     # the branch no row reaches keeps its sum, the one row 1 reaches does not
     variables = doc["models"][io["model"]]["variables"]
     assert [v for v in variables if v.startswith("_vbar_") and "_terms" in v] == ["_vbar_q_terms1"]

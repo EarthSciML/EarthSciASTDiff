@@ -2,7 +2,7 @@
  "esm": "2.4.0",
  "metadata": {
   "name": "NestedGuards",
-  "description": "Two sums under nested branches on the row index. No row satisfies both conditions of the first, whose logarithm of a negative number must never be evaluated; row 1 satisfies both of the second, whose terms get an array.",
+  "description": "Two sums under nested branches on the row index. No row satisfies both conditions of the first, whose guarded value multiplies q so the VJP needs the primal logarithm under the guards; row 1 satisfies both of the second, whose terms get an array.",
   "authors": [
    "EarthSciML Authors and Contributors"
   ]
@@ -22,9 +22,113 @@
       "x"
      ],
      "default": -1.0
+    },
+    "guarded": {
+     "type": "unknown",
+     "shape": [
+      "x"
+     ]
     }
    },
    "equations": [
+    {
+     "lhs": "guarded",
+     "rhs": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+       "i"
+      ],
+      "ranges": {
+       "i": {
+        "from": "x"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "<",
+         "args": [
+          "i",
+          3
+         ]
+        },
+        {
+         "op": "ifelse",
+         "args": [
+          {
+           "op": ">=",
+           "args": [
+            "i",
+            3
+           ]
+          },
+          {
+           "op": "faq",
+           "args": [],
+           "output_idx": [],
+           "ranges": {
+            "k": [
+             1,
+             3
+            ],
+            "l": [
+             1,
+             3
+            ]
+           },
+           "expr": {
+            "op": "*",
+            "args": [
+             {
+              "op": "+",
+              "args": [
+               "i",
+               "l"
+              ]
+             },
+             {
+              "op": "log",
+              "args": [
+               {
+                "op": "+",
+                "args": [
+                 {
+                  "op": "index",
+                  "args": [
+                   "q",
+                   "k"
+                  ]
+                 },
+                 {
+                  "op": "index",
+                  "args": [
+                   "q",
+                   {
+                    "op": "+",
+                    "args": [
+                     "k",
+                     1
+                    ]
+                   }
+                  ]
+                 }
+                ]
+               }
+              ]
+             }
+            ]
+           }
+          },
+          0.0
+         ]
+        },
+        0.0
+       ]
+      }
+     }
+    },
     {
      "lhs": {
       "op": "D",
@@ -48,86 +152,22 @@
        "op": "+",
        "args": [
         {
-         "op": "ifelse",
+         "op": "*",
          "args": [
           {
-           "op": "<",
+           "op": "index",
            "args": [
-            "i",
-            3
+            "q",
+            "i"
            ]
           },
           {
-           "op": "ifelse",
+           "op": "index",
            "args": [
-            {
-             "op": ">=",
-             "args": [
-              "i",
-              3
-             ]
-            },
-            {
-             "op": "faq",
-             "args": [],
-             "output_idx": [],
-             "ranges": {
-              "k": [
-               1,
-               3
-              ],
-              "l": [
-               1,
-               3
-              ]
-             },
-             "expr": {
-              "op": "*",
-              "args": [
-               {
-                "op": "+",
-                "args": [
-                 "i",
-                 "l"
-                ]
-               },
-               {
-                "op": "log",
-                "args": [
-                 {
-                  "op": "+",
-                  "args": [
-                   {
-                    "op": "index",
-                    "args": [
-                     "q",
-                     "k"
-                    ]
-                   },
-                   {
-                    "op": "index",
-                    "args": [
-                     "q",
-                     {
-                      "op": "+",
-                      "args": [
-                       "k",
-                       1
-                      ]
-                     }
-                    ]
-                   }
-                  ]
-                 }
-                ]
-               }
-              ]
-             }
-            },
-            0.0
+            "guarded",
+            "i"
            ]
-          },
-          0.0
+          }
          ]
         },
         {
