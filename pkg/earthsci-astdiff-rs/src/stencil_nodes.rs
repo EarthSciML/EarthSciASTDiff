@@ -35,7 +35,7 @@ type R<T> = Result<T, BandError>;
 
 /// A box of integer ranges, one per row dimension.
 type CellBox = Vec<(i64, i64)>;
-type Bindings = HashMap<String, Expr>;
+pub(crate) type Bindings = HashMap<String, Expr>;
 /// One evaluation of a definition: its reader, that reader's reference and
 /// the cell offsets it reads at.
 type ReadId<'a> = (&'a str, &'a str, &'a Vec<Option<i64>>);
@@ -128,7 +128,7 @@ fn coord_at(e: &Expr) -> Option<(usize, i64)> {
     Some((dim_of(&n)?, c))
 }
 
-fn shifted(n: &str, c: i64) -> Expr {
+pub(crate) fn shifted(n: &str, c: i64) -> Expr {
     let v = Expr::Variable(n.to_string());
     match c {
         0 => v,
@@ -366,7 +366,7 @@ fn sweep_regions(l: &RefLayer, d: &DefInfo, sk: &ShapeKey) -> R<Option<Vec<Optio
 }
 
 /// The index names of `e` and of every array or reduction inside it.
-fn index_names(e: &Expr) -> HashSet<String> {
+pub(crate) fn index_names(e: &Expr) -> HashSet<String> {
     fn collect(e: &Expr, out: &mut HashSet<String>) {
         if let Expr::Operator(n) = e {
             if n.op == "faq" {
@@ -573,7 +573,7 @@ fn part_of(name: &str) -> Option<&str> {
     (!s.is_empty() && !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit())).then_some(s)
 }
 
-fn node_name(n: &ExpressionNode) -> &str {
+pub(crate) fn node_name(n: &ExpressionNode) -> &str {
     n.name.as_deref().unwrap_or("")
 }
 
@@ -583,7 +583,7 @@ fn sorted_bindings(n: &ExpressionNode) -> Vec<(&String, &Expr)> {
     bs
 }
 
-fn children(n: &ExpressionNode) -> Vec<&Expr> {
+pub(crate) fn children(n: &ExpressionNode) -> Vec<&Expr> {
     let mut out = Vec::new();
     n.for_each_child(&mut |c| out.push(c));
     out
@@ -1006,7 +1006,7 @@ fn on_params(x: &DefInfo, n: usize) -> Vec<String> {
 }
 
 /// A reference to derived definition `z`, its parameters bound from `b`.
-fn bound_ref(l: &RefLayer, z: &DefInfo, b: &Bindings) -> Expr {
+pub(crate) fn bound_ref(l: &RefLayer, z: &DefInfo, b: &Bindings) -> Expr {
     let mut e = l.ref_expr(&z.name, &[]);
     let n = e.node_mut().expect("an operator node");
     n.bindings = Some(z.params.iter().map(|p| (p.clone(), b[p].clone())).collect());
@@ -1336,7 +1336,7 @@ impl Writer<'_> {
     }
 }
 
-fn interval_faq(idx: Vec<String>, cells: &[(i64, i64)], v: Expr) -> Expr {
+pub(crate) fn interval_faq(idx: Vec<String>, cells: &[(i64, i64)], v: Expr) -> Expr {
     let ranges = idx
         .iter()
         .cloned()
@@ -1597,8 +1597,30 @@ fn replace_refs(e: &Expr, map: &HashMap<String, Expr>, cell: &HashMap<String, Ex
     map_children_shared(e, &mut |c| replace_refs(c, map, cell))
 }
 
-fn is_ic(eq: &Equation) -> bool {
+pub(crate) fn is_ic(eq: &Equation) -> bool {
     matches!(&eq.lhs, Expr::Operator(n) if n.op == "ic")
+}
+
+/// The names that depend on a target through the observed, the targets
+/// included.
+pub(crate) fn active_names<'n>(
+    targets: &'n [String],
+    obs: &'n HashMap<String, Expr>,
+) -> HashSet<&'n str> {
+    let mut active: HashSet<&str> = targets.iter().map(String::as_str).collect();
+    let mut readers: HashMap<String, Vec<&str>> = HashMap::new();
+    for (o, e) in obs {
+        for name in free_variables(e) {
+            readers.entry(name).or_default().push(o);
+        }
+    }
+    let mut work: Vec<_> = active.iter().copied().collect();
+    while let Some(name) = work.pop() {
+        if let Some(names) = readers.remove(name) {
+            work.extend(names.into_iter().filter(|&o| active.insert(o)));
+        }
+    }
+    active
 }
 
 /// `sv` with each array reference that has stencil nodes (§3.6) and may be a
@@ -1617,21 +1639,8 @@ pub(crate) fn stencil_view<'a>(
     let Some(l) = &sv.refs else {
         return Ok(None);
     };
-    // the names that depend on a target through the observed
+    let active = active_names(targets, obs);
     let targets: HashSet<&str> = targets.iter().map(String::as_str).collect();
-    let mut active: HashSet<&str> = targets.clone();
-    let mut readers: HashMap<String, Vec<&str>> = HashMap::new();
-    for (o, e) in obs {
-        for name in free_variables(e) {
-            readers.entry(name).or_default().push(o);
-        }
-    }
-    let mut work: Vec<_> = targets.iter().copied().collect();
-    while let Some(name) = work.pop() {
-        if let Some(names) = readers.remove(name) {
-            work.extend(names.into_iter().filter(|&o| active.insert(o)));
-        }
-    }
     with_layer(&sv.refs, || {
         // each such reference, by its definition and canonical JSON, and the
         // component of the first equation reading it
@@ -1734,7 +1743,7 @@ fn read_by_cell(e: &Expr, out: &mut HashSet<String>) {
 
 /// The declaration of an observed of extents `ext`, its axes' index sets
 /// added to `index_sets`.
-fn declared<'a>(
+pub(crate) fn declared<'a>(
     index_sets: &mut IndexMap<String, IndexSet>,
     ext: &[i64],
 ) -> R<Cow<'a, ModelVariable>> {

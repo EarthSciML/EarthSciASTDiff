@@ -1,0 +1,1191 @@
+{
+ "esm": "2.4.0",
+ "metadata": {
+  "name": "SumTerms",
+  "description": "Sums whose summand is a weight that reads no state times a part that reads one at several points: the reverse sweep reads that part through an array of its own (spec \u00a79.3), and keeps the sum as it is where a filter selects by the part's index or reads a state, under another reduction, for one read, and where the part uses every index.",
+  "authors": [
+   "EarthSciML Authors and Contributors"
+  ]
+ },
+ "index_sets": {
+  "x": {
+   "kind": "interval",
+   "size": 6
+  },
+  "g": {
+   "kind": "interval",
+   "size": 4
+  },
+  "y": {
+   "kind": "interval",
+   "size": 3
+  }
+ },
+ "models": {
+  "M": {
+   "variables": {
+    "q": {
+     "type": "unknown",
+     "shape": [
+      "x"
+     ],
+     "default": 0.6
+    },
+    "s": {
+     "type": "unknown",
+     "shape": [
+      "g",
+      "y"
+     ],
+     "default": 0.4
+    },
+    "a": {
+     "type": "unknown",
+     "shape": [
+      "x"
+     ],
+     "default": 0.1
+    },
+    "b": {
+     "type": "unknown",
+     "shape": [
+      "x"
+     ],
+     "default": 0.1
+    },
+    "d": {
+     "type": "unknown",
+     "shape": [
+      "x"
+     ],
+     "default": 0.1
+    },
+    "e": {
+     "type": "unknown",
+     "shape": [
+      "x"
+     ],
+     "default": 0.1
+    },
+    "f": {
+     "type": "unknown",
+     "shape": [
+      "x"
+     ],
+     "default": 0.1
+    },
+    "g": {
+     "type": "unknown",
+     "shape": [
+      "x"
+     ],
+     "default": 0.1
+    },
+    "h": {
+     "type": "unknown",
+     "shape": [
+      "x"
+     ],
+     "default": 0.1
+    },
+    "m": {
+     "type": "unknown",
+     "shape": [
+      "x"
+     ],
+     "default": 0.1
+    },
+    "c": {
+     "type": "parameter",
+     "default": 1.5
+    },
+    "P": {
+     "type": "parameter",
+     "shape": [
+      "g"
+     ],
+     "default": 0.7
+    }
+   },
+   "equations": [
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "q"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+       "i"
+      ],
+      "ranges": {
+       "i": {
+        "from": "x"
+       }
+      },
+      "expr": {
+       "op": "*",
+       "args": [
+        -0.1,
+        {
+         "op": "index",
+         "args": [
+          "q",
+          "i"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "s"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+       "i",
+       "j"
+      ],
+      "ranges": {
+       "i": {
+        "from": "g"
+       },
+       "j": {
+        "from": "y"
+       }
+      },
+      "expr": {
+       "op": "*",
+       "args": [
+        -0.2,
+        {
+         "op": "index",
+         "args": [
+          "s",
+          "i",
+          "j"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "a"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+       "i"
+      ],
+      "ranges": {
+       "i": {
+        "from": "x"
+       }
+      },
+      "expr": {
+       "op": "faq",
+       "args": [],
+       "output_idx": [],
+       "ranges": {
+        "k": {
+         "from": "g"
+        }
+       },
+       "expr": {
+        "op": "*",
+        "args": [
+         {
+          "op": "/",
+          "args": [
+           1.0,
+           {
+            "op": "+",
+            "args": [
+             "i",
+             {
+              "op": "*",
+              "args": [
+               2,
+               "k"
+              ]
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "op": "+",
+          "args": [
+           {
+            "op": "ifelse",
+            "args": [
+             {
+              "op": "==",
+              "args": [
+               "k",
+               1
+              ]
+             },
+             {
+              "op": "index",
+              "args": [
+               "q",
+               1
+              ]
+             },
+             {
+              "op": "index",
+              "args": [
+               "q",
+               {
+                "op": "-",
+                "args": [
+                 "k",
+                 1
+                ]
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "op": "*",
+            "args": [
+             2.0,
+             {
+              "op": "index",
+              "args": [
+               "q",
+               "k"
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "b"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+       "i"
+      ],
+      "ranges": {
+       "i": {
+        "from": "x"
+       }
+      },
+      "expr": {
+       "op": "faq",
+       "args": [],
+       "output_idx": [],
+       "ranges": {
+        "k": [
+         2,
+         5
+        ]
+       },
+       "expr": {
+        "op": "/",
+        "args": [
+         {
+          "op": "-",
+          "args": [
+           {
+            "op": "*",
+            "args": [
+             "c",
+             {
+              "op": "-",
+              "args": [
+               {
+                "op": "*",
+                "args": [
+                 {
+                  "op": "index",
+                  "args": [
+                   "q",
+                   {
+                    "op": "-",
+                    "args": [
+                     "k",
+                     1
+                    ]
+                   }
+                  ]
+                 },
+                 {
+                  "op": "index",
+                  "args": [
+                   "q",
+                   {
+                    "op": "+",
+                    "args": [
+                     "k",
+                     1
+                    ]
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "op": "index",
+                "args": [
+                 "P",
+                 {
+                  "op": "-",
+                  "args": [
+                   "k",
+                   1
+                  ]
+                 }
+                ]
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "op": "+",
+          "args": [
+           "i",
+           "k"
+          ]
+         }
+        ]
+       }
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "d"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+       "i"
+      ],
+      "ranges": {
+       "i": {
+        "from": "x"
+       }
+      },
+      "expr": {
+       "op": "faq",
+       "args": [],
+       "output_idx": [],
+       "ranges": {
+        "k": [
+         1,
+         3
+        ]
+       },
+       "expr": {
+        "op": "*",
+        "args": [
+         {
+          "op": "/",
+          "args": [
+           1.0,
+           {
+            "op": "+",
+            "args": [
+             "i",
+             {
+              "op": "*",
+              "args": [
+               2,
+               "k"
+              ]
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "op": "faq",
+          "args": [],
+          "output_idx": [],
+          "ranges": {
+           "l": {
+            "from": "y"
+           }
+          },
+          "expr": {
+           "op": "*",
+           "args": [
+            {
+             "op": "cos",
+             "args": [
+              "l"
+             ]
+            },
+            {
+             "op": "-",
+             "args": [
+              {
+               "op": "index",
+               "args": [
+                "s",
+                "k",
+                "l"
+               ]
+              },
+              {
+               "op": "*",
+               "args": [
+                {
+                 "op": "index",
+                 "args": [
+                  "s",
+                  {
+                   "op": "+",
+                   "args": [
+                    "k",
+                    1
+                   ]
+                  },
+                  "l"
+                 ]
+                },
+                {
+                 "op": "index",
+                 "args": [
+                  "s",
+                  "k",
+                  "l"
+                 ]
+                }
+               ]
+              }
+             ]
+            }
+           ]
+          }
+         }
+        ]
+       }
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "e"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+       "i"
+      ],
+      "ranges": {
+       "i": {
+        "from": "x"
+       }
+      },
+      "expr": {
+       "op": "+",
+       "args": [
+        {
+         "op": "faq",
+         "args": [],
+         "output_idx": [],
+         "ranges": {
+          "k": {
+           "from": "g"
+          },
+          "l": {
+           "from": "y"
+          }
+         },
+         "expr": {
+          "op": "*",
+          "args": [
+           {
+            "op": "/",
+            "args": [
+             1.0,
+             {
+              "op": "+",
+              "args": [
+               "k",
+               {
+                "op": "*",
+                "args": [
+                 2,
+                 "l"
+                ]
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "op": "+",
+            "args": [
+             {
+              "op": "ifelse",
+              "args": [
+               {
+                "op": "==",
+                "args": [
+                 "k",
+                 1
+                ]
+               },
+               {
+                "op": "index",
+                "args": [
+                 "q",
+                 1
+                ]
+               },
+               {
+                "op": "index",
+                "args": [
+                 "q",
+                 {
+                  "op": "-",
+                  "args": [
+                   "k",
+                   1
+                  ]
+                 }
+                ]
+               }
+              ]
+             },
+             {
+              "op": "*",
+              "args": [
+               2.0,
+               {
+                "op": "index",
+                "args": [
+                 "q",
+                 "k"
+                ]
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         },
+         "filter": {
+          "op": "<=",
+          "args": [
+           "l",
+           {
+            "op": "+",
+            "args": [
+             1,
+             {
+              "op": "min",
+              "args": [
+               "i",
+               2
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        },
+        {
+         "op": "faq",
+         "args": [],
+         "output_idx": [],
+         "ranges": {
+          "k": {
+           "from": "g"
+          }
+         },
+         "expr": {
+          "op": "*",
+          "args": [
+           {
+            "op": "/",
+            "args": [
+             1.0,
+             {
+              "op": "+",
+              "args": [
+               "k",
+               {
+                "op": "*",
+                "args": [
+                 2,
+                 "i"
+                ]
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "op": "+",
+            "args": [
+             {
+              "op": "ifelse",
+              "args": [
+               {
+                "op": "==",
+                "args": [
+                 "k",
+                 1
+                ]
+               },
+               {
+                "op": "index",
+                "args": [
+                 "q",
+                 1
+                ]
+               },
+               {
+                "op": "index",
+                "args": [
+                 "q",
+                 {
+                  "op": "-",
+                  "args": [
+                   "k",
+                   1
+                  ]
+                 }
+                ]
+               }
+              ]
+             },
+             {
+              "op": "*",
+              "args": [
+               2.0,
+               {
+                "op": "index",
+                "args": [
+                 "q",
+                 "k"
+                ]
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "f"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+       "i"
+      ],
+      "ranges": {
+       "i": {
+        "from": "x"
+       }
+      },
+      "expr": {
+       "op": "+",
+       "args": [
+        {
+         "op": "faq",
+         "args": [],
+         "output_idx": [],
+         "ranges": {
+          "k": {
+           "from": "g"
+          }
+         },
+         "expr": {
+          "op": "*",
+          "args": [
+           {
+            "op": "/",
+            "args": [
+             1.0,
+             {
+              "op": "+",
+              "args": [
+               "i",
+               {
+                "op": "*",
+                "args": [
+                 2,
+                 "k"
+                ]
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "op": "-",
+            "args": [
+             {
+              "op": "*",
+              "args": [
+               {
+                "op": "index",
+                "args": [
+                 "q",
+                 "k"
+                ]
+               },
+               {
+                "op": "index",
+                "args": [
+                 "q",
+                 {
+                  "op": "+",
+                  "args": [
+                   "k",
+                   1
+                  ]
+                 }
+                ]
+               }
+              ]
+             },
+             {
+              "op": "index",
+              "args": [
+               "P",
+               "k"
+              ]
+             }
+            ]
+           }
+          ]
+         },
+         "filter": {
+          "op": "<=",
+          "args": [
+           "k",
+           "i"
+          ]
+         }
+        },
+        {
+         "op": "faq",
+         "args": [],
+         "output_idx": [],
+         "ranges": {
+          "k": {
+           "from": "g"
+          }
+         },
+         "expr": {
+          "op": "*",
+          "args": [
+           {
+            "op": "/",
+            "args": [
+             1.0,
+             {
+              "op": "+",
+              "args": [
+               "i",
+               {
+                "op": "*",
+                "args": [
+                 2,
+                 "k"
+                ]
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "op": "*",
+            "args": [
+             {
+              "op": "index",
+              "args": [
+               "q",
+               "k"
+              ]
+             },
+             {
+              "op": "index",
+              "args": [
+               "q",
+               "k"
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        },
+        {
+         "op": "faq",
+         "args": [],
+         "output_idx": [],
+         "ranges": {
+          "k": {
+           "from": "g"
+          }
+         },
+         "expr": {
+          "op": "*",
+          "args": [
+           0.5,
+           {
+            "op": "*",
+            "args": [
+             {
+              "op": "index",
+              "args": [
+               "q",
+               "i"
+              ]
+             },
+             {
+              "op": "index",
+              "args": [
+               "q",
+               {
+                "op": "+",
+                "args": [
+                 "k",
+                 1
+                ]
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "g"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+       "i"
+      ],
+      "ranges": {
+       "i": {
+        "from": "x"
+       }
+      },
+      "expr": {
+       "op": "faq",
+       "args": [],
+       "output_idx": [],
+       "ranges": {
+        "k": {
+         "from": "g"
+        }
+       },
+       "expr": {
+        "op": "*",
+        "args": [
+         {
+          "op": "/",
+          "args": [
+           1.0,
+           {
+            "op": "+",
+            "args": [
+             "i",
+             {
+              "op": "*",
+              "args": [
+               2,
+               "k"
+              ]
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "op": "-",
+          "args": [
+           {
+            "op": "*",
+            "args": [
+             {
+              "op": "index",
+              "args": [
+               "q",
+               "k"
+              ]
+             },
+             {
+              "op": "index",
+              "args": [
+               "q",
+               {
+                "op": "+",
+                "args": [
+                 "k",
+                 1
+                ]
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "op": "index",
+            "args": [
+             "P",
+             "k"
+            ]
+           }
+          ]
+         }
+        ]
+       },
+       "filter": {
+        "op": ">",
+        "args": [
+         {
+          "op": "index",
+          "args": [
+           "q",
+           "k"
+          ]
+         },
+         0.0
+        ]
+       }
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "m"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+       "i"
+      ],
+      "ranges": {
+       "i": {
+        "from": "x"
+       }
+      },
+      "expr": {
+       "op": "faq",
+       "args": [],
+       "output_idx": [],
+       "ranges": {
+        "k": {
+         "from": "g"
+        }
+       },
+       "expr": {
+        "op": "*",
+        "args": [
+         {
+          "op": "index",
+          "args": [
+           "q",
+           "k"
+          ]
+         },
+         {
+          "op": "index",
+          "args": [
+           "q",
+           {
+            "op": "+",
+            "args": [
+             "k",
+             1
+            ]
+           }
+          ]
+         }
+        ]
+       },
+       "reduce": "max"
+      }
+     }
+    },
+    {
+     "lhs": {
+      "op": "D",
+      "args": [
+       "h"
+      ],
+      "wrt": "t"
+     },
+     "rhs": {
+      "op": "faq",
+      "args": [],
+      "output_idx": [
+       "i"
+      ],
+      "ranges": {
+       "i": {
+        "from": "x"
+       }
+      },
+      "expr": {
+       "op": "ifelse",
+       "args": [
+        {
+         "op": "<",
+         "args": [
+          "i",
+          3
+         ]
+        },
+        {
+         "op": "faq",
+         "args": [],
+         "output_idx": [],
+         "ranges": {
+          "k": {
+           "from": "g"
+          },
+          "l": {
+           "from": "y"
+          }
+         },
+         "expr": {
+          "op": "*",
+          "args": [
+           {
+            "op": "/",
+            "args": [
+             1.0,
+             {
+              "op": "+",
+              "args": [
+               "i",
+               {
+                "op": "*",
+                "args": [
+                 2,
+                 "l"
+                ]
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "op": "*",
+            "args": [
+             {
+              "op": "index",
+              "args": [
+               "q",
+               "k"
+              ]
+             },
+             {
+              "op": "index",
+              "args": [
+               "q",
+               {
+                "op": "+",
+                "args": [
+                 "k",
+                 2
+                ]
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        },
+        {
+         "op": "index",
+         "args": [
+          "q",
+          "i"
+         ]
+        }
+       ]
+      }
+     }
+    }
+   ]
+  }
+ }
+}

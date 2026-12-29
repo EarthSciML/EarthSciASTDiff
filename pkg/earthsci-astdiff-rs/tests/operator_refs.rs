@@ -375,6 +375,22 @@ fn reverse_sweep_through_stencil_nodes() {
     }
 }
 
+/// Sums inside referenced definitions through the arrays of their terms (spec
+/// §9.3): byte for byte the reference's goldens.
+#[test]
+fn reverse_sweep_through_sum_terms() {
+    let file = load("sum_terms_ref");
+    let sv = earthsci_astdiff::sysview(&file, None).unwrap();
+    for (wrt, tag) in [(Wrt::States, ""), (Wrt::Parameters, ".parameters")] {
+        let (doc, _) = earthsci_astdiff::vjp_document_view(&sv, wrt, &Default::default()).unwrap();
+        assert_eq!(
+            stable_json(&doc),
+            golden(&format!("sum_terms_ref{tag}.vjp.evaldoc.json")),
+            "{tag}"
+        );
+    }
+}
+
 #[test]
 fn reverse_sweep_projected_regions() {
     let file = earthsci_ast::load_path(root().join("tests/support/projected_stencil.esm")).unwrap();

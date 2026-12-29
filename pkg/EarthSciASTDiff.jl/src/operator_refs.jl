@@ -210,6 +210,7 @@ function _def!(L::RefLayer, name::AbstractString)::_DefInfo
     end
     m = match(_DERIVED_NAME, name)
     m === nothing && (d = _stencil_def!(L, name)) !== nothing && return d
+    m === nothing && (d = _summed_from_name!(L, name)) !== nothing && return d
     m === nothing && throw(
         BandError("operator reference to `$name`, which the system does not define")
     )
@@ -747,10 +748,9 @@ function _def_bands!(L::RefLayer, D::_DefInfo, sk, p::String, co::Bool)::Vector{
     body = _specialized(D, sk)
     ctx = _def_ctx(L, D, sk)
     ext = D.rank == 0 ? Int[] : _body_extents(body, ctx)[1]
-    # a scalar body's sites: its value parameters index like names; an array
-    # body's (or one reached from another definition's sites) reads none
-    ip = D.rank == 0 ? Set{String}(D.value) : nothing
-    raw = _with_index_params(ip) do
+    # D's value parameters index like names here: at a use, where they are
+    # bound, a column that still reads a value is made one-hot
+    raw = _with_index_params(Set{String}(D.value)) do
         _ref_bands(body, p, ctx, ext, co)
     end
     bs = Band[normalize_band(b) for b in merge_bands(raw)]
@@ -1055,12 +1055,11 @@ function _with_scope(b::Band, P::_Pseudo)
     )
 end
 
-# A band whose column reads a value at the use (a scalar definition's
-# parameter bound to data) made one-hot (`_one_hot`).
+# A band whose column reads a value at the use (a definition's parameter bound
+# to data) made one-hot (`_one_hot`).
 function _one_hot_band(b::Band, v::String, ctx::Ctx)
-    b.coef === nothing && return b
-    cidx, coef, contracted = _one_hot(b.cidx, b.coef, b.contracted, b.ridx, v, ctx)
-    return _rebuild(b; cidx = cidx, coef = coef, contracted = contracted)
+    cidx, coef, contracted = _one_hot(b.cidx, something(b.coef, _ONE), b.contracted, b.ridx, v, ctx)
+    return _rebuild(b; cidx = cidx, coef = b.coef === nothing ? nothing : coef, contracted = contracted)
 end
 
 # A band with every placeholder read back as its reference: a read

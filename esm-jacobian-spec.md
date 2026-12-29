@@ -844,7 +844,11 @@ the document does not hold.
   shape and band k at another are different definitions (a band empty at one
   extent shifts the numbering, and a structural literal may reach a
   coefficient), so a definition used at several binding shapes is supported:
-  it has derived definitions for each, and no two of them share a name. A use reads the array as an intermediate: the bands of the
+  it has derived definitions for each, and no two of them share a name. As for a
+  scalar definition, D's value parameters are index names while its bands are
+  read: a field read at an index the use binds to a number, `f[k, n]` at
+  `n = 3`, is the column `(k, 3)` there, with no loop over that axis, and a
+  column that reads a value once bound is lifted one-hot (§3.2). A use reads the array as an intermediate: the bands of the
   enclosing expression with respect to that array (whose columns are its
   cells) are composed with its own bands bound to the use's arguments and
   composed with the arguments' bands — inner row names read the outer
@@ -3176,6 +3180,84 @@ that holds it. A guard, a zero cotangent and a NaN are treated exactly as
 between any two nodes. A system with no such reference is unchanged, and so
 is its document. The documents of §9.2, §9.4 and §9.7 do not use stencil
 nodes.
+
+**Sum terms.** A sum `Σ w·g` whose weights `w` read no column and whose part
+`g` reads one at several points has one band per read, each with the whole of
+`w`: its cotangent would be summed over the weights once per read. The
+document is that of the system with `g` stored, so that this weighted sum is
+`g`'s cotangent, computed once, and each read takes its share from it. After
+the stencil nodes are stored, each source equation other than an `ic` one is
+walked from the root, through the operands of every operator, the bodies of
+`faq` nodes and the branches of `ifelse`, but not into a reference's bindings.
+At a `faq` whose ⊕ is `+` and whose `⊗` is `*` (`reduce` `"+"`, `semiring`
+`sum_product`, or neither):
+
+- *The part.* From the summand, go to the one operand that reads a column
+  while the node is `*`, `+` or `-` with exactly one such operand, or `/` with
+  it in the numerator; and to the body while the node is itself a sum of this
+  kind with no output index. The part `g` is where this stops. "Reads a
+  column" is: depends on a target of the pass through the observed (on the
+  `forcing` axis, a target itself not included).
+- *Its indices.* `i = (i_1, …, i_n)`, the names of the enclosing `faq` nodes
+  that occur free in `g`, in the order they are bound: an outer `faq` first;
+  within one its output names, then its other range names in code-point
+  order.
+- *Its reads.* The distinct reads of a column in `g` (a name, or `index(C, …)`
+  by its canonical JSON), those inside a scalar definition it references taken
+  at the reference's arguments. There are `r` of them.
+
+The sum is written through the array of its terms when all of these hold:
+
+1. `n ≥ 1`, `r ≥ 2`, and every index of `g` has a static range (an interval of
+   integers or an index set). `g` reads no column array as a whole.
+2. No index of `g` selects points: none occurs in the filter of an enclosing
+   `faq`, in the condition of an enclosing `ifelse`, or among the names of an
+   enclosing `faq` with a `join`; and none is bound again inside `g`. The
+   filter of the sum, and of each sum passed on the way to `g`, reads no
+   column. So `g` is evaluated at no point where the source does not
+   evaluate it.
+3. *Work.* With `c` the cells of the array (the product of `g`'s extents) and
+   `p` the product of the extents of the enclosing names with a static range
+   that do not select points: `r·c < (r - 1)·p`. The left side is what the
+   reads of the array's cotangent cost, the right side the repeated sums it
+   saves.
+4. *Memory.* `c` is at most 8 times the cells of the column arrays `g` reads,
+   counted once each (a scalar is one cell). The arrays this rule adds
+   therefore hold at most 8 times the arrays each one reads.
+
+Otherwise the walk goes on into the body, and the sum is differentiated as it
+is written. The array is an observed with the `jcax<size>` index sets (§8.1) of
+its extents as its shape, defined by
+`faq{ output_idx: i, ranges: i_d ∈ [1, hi_d - lo_d + 1], expr: g }` with
+`i_d ↦ i_d + (lo_d - 1)` where `lo_d ≠ 1`, and the sum reads
+`index(<observed>, i_1 - (lo_1 - 1), …)` in `g`'s place (`i + c`, `i - c`, or
+`i` alone, as the sign of the shift is).
+
+*In a definition.* A reference to an array definition D that reads no
+enclosing index, whose arguments that depend on a column are bare names, none
+at a structural parameter, is walked through D's body at its binding shape,
+with those parameters (`<p…>`, their tags as in `vjp_p` (§3.6), in D's order,
+joined by `,`) as the columns. When that writes a sum of D through its terms,
+two kinds of definitions are derived, each once: `D.terms<k>.<p…>@<shape>`,
+the `k`-th array of terms over the parameters of D it reads, and
+`D.summed.<p…>@<shape>`, D's body with the arrays read, each one more
+parameter `_s1`, `_s2`, … (after D's own, in the order met; `_` appended until
+clear of D's parameters and index names). A reference inside D's body is
+treated the same way, its arrays becoming parameters of D's. The equation
+reads `D.summed.<p…>@<shape>` at its own bindings and the arrays' observed,
+each defined by a reference to `D.terms<k>.<p…>@<shape>`. D itself is never
+expanded.
+
+The observed is named `<P>.<X>_terms<n>`: `<P>.` is the component of the
+equation (absent in an unscoped source), `X` the definition whose reference
+the equation reads, or the equation's own variable, with every character other
+than a letter, a digit or `_` written `_`; `n` counts them per name; `_` is
+appended until clear of the system's names. One value (by canonical JSON) is one
+observed, wherever it is read. The new equations follow the source's in the
+order they are met. Everything else is then of that system, as for stencil
+nodes, and a system with no such sum is unchanged. The documents of §9.2,
+§9.4 and §9.7 do not use sum terms. The order of additions in a cotangent
+changes, so a value agrees with that of the document without them to rounding.
 
 **Adjoint terms.** A use node (§9.1) `x`, a reference to D with bindings
 `B`, lands on each column its arguments name: after the terms of the bands

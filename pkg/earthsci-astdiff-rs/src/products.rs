@@ -38,6 +38,7 @@ use crate::recurrence::{
 use crate::second_order::{axis_pair, check_closed_col2, coef_bands, JacEntry2};
 use crate::stencil_nodes::stencil_view;
 use crate::steps::{steps_direct, steps_direct_row, steps_setup, Steps};
+use crate::sum_terms::sum_view;
 use crate::system::{ctx_of, is_derivative, lhs_state, observed_defs, view_states, SysView};
 
 type R<T> = Result<T, BandError>;
@@ -2065,6 +2066,13 @@ pub fn vjp_document_view(sv: &SysView, wrt: Wrt, opts: &ProductOptions) -> R<(Va
     }
     // each array definition with stencil nodes read through them (§9.3)
     let sw = stencil_view(sv, wrt, &ts, &info.obs, &info.ctx)?;
+    if let Some(sw) = &sw {
+        info = rec_info(sw)?;
+    }
+    let sv = sw.as_ref().unwrap_or(sv);
+    // the sums that read a column through an array of their terms
+    let ts = targets(sv, wrt, opts.forcing, &info.obs)?;
+    let sw = sum_view(sv, wrt, &ts, &info.obs, &info.ctx)?;
     if let Some(sw) = &sw {
         info = rec_info(sw)?;
     }

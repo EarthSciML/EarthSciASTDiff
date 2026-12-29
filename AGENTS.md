@@ -103,6 +103,12 @@ Julia source map (`pkg/EarthSciASTDiff.jl/src/`):
   share it. Selection is by the references and the authored body's structure
   alone; never add a case for a named operator (Rust `stencil_nodes.rs`;
   Python's loader expands references, so it has none)
+- `sum_terms.jl`    — sum terms (spec §9.3), after the stencil nodes: the part
+  of a sum's summand that reads a column at several points becomes an array
+  over the indices it uses (`D.terms<k>.<p…>@<shape>`, read by
+  `D.summed.<p…>@<shape>`), so the reverse sweep forms the weighted sum of the
+  cotangent once, not once per read. Selection is by the sum's structure and
+  the sizes the document gives (Rust `sum_terms.rs`, Python `sum_terms.py`)
 - `products.jl`    — product documents (spec §9): `Jv`, `Jᵀλ` and the
   second-order contraction as derived ESM documents EarthSciAST evaluates,
   built from the direct bands of a pass with a tangent / cotangent per

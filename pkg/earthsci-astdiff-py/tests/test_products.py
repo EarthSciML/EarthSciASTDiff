@@ -61,6 +61,8 @@ PRODUCT_AXES = (
     ("guarded_quotient", "states"),
     ("product_support_hoisted", "states"),
     ("product_reduction_scan", "states"),
+    ("sum_terms", "states"),
+    ("sum_terms", "parameters"),
 )
 
 

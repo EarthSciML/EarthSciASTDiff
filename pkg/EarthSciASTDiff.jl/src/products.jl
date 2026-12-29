@@ -1758,6 +1758,9 @@ end
     # each array definition with stencil nodes read through them (§9.3)
     sw = _stencil_view(sv, wrt, forcing, info)
     sw === sv || ((sv, info) = (sw, _rec_info(sw)))
+    # the sums that read a column through an array of their terms
+    sw = _sum_view(sv, wrt, forcing, info)
+    sw === sv || ((sv, info) = (sw, _rec_info(sw)))
     return _vjp_document(sv, _product_pass(sv, wrt, forcing, info; uses = true), forcing; cse = cse, cse_min_nodes = cse_min_nodes)
 end
 
