@@ -36,11 +36,11 @@ mutable struct _SumWalk
     L::RefLayer
     ctx::Ctx
     act::Set{String}
+    activity::IdDict{OpExpr, Bool}
     make::Any                               # (value, extents, the definition it is from) -> the name it is read by
 end
 
-# The indices bound around an expression, outermost first, and those a filter,
-# a join or a branch around it selects points by.
+# The indices bound around an expression, outermost first, and those a branch around it selects points by.
 struct _Around
     names::Vector{String}
     spec::Dict{String, Any}
@@ -55,12 +55,19 @@ function _around(a::_Around, e::OpExpr)
         spec[n] = get(something(e.ranges, Dict{String, Any}()), n, nothing)
     end
     gated = setdiff(a.gated, names)
-    e.join === nothing || union!(gated, names)
-    e.filter === nothing || union!(gated, free_variables(e.filter))
     return _Around(vcat(String[n for n in a.names if !(n in names)], names), spec, gated)
 end
 
-_reads_act(W::_SumWalk, e) = !isdisjoint(free_variables(e), W.act)
+# Cache by identity for both the walk and the descent through linear operands.
+function _reads_act(W::_SumWalk, e)::Bool
+    e isa OpExpr || return e isa VarExpr && e.name in W.act
+    return get!(W.activity, e) do
+        if e.int_var in W.act || !isdisjoint(_binders(e), W.act)
+            return !isdisjoint(free_variables(e), W.act)
+        end
+        e.wrt in W.act || any(c -> _reads_act(W, c), _native_children(e))
+    end
+end
 
 # The distinct reads of the names `act` in scalar expression `e`, those inside
 # the definitions it references at the reference's arguments: canonical JSON =>
@@ -122,10 +129,10 @@ function _sum_part(W::_SumWalk, e::ASTExpr, a::_Around)
     return e, a, identity
 end
 
-# Whether `e` is a `faq` that adds, under a filter that reads no column.
+# Whether `e` is a `faq` that adds, without a filter or join.
 _plain_sum(W::_SumWalk, e::OpExpr) = e.op == "faq" && e.expr_body !== nothing &&
     something(e.reduce, "+") == "+" && something(e.semiring, "sum_product") == "sum_product" &&
-    (e.filter === nothing || !_reads_act(W, e.filter))
+    e.filter === nothing && e.join === nothing
 
 # The array of the sum `e`'s terms and `e` with it read, or `nothing` where the
 # present form is kept (§9.3, the conditions).
@@ -186,13 +193,27 @@ function _lift_sums(W::_SumWalk, e::ASTExpr, a::_Around)
         return _ref_node(W.L, w.def, Dict{String, ASTExpr}(p => b[p] for p in _def!(W.L, w.def).params))
     end
     if e.op == "faq"
+        (e.filter === nothing && e.join === nothing) || return e
         x = _sum_terms(W, e, a)
         x === nothing || return x
         e.expr_body === nothing && return e
         return EarthSciAST.reconstruct(e; args = ASTExpr[], expr_body = _lift_sums(W, e.expr_body, _around(a, e)))
     elseif e.op == "ifelse"
+        # The same lower corner must witness every enclosing branch.
+        corner = Dict{String, Tuple{Int, Int}}()
+        for n in a.names
+            _static_range(a.spec[n], W.ctx) || return e
+            lo, hi = _range_of(a.spec[n], W.ctx)
+            lo <= hi || return e
+            corner[n] = (lo, lo)
+        end
+        truth = _uniform(e.args[1], corner)
+        truth === nothing && return e
         b = _Around(a.names, a.spec, union(a.gated, free_variables(e.args[1])))
-        return OpExpr("ifelse", ASTExpr[e.args[1], _lift_sums(W, e.args[2], b), _lift_sums(W, e.args[3], b)])
+        args = copy(e.args)
+        k = truth ? 2 : 3
+        args[k] = _lift_sums(W, args[k], b)
+        return OpExpr("ifelse", args)
     end
     return map_children(c -> _lift_sums(W, c, a), e)
 end
@@ -211,6 +232,7 @@ function _build_summed_def!(L::RefLayer, D::_DefInfo, sk, act::Vector{String})
     tag = join(_adjoint_param_tag.(act), ",") * "@" * _shape_tag(D, sk)
     taken = union(Set{String}(D.params), _index_names(body))
     terms = _SumTerm[]
+    made = Dict{String, String}()
     own = 0
     function make(value, ext, from)
         if from === nothing
@@ -220,12 +242,12 @@ function _build_summed_def!(L::RefLayer, D::_DefInfo, sk, act::Vector{String})
             _register_derived!(L, name, ps, value, "the terms of a sum of $(D.name) that read $(join(act, ", "))")
             value = _ref_node(L, name, _identity_bindings(ps))
         end
-        k = findfirst(t -> skey(t.value) == skey(value), terms)
-        k === nothing || return terms[k].param
-        push!(terms, _SumTerm(_fresh!(taken, "_s$(length(terms) + 1)", "_"), value, ext))
-        return terms[end].param
+        return get!(made, skey(value)) do
+            push!(terms, _SumTerm(_fresh!(taken, "_s$(length(terms) + 1)", "_"), value, ext))
+            terms[end].param
+        end
     end
-    W = _SumWalk(L, _def_ctx(L, D, sk), Set{String}(act), make)
+    W = _SumWalk(L, _def_ctx(L, D, sk), Set{String}(act), IdDict{OpExpr, Bool}(), make)
     out = _lift_sums(W, body, _no_around())
     isempty(terms) && return nothing
     name = "$(D.name).summed.$tag"
@@ -282,7 +304,7 @@ function _sum_view(sv::SysView, wrt::Symbol, forcing, info)
                     nm
                 end
             end
-            W = _SumWalk(L, info.ctx, active, make)
+            W = _SumWalk(L, info.ctx, active, IdDict{OpExpr, Bool}(), make)
             rhs = _lift_sums(W, eq.rhs, _no_around())
             rhs === eq.rhs || (equations[i] = EarthSciAST.Equation(eq.lhs, rhs; _comment = eq._comment))
         end

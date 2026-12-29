@@ -4,6 +4,7 @@
 //! computes the weighted sum of the cotangent once and not once per read.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -13,7 +14,7 @@ use indexmap::IndexMap;
 
 use crate::bands::{BandError, Ctx};
 use crate::emit::lhs_subject;
-use crate::hashcons::map_children_shared;
+use crate::hashcons::{map_children_shared, WeakRef};
 use crate::helpers::{free_vars, op, ser_expr, skey};
 use crate::inline::binders;
 use crate::jacobian::Wrt;
@@ -52,7 +53,7 @@ pub(crate) struct Summed {
 const TERM_CELLS: i64 = 8;
 
 /// The indices bound around an expression, outermost first, and those a
-/// filter, a join or a branch around it selects points by.
+/// branch around it selects points by.
 #[derive(Clone, Default)]
 struct Around {
     names: Vec<String>,
@@ -79,12 +80,6 @@ impl Around {
         }
         let mut gated: HashSet<String> = self.gated.clone();
         gated.retain(|g| !names.contains(g));
-        if n.join.is_some() {
-            gated.extend(names.iter().cloned());
-        }
-        if let Some(f) = &n.filter {
-            gated.extend(free_vars(f));
-        }
         let mut all: Vec<String> = self.names.clone();
         all.retain(|n| !names.contains(n));
         all.extend(names);
@@ -114,6 +109,7 @@ struct Walk<'a> {
     l: &'a RefLayer,
     ctx: &'a Ctx,
     act: HashSet<String>,
+    activity: RefCell<HashMap<WeakRef, bool>>,
 }
 
 fn reads_any(e: &Expr, act: &HashSet<String>) -> bool {
@@ -209,16 +205,33 @@ fn with_body(n: &ExpressionNode, x: Expr) -> Expr {
 
 impl Walk<'_> {
     fn reads_act(&self, e: &Expr) -> bool {
-        reads_any(e, &self.act)
+        let Expr::Operator(n) = e else {
+            return matches!(e, Expr::Variable(v) if self.act.contains(v));
+        };
+        let key = WeakRef::of(n);
+        if let Some(&active) = self.activity.borrow().get(&key) {
+            return active;
+        }
+        let active = if n.int_var.as_ref().is_some_and(|v| self.act.contains(v))
+            || binders(n).iter().any(|v| self.act.contains(v))
+        {
+            reads_any(e, &self.act)
+        } else {
+            n.wrt.as_ref().is_some_and(|v| self.act.contains(v))
+                || children(n).into_iter().any(|c| self.reads_act(c))
+        };
+        self.activity.borrow_mut().insert(key, active);
+        active
     }
 
-    /// Whether `n` is a `faq` that adds, under a filter that reads no column.
+    /// Whether `n` is a `faq` that adds, without a filter or join.
     fn plain_sum(&self, n: &ExpressionNode) -> bool {
         n.op == "faq"
             && n.expr.is_some()
             && n.reduce.as_deref().unwrap_or("+") == "+"
             && n.semiring.as_deref().unwrap_or("sum_product") == "sum_product"
-            && !n.filter.as_ref().is_some_and(|f| self.reads_act(f))
+            && n.filter.is_none()
+            && n.join.is_none()
     }
 
     /// The operand of `n` the part of the summand is in: `n` is linear in it,
@@ -346,6 +359,9 @@ impl Walk<'_> {
             return Ok(self.lift_ref(e, a, make)?.unwrap_or_else(|| e.clone()));
         }
         if n.op == "faq" {
+            if n.filter.is_some() || n.join.is_some() {
+                return Ok(e.clone());
+            }
             if let Some(x) = self.sum_terms(n, a, make)? {
                 return Ok(x);
             }
@@ -355,13 +371,26 @@ impl Walk<'_> {
             return Ok(with_body(n, self.lift(body, &a.within(n), make)?));
         }
         if n.op == "ifelse" && n.args.len() == 3 {
+            // The same lower corner must witness every enclosing branch.
+            let mut corner = BTreeMap::new();
+            for name in &a.names {
+                let Some((lo, hi)) = a.range(name, self.ctx) else {
+                    return Ok(e.clone());
+                };
+                if lo > hi {
+                    return Ok(e.clone());
+                }
+                corner.insert(name.clone(), (lo, lo));
+            }
+            let Some(truth) = crate::clip::uniform(&n.args[0], &corner) else {
+                return Ok(e.clone());
+            };
             let mut b = a.clone();
             b.gated.extend(free_vars(&n.args[0]));
-            let (x, y) = (
-                self.lift(&n.args[1], &b, make)?,
-                self.lift(&n.args[2], &b, make)?,
-            );
-            return Ok(op("ifelse", vec![n.args[0].clone(), x, y]));
+            let mut args = n.args.clone();
+            let k = if truth { 1 } else { 2 };
+            args[k] = self.lift(&n.args[k], &b, make)?;
+            return Ok(op("ifelse", args));
         }
         let mut err = None;
         let out = map_children_shared(e, &mut |c| match self.lift(c, a, make) {
@@ -423,6 +452,7 @@ fn build_summed_def(l: &RefLayer, d: &DefInfo, sk: &ShapeKey, act: &[String]) ->
     let mut taken = index_names(&body);
     taken.extend(d.params.iter().cloned());
     let mut terms: Vec<SumTerm> = Vec::new();
+    let mut made: HashMap<String, String> = HashMap::new();
     let mut own = 0;
     let mut make = |mut value: Expr, ext: Vec<i64>, from: Option<&str>| -> R<String> {
         if from.is_none() {
@@ -438,10 +468,11 @@ fn build_summed_def(l: &RefLayer, d: &DefInfo, sk: &ShapeKey, act: &[String]) ->
             value = l.ref_expr(&name, &ps);
         }
         let key = skey(&value);
-        if let Some(t) = terms.iter().find(|t| skey(&t.value) == key) {
-            return Ok(t.param.clone());
+        if let Some(param) = made.get(&key) {
+            return Ok(param.clone());
         }
         let param = fresh(&mut taken, &format!("_s{}", terms.len() + 1), "_");
+        made.insert(key, param.clone());
         terms.push(SumTerm {
             param: param.clone(),
             value,
@@ -454,6 +485,7 @@ fn build_summed_def(l: &RefLayer, d: &DefInfo, sk: &ShapeKey, act: &[String]) ->
     let w = Walk {
         l,
         ctx: &ctx,
+        activity: RefCell::default(),
         act: act.iter().cloned().collect(),
     };
     let out = w.lift(&body, &Around::default(), &mut make)?;
@@ -543,8 +575,10 @@ pub(crate) fn sum_view<'a>(
             l: &layer,
             ctx,
             act,
+            activity: RefCell::default(),
         };
         for eq in equations.iter_mut().filter(|eq| !is_ic(eq)) {
+            w.activity.borrow_mut().clear();
             let lhs = ser_expr(&eq.lhs);
             let subject = lhs_subject(&lhs).unwrap_or_default();
             let (scope, own) = subject.split_at(subject.rfind('.').map_or(0, |i| i + 1));

@@ -436,3 +436,12 @@ fn reverse_sweep_array_definition_inside_a_node() {
     assert!(ops.contains_key("through.swept@8.vjp__n1@7"));
     assert!(!ops.keys().any(|k| k.starts_with("ends.on@")));
 }
+
+#[test]
+fn guarded_sum_terms() {
+    let file = earthsci_ast::load_path(root().join("tests/support/guarded_sum.esm")).unwrap();
+    let sv = earthsci_astdiff::sysview(&file, None).unwrap();
+    let (doc, _) =
+        earthsci_astdiff::vjp_document_view(&sv, Wrt::States, &Default::default()).unwrap();
+    assert!(!stable_json(&doc["models"]["VjpEval"]["variables"]).contains("_terms"));
+}

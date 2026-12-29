@@ -662,6 +662,9 @@ end
 @testset "sum terms: which sums, and their definitions" begin
     ops(d, io) = get(d["models"][io.model], "operators", Dict())
     cots(d, io) = sort!([String(k) for k in keys(d["models"][io.model]["variables"]) if occursin(r"^_vbar_.*_terms\d+$", k)])
+    guarded = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "support", "guarded_sum.esm"))
+    doc, io = vjp_document(guarded)
+    @test isempty(cots(doc, io))
     doc, io = vjp_document(fixture("sum_terms.esm"))
     @test cots(doc, io) == ["_vbar_$(v)_terms1" for v in ("a", "b", "d", "h")]
     doc, io = vjp_document(fixture("sum_terms_ref.esm"))
@@ -679,6 +682,25 @@ end
         @test_throws BandError EarthSciASTDiff._def!(sv.refs, "layer.summed.z@4x3")
         @test_throws BandError EarthSciASTDiff._def!(sv.refs, "interp.terms1.nope@6,6x4")
     end
+end
+
+@testset "sum terms: definition registration scales with the number of sums" begin
+    function registration(n)
+        sv = sysview(fixture("sum_terms_ref.esm"), "M")
+        EarthSciASTDiff._with_layer(sv.refs) do
+            outer = EarthSciASTDiff._def!(sv.refs, "outer")
+            ref, term = outer.body.expr_body.args
+            # Each local sum gets its own definition. Repeated nested references
+            # all pass the same additional parameter.
+            args = vcat(fill(term, n), ASTExpr[ref, ref])
+            outer.body = EarthSciAST.reconstruct(outer.body; expr_body = OpExpr("+", args))
+            d = EarthSciASTDiff._def!(sv.refs, "outer.summed.v@6,6x4")
+            return count(p -> startswith(p, "_s"), d.params)
+        end
+    end
+    @test registration(4) == 5
+    small = @allocated registration(16)
+    @test (@allocated registration(64)) < 7 * small
 end
 
 @testset "stencil nodes: scalar parameters against the forward product" begin

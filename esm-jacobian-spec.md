@@ -3187,8 +3187,12 @@ nodes.
 document is that of the system with `g` stored, so that this weighted sum is
 `g`'s cotangent, computed once, and each read takes its share from it. After
 the stencil nodes are stored, each source equation other than an `ic` one is
-walked from the root, through the operands of every operator, the bodies of
-`faq` nodes and the branches of `ifelse`, but not into a reference's bindings.
+walked from the root, through ordinary operands and unfiltered, unjoined
+`faq` bodies, skipping reference bindings. At an `ifelse`, walk only the
+branch selected at the lower bounds of all enclosing index ranges, and only
+when those ranges are static and nonempty and the guard can be decided
+there by the clipping rules. This gives nested guards a common point at
+which the source evaluates the branch.
 At a `faq` whose ⊕ is `+` and whose `⊗` is `*` (`reduce` `"+"`, `semiring`
 `sum_product`, or neither):
 
@@ -3210,15 +3214,13 @@ The sum is written through the array of its terms when all of these hold:
 
 1. `n ≥ 1`, `r ≥ 2`, and every index of `g` has a static range (an interval of
    integers or an index set). `g` reads no column array as a whole.
-2. No index of `g` selects points: none occurs in the filter of an enclosing
-   `faq`, in the condition of an enclosing `ifelse`, or among the names of an
-   enclosing `faq` with a `join`; and none is bound again inside `g`. The
-   filter of the sum, and of each sum passed on the way to `g`, reads no
-   column. So `g` is evaluated at no point where the source does not
-   evaluate it.
+2. No index of `g` occurs in an enclosing branch condition or is bound
+   again inside `g`. Stop the descent to `g` before any filtered or joined
+   sum, keeping its selection inside the term. Thus the branch witness
+   applies to every cell of the terms array.
 3. *Work.* With `c` the cells of the array (the product of `g`'s extents) and
    `p` the product of the extents of the enclosing names with a static range
-   that do not select points: `r·c < (r - 1)·p`. The left side is what the
+   that do not occur in enclosing branch conditions: `r·c < (r - 1)·p`. The left side is what the
    reads of the array's cotangent cost, the right side the repeated sums it
    saves.
 4. *Memory.* `c` is at most 8 times the cells of the column arrays `g` reads,

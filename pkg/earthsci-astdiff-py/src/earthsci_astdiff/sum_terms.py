@@ -22,6 +22,7 @@ from earthsci_ast.esm_types import Equation, ExprNode, ModelVariable
 from earthsci_ast.expression import map_children
 
 from .bands import Ctx, _bound_names, _range_of
+from .clip import _uniform
 from .emit import _lhs_subject
 from .expr_helpers import op, ser_expr, skey
 from .inline import binders, subst_free
@@ -36,7 +37,7 @@ TERM_CELLS = 8
 @dataclass
 class _Around:
     """The indices bound around an expression, outermost first, and those a
-    filter, a join or a branch around it selects points by."""
+    branch around it selects points by."""
 
     names: list[str] = field(default_factory=list)
     spec: dict = field(default_factory=dict)
@@ -47,10 +48,6 @@ class _Around:
         names += [n for n in binders(e) if n not in names]
         spec = {**self.spec, **{n: (e.ranges or {}).get(n) for n in names}}
         gated = self.gated - set(names)
-        if e.join is not None:
-            gated |= set(names)
-        if e.filter is not None:
-            gated |= free_vars(e.filter)
         return _Around([n for n in self.names if n not in names] + names, spec, gated)
 
     def range(self, n: str, ctx: Ctx) -> tuple[int, int] | None:
@@ -102,19 +99,36 @@ class _Walk:
     ctx: Ctx
     act: set[str]
     make: object
+    activity: dict[int, bool] = field(default_factory=dict)
 
     def reads_act(self, e) -> bool:
-        return not self.act.isdisjoint(free_vars(e))
+        if not isinstance(e, ExprNode):
+            return isinstance(e, str) and e in self.act
+        key = id(e)
+        if key not in self.activity:
+            if getattr(e, "int_var", None) in self.act or not self.act.isdisjoint(binders(e)):
+                active = not self.act.isdisjoint(free_vars(e))
+            else:
+                active = e.wrt in self.act
+
+                def visit(c):
+                    nonlocal active
+                    active = active or self.reads_act(c)
+                    return c
+
+                map_children(e, visit)
+            self.activity[key] = active
+        return self.activity[key]
 
     def plain_sum(self, e: ExprNode) -> bool:
-        """Whether ``e`` is a ``faq`` that adds, under a filter that reads no
-        column."""
+        """Whether ``e`` is a ``faq`` that adds, without a filter or join."""
         return (
             e.op == "faq"
             and e.expr is not None
             and (e.reduce or "+") == "+"
             and (e.semiring or "sum_product") == "sum_product"
-            and (e.filter is None or not self.reads_act(e.filter))
+            and e.filter is None
+            and e.join is None
         )
 
     def part(self, e, a: _Around):
@@ -176,13 +190,28 @@ class _Walk:
         if not isinstance(e, ExprNode) or not self.reads_act(e):
             return e
         if e.op == "faq":
+            if e.filter is not None or e.join is not None:
+                return e
             x = self.sum_terms(e, a)
             if x is not None or e.expr is None:
                 return e if x is None else x
             return replace(e, args=[], expr=self.lift(e.expr, a.within(e)))
         if e.op == "ifelse":
+            # The same lower corner must witness every enclosing branch.
+            corner = {}
+            for n in a.names:
+                bounds = a.range(n, self.ctx)
+                if bounds is None or not _size(bounds):
+                    return e
+                corner[n] = (bounds[0], bounds[0])
+            truth = _uniform(e.args[0], corner)
+            if truth is None:
+                return e
             b = _Around(a.names, a.spec, a.gated | free_vars(e.args[0]))
-            return op("ifelse", e.args[0], self.lift(e.args[1], b), self.lift(e.args[2], b))
+            args = list(e.args)
+            k = 1 if truth else 2
+            args[k] = self.lift(args[k], b)
+            return replace(e, args=args)
         return map_children(e, lambda c: self.lift(c, a))
 
 
