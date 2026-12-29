@@ -665,6 +665,13 @@ end
     guarded = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "support", "guarded_sum.esm"))
     doc, io = vjp_document(guarded)
     @test isempty(cots(doc, io))
+    # the branch no row reaches keeps its sum, the one row 1 reaches does not
+    nested = EarthSciAST.load_path(joinpath(_PRODUCT_DIR, "..", "support", "nested_guards.esm"))
+    doc, io = vjp_document(nested)
+    @test cots(doc, io) == ["_vbar_q_terms1"]
+    u = Dict("q[$i]" => -1.0 for i in 1:4)
+    g = _eval_product(doc, io.model, u, Dict("$(io.lam["q"])[$i]" => 1.0 for i in 1:4), 0.0; compiler = :native)
+    @test [g("$(io.vjp["q"])[$i]") for i in 1:4] ≈ [-9.0, -18.0, -18.0, -9.0]
     doc, io = vjp_document(fixture("sum_terms.esm"))
     @test cots(doc, io) == ["_vbar_$(v)_terms1" for v in ("a", "b", "d", "h")]
     doc, io = vjp_document(fixture("sum_terms_ref.esm"))

@@ -439,9 +439,20 @@ fn reverse_sweep_array_definition_inside_a_node() {
 
 #[test]
 fn guarded_sum_terms() {
-    let file = earthsci_ast::load_path(root().join("tests/support/guarded_sum.esm")).unwrap();
-    let sv = earthsci_astdiff::sysview(&file, None).unwrap();
-    let (doc, _) =
-        earthsci_astdiff::vjp_document_view(&sv, Wrt::States, &Default::default()).unwrap();
-    assert!(!stable_json(&doc["models"]["VjpEval"]["variables"]).contains("_terms"));
+    // under nested guards, only the branch some row reaches gets an array
+    for (name, arrays) in [
+        ("guarded_sum", &[][..]),
+        ("nested_guards", &["_vbar_q_terms1"]),
+    ] {
+        let path = root().join(format!("tests/support/{name}.esm"));
+        let file = earthsci_ast::load_path(path).unwrap();
+        let sv = earthsci_astdiff::sysview(&file, None).unwrap();
+        let (doc, _) =
+            earthsci_astdiff::vjp_document_view(&sv, Wrt::States, &Default::default()).unwrap();
+        let variables = doc["models"]["VjpEval"]["variables"].as_object().unwrap();
+        let found: Vec<&String> = (variables.keys())
+            .filter(|v| v.starts_with("_vbar_") && v.contains("_terms"))
+            .collect();
+        assert_eq!(found, arrays, "{name}");
+    }
 }

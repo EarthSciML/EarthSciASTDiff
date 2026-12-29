@@ -754,6 +754,19 @@ def test_guarded_sum_terms(filtered):
     assert all(val(_doc_cell(io["vjp"], c)) == 0.0 for c in cells)
 
 
+def test_sum_terms_under_nested_guards():
+    file = ea.load_path(REPO_ROOT / "tests/support/nested_guards.esm")
+    doc, io = vjp_document(file)
+    # the branch no row reaches keeps its sum, the one row 1 reaches does not
+    variables = doc["models"][io["model"]]["variables"]
+    assert [v for v in variables if v.startswith("_vbar_") and "_terms" in v] == ["_vbar_q_terms1"]
+    cells = [f"q[{i}]" for i in range(1, 5)]
+    inputs = {_doc_cell(io["lam"], c): 1.0 for c in cells}
+    val = _eval_product(doc, io["model"], dict.fromkeys(cells, -1.0), inputs, 0.0)
+    got = [val(_doc_cell(io["vjp"], c)) for c in cells]
+    assert got == pytest.approx([-9.0, -18.0, -18.0, -9.0])
+
+
 def test_sum_terms_linear_walk(monkeypatch):
     from earthsci_astdiff import recurrence, sum_terms
     from earthsci_astdiff.expr_helpers import op
