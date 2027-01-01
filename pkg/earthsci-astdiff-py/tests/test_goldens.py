@@ -33,6 +33,7 @@ GOLDEN_NAMES = (
     "narrow_step_bypassed",
     "narrow_step_shared",
     "product_reduction_scan",
+    "scalar_broadcast",
 )
 
 
@@ -68,6 +69,8 @@ AXIS_GOLDENS = (
     ("forcing_bracket", "forcing"),
     ("forcing_bracket", "parameters"),
     ("recurrence_sweep", "parameters"),
+    ("scalar_broadcast", "parameters"),
+    ("scalar_broadcast", "time"),
 )
 TIME_NAMES = tuple(n for n, w in AXIS_GOLDENS if w == "time")
 # Time-dependent fixtures pinned on other axes only (no `.time.*` goldens).

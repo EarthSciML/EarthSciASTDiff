@@ -477,6 +477,7 @@ function _bands_array!(
     )
     if e isa VarExpr
         e.name == v || return out
+        is_array(ctx, v) || return _broadcast_bands!(out, e, v, ctx, shape_u, scale, co)
         names = ["_r$k" for k in 1:length(shape_u)]           # identity band
         org = get(ctx.origins, v, nothing)
         push!(
@@ -504,9 +505,7 @@ function _bands_array!(
         _bands_array!(out, e.args[1], v, ctx, shape_u, vcat(scale, [lit(-1)]), co)
     elseif o == "*"
         arr = [x for x in e.args if is_array_expr(x, ctx)]
-        isempty(arr) && throw(
-            BandError("elementwise product of 0 array-valued factors at array level; wrap in a faq node")
-        )
+        isempty(arr) && return _broadcast_bands!(out, e, v, ctx, shape_u, scale, co)
         if length(arr) == 1
             sc = [x for x in e.args if !is_array_expr(x, ctx)]
             if !any(x -> occurs_var(x, v), sc)
@@ -541,6 +540,14 @@ function _bands_array!(
             _scalar_bands!(out, e, v, ctx, [(1, n) for n in shape_u], names, scale, co)
         end
     end
+    return out
+end
+
+# A scalar term `e` of an array-level expression, the same value in every
+# cell (spec §3.5): each of its sites is one band over the whole of `shape_u`
+# whose column reads no row index, a scalar's `cidx` being empty.
+function _broadcast_bands!(out, e::ASTExpr, v::String, ctx::Ctx, shape_u, scale, co::Bool)
+    _scalar_bands!(out, e, v, ctx, [(1, n) for n in shape_u], _cell_names(e, shape_u, scale), scale, co)
     return out
 end
 
@@ -633,6 +640,14 @@ end
 # guard.
 function _bands_faq!(out, e::OpExpr, v::String, ctx::Ctx, shape_u, scale, co::Bool)
     eoidx = something(e.output_idx, Any[])
+    if isempty(eoidx) && !isempty(shape_u)
+        # a scalar sum, the same value in every cell: its bands on every row
+        sub = Band[]
+        _bands_faq_named!(sub, e, String[], v, ctx, Int[], scale, co)
+        names = Union{String, Int}[_cell_names(e, shape_u, scale)...]
+        append!(out, Band[_rebuild(b; rows = [(1, n) for n in shape_u], ridx = names) for b in sub])
+        return
+    end
     single = _singleton_dims(eoidx)
     any(single) || return _bands_faq_named!(
         out, e, String[String(x) for x in eoidx], v, ctx, shape_u, scale, co
@@ -879,7 +894,7 @@ function _bands_makearray!(out, e::OpExpr, v::String, ctx::Ctx, scale, co::Bool)
             # ORIGIN is the value range's start — NOT the band's own row
             # start, which for a region-clipped sub-band (clip.jl) sits past
             # the origin. Singletons are pinned.
-            origins = if frame isa OpExpr && frame.op == "faq"
+            origins = if frame isa OpExpr && frame.op == "faq" && val_rank > 0
                 vr = frame.ranges === nothing ? Dict{String, Any}() : frame.ranges
                 Int[
                     n isa AbstractString && haskey(vr, n) ? _range_of(vr[n], ctx)[1] : 1
@@ -954,6 +969,7 @@ function _push_index(e::ASTExpr, idx::Vector{ASTExpr}, ctx::Ctx, at = _ -> nothi
     elseif e isa OpExpr
         _scalar_read(e, ctx) && return e
         if e.op == "faq"
+            isempty(something(e.output_idx, Any[])) && return e     # a scalar sum
             ix = at(e)
             return _faq_at(e, ix === nothing ? idx : ix, ctx)
         end

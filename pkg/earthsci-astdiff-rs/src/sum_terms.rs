@@ -346,6 +346,22 @@ impl Walk<'_> {
         Ok(Some(with_body(n, self.put(body, op("index", read)))))
     }
 
+    /// Share a broadcast reduction outside index binders and branches.
+    fn lift_broadcasts(&self, e: &Expr, make: &mut Make) -> R<Expr> {
+        let Expr::Operator(n) = e else {
+            return Ok(e.clone());
+        };
+        match n.op.as_str() {
+            "faq" if n.output_idx.as_ref().is_none_or(Vec::is_empty) => {
+                Ok(Expr::Variable(make(e.clone(), Vec::new(), None)?))
+            }
+            "+" | "-" | "*" | "/" | "^" | "neg" | "makearray" => {
+                crate::bands::try_map_children(e, &mut |c| self.lift_broadcasts(c, make))
+            }
+            _ => Ok(e.clone()),
+        }
+    }
+
     /// `e` with the sums inside it written through their terms' arrays; a
     /// reference's arguments are left as they are.
     fn lift(&self, e: &Expr, a: &Around, make: &mut Make) -> R<Expr> {
@@ -551,6 +567,7 @@ pub(crate) fn sum_view<'a>(
     targets: &[String],
     obs: &HashMap<String, Expr>,
     ctx: &Ctx,
+    reverse: bool,
 ) -> R<Option<SysView<'a>>> {
     let mut act: HashSet<String> = (active_names(targets, obs).into_iter())
         .map(String::from)
@@ -601,7 +618,12 @@ pub(crate) fn sum_view<'a>(
                 made.insert(key, nm.clone());
                 Ok(nm)
             };
-            eq.rhs = w.lift(&eq.rhs, &Around::default(), &mut make)?;
+            if ctx.shapes.get(subject).is_some_and(|s| !s.is_empty()) {
+                eq.rhs = w.lift_broadcasts(&eq.rhs, &mut make)?;
+            }
+            if reverse {
+                eq.rhs = w.lift(&eq.rhs, &Around::default(), &mut make)?;
+            }
         }
         if extra.is_empty() {
             return Ok(None);

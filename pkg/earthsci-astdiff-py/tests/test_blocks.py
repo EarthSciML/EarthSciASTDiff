@@ -36,6 +36,7 @@ NAMES = (
     "narrow_step",
     "narrow_step_bypassed",
     "narrow_step_shared",
+    "scalar_broadcast",
 )
 
 
@@ -66,6 +67,8 @@ AXIS_GOLDENS = (
     ("forcing_bracket", "forcing"),
     ("forcing_bracket", "parameters"),
     ("recurrence_sweep", "parameters"),
+    ("scalar_broadcast", "parameters"),
+    ("scalar_broadcast", "time"),
 )
 
 

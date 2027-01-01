@@ -60,7 +60,7 @@ end
 @testset "structure-only entries: other axes" begin
     for (name, wrt) in (
             ("tgrad_photolysis", :time), ("tgrad_named_steps", :time), ("tgrad_surface", :time), ("forcing_bracket", :forcing),
-            ("forcing_bracket", :parameters),
+            ("forcing_bracket", :parameters), ("scalar_broadcast", :parameters), ("scalar_broadcast", :time),
         )
         sv = _so_view(name)
         full = jacobian_bands(sv; wrt = wrt)

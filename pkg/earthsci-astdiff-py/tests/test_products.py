@@ -9,6 +9,7 @@ evaldoc_test.jl."""
 
 import json
 import math
+from dataclasses import replace
 
 import earthsci_ast as ea
 import pytest
@@ -28,6 +29,7 @@ from earthsci_astdiff import (
     vjp_document,
 )
 from earthsci_astdiff.emit import _evaluation_document
+from earthsci_astdiff.expr_helpers import op
 from earthsci_astdiff.system import lhs_state
 from test_goldens import AXIS_GOLDENS, GOLDEN_NAMES
 from test_second_order import SECOND_ORDER
@@ -65,6 +67,9 @@ PRODUCT_AXES = (
     ("product_reduction_scan", "states"),
     ("sum_terms", "states"),
     ("sum_terms", "parameters"),
+    ("scalar_broadcast", "states"),
+    ("scalar_broadcast", "parameters"),
+    ("scalar_broadcast", "time"),
 )
 
 
@@ -181,6 +186,44 @@ def test_evaldoc_element_derivative_lhs_refused():
 
 
 # ── product documents: goldens ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("build", [jvp_document, vjp_document])
+@pytest.mark.parametrize("wrt", ["states", "parameters"])
+def test_scalar_broadcast_linear_work(build, wrt, valid_dir):
+    # Only x grows (y stays at two). No FAQ loop nest may traverse x twice,
+    # whether the row and reduction ranges are in one FAQ or nested FAQs.
+    _, sv = _sv(valid_dir, "scalar_broadcast")
+    _check_linear_work(build(sv, wrt=wrt)[0])
+
+
+@pytest.mark.parametrize("build", [jvp_document, vjp_document])
+@pytest.mark.parametrize("variable", ["p", "z"])
+def test_broadcast_coefficient_and_negation(build, variable, valid_dir):
+    _, sv = _sv(valid_dir, "scalar_broadcast")
+    # Build neg after loading because the loader normalizes it to unary minus.
+    total = op("faq", output_idx=[], ranges={"i": {"from": "x"}}, expr=op("index", variable, "i"))
+    rhs = op("*", "z", total) if variable == "p" else op("+", "z", op("neg", total))
+    equations = [replace(eq, rhs=rhs) if lhs_state(eq) == "z" else eq for eq in sv.equations]
+    sv = replace(sv, equations=equations)
+    _check_linear_work(build(sv, wrt="states")[0])
+
+
+def _check_linear_work(doc):
+    def check(node, loops=0):
+        if isinstance(node, dict):
+            if node.get("op") == "faq":
+                for bounds in node["ranges"].values():
+                    if bounds == {"from": "x"} or (isinstance(bounds, list) and bounds[1] == 3):
+                        loops += 1
+                assert loops <= 1, node
+            for child in node.values():
+                check(child, loops)
+        elif isinstance(node, list):
+            for child in node:
+                check(child, loops)
+
+    check(doc["models"])
 
 
 @pytest.mark.parametrize("name,wrt", PRODUCT_AXES)
@@ -366,9 +409,13 @@ def test_form(valid_dir):
 
 
 def test_ifelse_guard_makes_every_reduced_name_occur(valid_dir):
-    # contracting_observed's third entry reads its contracted name only in
-    # its column index: Jᵀλ's body must still mention it
-    file = ea.load_path(str(valid_dir / "contracting_observed.esm"))
+    # Reverse the four columns in c's sum so a shifted gather cannot apply.
+    # The scatter reads k only in the column index, so its guard must mention k.
+    source = json.loads((valid_dir / "contracting_observed.esm").read_text())
+    equations = source["models"]["ContractingObserved"]["equations"]
+    c = next(eq["rhs"] for eq in equations if eq["lhs"] == "c")
+    c["args"][1]["expr"]["args"][2] = {"op": "-", "args": [5, "k"]}
+    file = ea.load_string(stable_json(source))
     doc, io = vjp_document(file)
     m = doc["models"][io["model"]]
     (rhs,) = [
@@ -376,7 +423,9 @@ def test_ifelse_guard_makes_every_reduced_name_occur(valid_dir):
         for eq in m["equations"]
         if isinstance(eq["lhs"], dict) and eq["lhs"]["args"] == [io["vjp"]["u"]]
     ]
-    assert '"ifelse"' in stable_json(rhs)
+    (scatter,) = [term for term in rhs["args"] if term["expr"]["op"] == "ifelse"]
+    (reduced,) = set(scatter["ranges"]) - set(scatter["output_idx"])
+    assert stable_json(reduced) in stable_json(scatter["expr"]["args"][0])
 
 
 def test_refusals(valid_dir):

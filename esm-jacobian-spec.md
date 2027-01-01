@@ -410,6 +410,15 @@ given by an integer extent, or a synthetic lift index set, §4.2): those
 align by position, which needs equal rank. A `faq`, `makearray`, `index` or
 operator reference indexes its operands itself and is read as written.
 
+**A scalar term of a whole-array expression is broadcast.** A term with no
+array result (`a`, `b*c`, `s/k`, `t`, a scalar observed or a scalar sum, a `faq`
+with an empty `output_idx`, in `D(u) = a - b*c + p*u`, or a whole right-hand
+side `q - r` of scalars) has the same value in every cell. A site in it is a
+band over every row, with the scalar rule's coefficient (§3.2), and its column
+has the indices the site is written with: none for a scalar, so `col_idx` is
+`[]` and every row reads that one column, and the contracted ones for a read
+under a scalar sum. Fixture: `scalar_broadcast.esm`.
+
 **Elementwise products and quotients can be read per cell.** Each array
 operand is indexed at the row's cell, aligned as above, and the scalar product
 or quotient rule (§3.2) applies. For example, `-(ray*u)/h` over one index set
@@ -3092,6 +3101,16 @@ branch slots. A subtree that reads an index bound by a loop around one of its
 occurrences, inside the coefficient (a term of an inner sum), stays inline at
 every occurrence: a hoisted observed has no value for that index.
 
+**Broadcast reductions.** Before forming the direct bands for a first-order
+product, lift a scalar `faq` broadcast on a whole-array right-hand
+side into a shared scalar observed. Even a sum with zero tangent can be
+a coefficient, as in `z * sum(p[i])` for state derivatives. Walk arithmetic
+operands (including unary negation) and
+`makearray` values, stopping at index binders and conditional branches.
+For `z + sum(p[i] * z[i])`, the forward sweep computes the sum's tangent
+once. The reverse sweep sums the row cotangents once before applying the
+sum's partials.
+
 This is reverse accumulation (forward accumulation for `Jv`): each node's
 cotangent is formed once, from its readers' bands and cotangents, so the
 document is about the size of the direct bands, a constant multiple of the
@@ -3322,7 +3341,12 @@ there; until it lands, `VjpEval` documents are correct but quadratic. (At
 the time of writing EarthSciAST.jl's native compiler refuses such a node
 outright, `compiler_refused_rule`, and its interpreter evaluates it.)
 
-**Gather form.** Most bands need no scatter at all: when every column
+**Gather form.** For a scalar row, use the contracted names and their
+ranges as the row box for the gather rule below, leaving the scalar
+cotangent unindexed. Thus a sum reading `p[i]` contributes directly at
+output index `i` without an equality filter over a second index.
+
+Most bands need no scatter at all: when every column
 index `e_{k,d}` is either a distinct row name `r_d` of the band, alone or
 shifted by an integer literal (`r_d`, `r_d + c`, `c + r_d`, `r_d - c`), or
 an integer literal `c_d`, the band has an index name, no `where` (`ω_k`)

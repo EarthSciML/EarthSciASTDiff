@@ -35,6 +35,7 @@ NAMES = (
     "narrow_step_bypassed",
     "narrow_step_shared",
     "faq_elementwise_alignment",
+    "scalar_broadcast",
 )
 
 
@@ -49,6 +50,8 @@ AXIS_VALUES = (
     ("forcing_bracket", "parameters", ""),
     ("forcing_bracket", "parameters", ".w0"),
     ("recurrence_sweep", "parameters", ""),
+    ("scalar_broadcast", "parameters", ""),
+    ("scalar_broadcast", "time", ""),
 )
 
 

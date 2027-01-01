@@ -1,0 +1,367 @@
+{
+  "esm": "2.0.0",
+  "metadata": {
+    "name": "ScalarBroadcast",
+    "description": "Scalar terms of whole-array right-hand sides (spec \u00a73.5): each has the same value in every cell, so its band covers every row and its column has the indices the scalar is written with, none for a scalar variable. They stand alone in a sum or difference, in products and quotients of scalars, as scalar observed, as `t`, as sums over an array, as the values of a makearray's regions, and beside no array at all.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    },
+    "y": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "Box": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "shape": [
+            "x"
+          ],
+          "default": 1.0,
+          "description": "reads scalars beside arrays"
+        },
+        "w": {
+          "type": "unknown",
+          "shape": [
+            "x",
+            "y"
+          ],
+          "default": 0.5,
+          "description": "reads scalars only"
+        },
+        "z": {
+          "type": "unknown",
+          "shape": [
+            "x"
+          ],
+          "default": 0.25,
+          "description": "reads `t`, a scalar under a minus and sums over an array, alone and in a product"
+        },
+        "s": {
+          "type": "unknown",
+          "default": 0.75,
+          "description": "a scalar state"
+        },
+        "a": {
+          "type": "parameter",
+          "default": 0.5,
+          "description": "alone in a sum"
+        },
+        "b": {
+          "type": "parameter",
+          "default": 0.2,
+          "description": "in a product of scalars"
+        },
+        "c": {
+          "type": "parameter",
+          "default": 1.5,
+          "description": "in a product and a quotient of scalars"
+        },
+        "p": {
+          "type": "parameter",
+          "shape": [
+            "x"
+          ],
+          "default": [
+            0.1,
+            0.2,
+            0.3
+          ],
+          "description": "an array operand"
+        },
+        "q": {
+          "type": "unknown",
+          "description": "a scalar observed"
+        },
+        "r": {
+          "type": "unknown",
+          "description": "a scalar observed that sums an array"
+        },
+        "m": {
+          "type": "unknown",
+          "shape": [
+            "x"
+          ],
+          "default": 0.1,
+          "description": "reads scalars as the values of a makearray's regions"
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "-",
+                "args": [
+                  "a",
+                  {
+                    "op": "*",
+                    "args": [
+                      "b",
+                      "c"
+                    ]
+                  }
+                ]
+              },
+              {
+                "op": "*",
+                "args": [
+                  "p",
+                  "u"
+                ]
+              },
+              "q",
+              "s",
+              {
+                "op": "/",
+                "args": [
+                  "s",
+                  "c"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "w"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              "r",
+              "q"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "z"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "+",
+            "args": [
+              "u",
+              {
+                "op": "-",
+                "args": [
+                  "t"
+                ]
+              },
+              {
+                "op": "-",
+                "args": [
+                  "b"
+                ]
+              },
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "i": {
+                    "from": "x"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "p",
+                        "i"
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "z",
+                        "i"
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "op": "*",
+                "args": [
+                  "z",
+                  {
+                    "op": "faq",
+                    "args": [],
+                    "output_idx": [],
+                    "ranges": {
+                      "i": {
+                        "from": "x"
+                      }
+                    },
+                    "expr": {
+                      "op": "*",
+                      "args": [
+                        "b",
+                        {
+                          "op": "index",
+                          "args": [
+                            "u",
+                            "i"
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "m"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "makearray",
+            "args": [],
+            "regions": [
+              [
+                [
+                  1,
+                  3
+                ]
+              ],
+              [
+                [
+                  2,
+                  3
+                ]
+              ]
+            ],
+            "values": [
+              "s",
+              {
+                "op": "faq",
+                "args": [],
+                "output_idx": [],
+                "ranges": {
+                  "i": {
+                    "from": "x"
+                  }
+                },
+                "expr": {
+                  "op": "*",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "p",
+                        "i"
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "u",
+                        "i"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  "b",
+                  "s"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": "q",
+          "rhs": {
+            "op": "*",
+            "args": [
+              "a",
+              "s"
+            ]
+          }
+        },
+        {
+          "lhs": "r",
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "p",
+                    "i"
+                  ]
+                },
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

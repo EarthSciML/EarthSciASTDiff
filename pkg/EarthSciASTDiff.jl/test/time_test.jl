@@ -5,7 +5,7 @@
 
 using EarthSciASTDiff: _evaluation_document
 
-const TIME_FIXTURES = ("tgrad_photolysis", "tgrad_named_steps", "tgrad_surface")
+const TIME_FIXTURES = ("tgrad_photolysis", "tgrad_named_steps", "tgrad_surface", "scalar_broadcast")
 
 @testset "time bands: goldens" begin
     golden_dir = joinpath(@__DIR__, "..", "..", "..", "tests", "goldens")
