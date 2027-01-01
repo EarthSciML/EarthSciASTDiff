@@ -211,8 +211,26 @@ end
     # free there, or the whole sum: moved out
     @test hoisted(total("p", twice(sq("i")))) == [skey(sq("i"))]
     @test hoisted(twice(total("p", sq("p")))) == [skey(total("p", sq("p")))]
+    # Only the endpoint of the repeated inner sum reads p.
+    inner = OpExpr(
+        "faq", ASTExpr[]; output_idx = Any[], ranges = Dict{String, Any}("q" => Any[1, VarExpr("p")]),
+        expr_body = VarExpr("q")
+    )
+    @test isempty(hoisted(total("p", twice(inner))))
     # one occurrence inside such a sum is enough to keep the others
     @test isempty(hoisted(total("p", sq("p")), sq("p")))
+
+    # Distinct binders share one operand. Measure only the scope walk.
+    function scope_bytes(n)
+        t = EarthSciASTDiff._CSEIndex()
+        x = VarExpr("x")
+        for i in 1:n
+            EarthSciASTDiff._cse_id!(t, total("p$i", x))
+        end
+        return @allocated EarthSciASTDiff._loop_bound_subtrees(t)
+    end
+    scope_bytes(1)
+    @test scope_bytes(2048) < 3 * scope_bytes(1024)
 end
 
 @testset "minmod limiter: oracle + swell control" begin

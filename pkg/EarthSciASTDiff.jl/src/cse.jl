@@ -228,19 +228,27 @@ function _loop_bound_subtrees(t::_CSEIndex)
         r isa VarExpr && r.name in names && (reads[id] = Set{String}((r.name,)))
         r isa OpExpr || continue
         s = union(none, (reads[k] for k in t.kids[id])...)
-        setdiff!(s, own[id])
-        for rg in values(something(r.ranges, Dict{String, Any}())), x in _range_parents(rg)
-            x in names && !(x in own[id]) && push!(s, x)
+        # Interval endpoints are part of the shell, outside the CSE child slots.
+        for rg in values(something(r.ranges, Dict{String, Any}()))
+            if rg isa AbstractVector
+                for x in rg
+                    x isa ASTExpr && union!(s, free_variables(x))
+                end
+            else
+                union!(s, _range_parents(rg))
+            end
         end
+        r.ranges === nothing || intersect!(s, names)
+        setdiff!(s, own[id])
         isempty(s) || (reads[id] = s)
     end
-    around = fill(none, n)               # the indices bound around some occurrence
+    around = [Set{String}() for _ in 1:n]               # the indices bound around some occurrence
     for id in n:-1:1
         bound[id] = !isdisjoint(reads[id], around[id])
-        inner = isempty(own[id]) ? around[id] : union(around[id], own[id])
+        inner = union!(around[id], own[id])
         isempty(inner) && continue
         for k in t.kids[id]
-            issubset(inner, around[k]) || (around[k] = union(around[k], inner))
+            isempty(reads[k]) || union!(around[k], inner)
         end
     end
     return bound

@@ -221,13 +221,14 @@ def _loop_bound_subtrees(t):
                 s = s.union(names.intersection(_range_parents(rg)))
             reads[i] = s - own[i]
     bound = [False] * n
-    around = [none] * n  # the indices bound around some occurrence
+    around: list[set[str]] = [set() for _ in range(n)]  # the indices bound around some occurrence
     for i in range(n - 1, -1, -1):
         bound[i] = not reads[i].isdisjoint(around[i])
-        inner = around[i] | own[i]
+        inner = around[i]
+        inner.update(own[i])
         if inner:
             for k in t.kids[i]:
-                if not inner <= around[k - 1]:
+                if reads[k - 1]:
                     around[k - 1] |= inner
     return bound
 
