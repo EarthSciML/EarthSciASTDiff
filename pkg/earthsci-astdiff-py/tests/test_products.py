@@ -407,9 +407,13 @@ def test_form(valid_dir):
 
 
 def test_ifelse_guard_makes_every_reduced_name_occur(valid_dir):
-    # contracting_observed's third entry reads its contracted name only in
-    # its column index: Jᵀλ's body must still mention it
-    file = ea.load_path(str(valid_dir / "contracting_observed.esm"))
+    # Reverse the four columns in c's sum so a shifted gather cannot apply.
+    # The scatter reads k only in the column index, so its guard must mention k.
+    source = json.loads((valid_dir / "contracting_observed.esm").read_text())
+    equations = source["models"]["ContractingObserved"]["equations"]
+    c = next(eq["rhs"] for eq in equations if eq["lhs"] == "c")
+    c["args"][1]["expr"]["args"][2] = {"op": "-", "args": [5, "k"]}
+    file = ea.load_string(stable_json(source))
     doc, io = vjp_document(file)
     m = doc["models"][io["model"]]
     (rhs,) = [
@@ -417,7 +421,9 @@ def test_ifelse_guard_makes_every_reduced_name_occur(valid_dir):
         for eq in m["equations"]
         if isinstance(eq["lhs"], dict) and eq["lhs"]["args"] == [io["vjp"]["u"]]
     ]
-    assert '"ifelse"' in stable_json(rhs)
+    (scatter,) = [term for term in rhs["args"] if term["expr"]["op"] == "ifelse"]
+    (reduced,) = set(scatter["ranges"]) - set(scatter["output_idx"])
+    assert stable_json(reduced) in stable_json(scatter["expr"]["args"][0])
 
 
 def test_refusals(valid_dir):
