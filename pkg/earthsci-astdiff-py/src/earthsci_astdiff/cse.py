@@ -223,13 +223,13 @@ def _loop_bound_subtrees(t):
     bound = [False] * n
     around: list[set[str]] = [set() for _ in range(n)]  # the indices bound around some occurrence
     for i in range(n - 1, -1, -1):
-        bound[i] = not reads[i].isdisjoint(around[i])
+        bound[i] = bool(around[i])
         inner = around[i]
         inner.update(own[i])
         if inner:
             for k in t.kids[i]:
                 if reads[k - 1]:
-                    around[k - 1] |= inner
+                    around[k - 1] |= inner & reads[k - 1]
     return bound
 
 

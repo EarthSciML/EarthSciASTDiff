@@ -244,11 +244,15 @@ function _loop_bound_subtrees(t::_CSEIndex)
     end
     around = [Set{String}() for _ in 1:n]               # the indices bound around some occurrence
     for id in n:-1:1
-        bound[id] = !isdisjoint(reads[id], around[id])
+        bound[id] = !isempty(around[id])
         inner = union!(around[id], own[id])
         isempty(inner) && continue
         for k in t.kids[id]
-            isempty(reads[k]) || union!(around[k], inner)
+            # Keep only binders the child reads, even when many loops share it.
+            small, large = length(inner) < length(reads[k]) ? (inner, reads[k]) : (reads[k], inner)
+            for name in small
+                name in large && push!(around[k], name)
+            end
         end
     end
     return bound

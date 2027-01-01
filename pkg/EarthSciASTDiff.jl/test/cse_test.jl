@@ -220,12 +220,13 @@ end
     # one occurrence inside such a sum is enough to keep the others
     @test isempty(hoisted(total("p", sq("p")), sq("p")))
 
-    # Distinct binders share one operand. Measure only the scope walk.
+    # Distinct binders share n terms that read only the outer q. Measure only the scope walk.
     function scope_bytes(n)
         t = EarthSciASTDiff._CSEIndex()
-        x = VarExpr("x")
+        q = VarExpr("q")
+        shared = OpExpr("+", ASTExpr[OpExpr("*", ASTExpr[q, VarExpr("x$i")]) for i in 1:n])
         for i in 1:n
-            EarthSciASTDiff._cse_id!(t, total("p$i", x))
+            EarthSciASTDiff._cse_id!(t, total("q", total("p$i", shared)))
         end
         return @allocated EarthSciASTDiff._loop_bound_subtrees(t)
     end
