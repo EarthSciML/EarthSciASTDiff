@@ -576,13 +576,38 @@ fn product_form() {
 
 #[test]
 fn ifelse_guard_makes_every_reduced_name_occur() {
-    // contracting_observed's third entry reads its contracted name only in
-    // its column index: Jᵀλ's body must still mention it
-    let file = load("contracting_observed");
+    // Reverse k in c = 2·Σ_k u[1,5-k] so the scalar contraction cannot
+    // gather. The scatter reads k only in the column index.
+    let mut source: Value = serde_json::from_str(
+        &fs::read_to_string(root().join("tests/valid/contracting_observed.esm")).unwrap(),
+    )
+    .unwrap();
+    let c = source["models"]["ContractingObserved"]["equations"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|eq| eq["lhs"] == "c")
+        .unwrap();
+    c["rhs"]["args"][1]["expr"]["args"][2] = json!({"op": "-", "args": [5, "k"]});
+    let file = earthsci_ast::load_document(&source).unwrap();
     let sv = sysview(&file, None).unwrap();
     let (doc, io) = vjp_document_view(&sv, Wrt::States, &ProductOptions::default()).unwrap();
-    let text = stable_json(rhs_of(&doc, &io.model, &io.vjp["u"]));
-    assert!(text.contains("\"ifelse\""));
+    let rhs = rhs_of(&doc, &io.model, &io.vjp["u"]);
+    let scatter = rhs["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|term| term["expr"]["op"] == "ifelse")
+        .unwrap();
+    let outputs = scatter["output_idx"].as_array().unwrap();
+    let reduced: Vec<_> = scatter["ranges"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|name| !outputs.contains(&json!(name)))
+        .collect();
+    assert_eq!(reduced.len(), 1);
+    assert!(stable_json(&scatter["expr"]["args"][0]).contains(&stable_json(&json!(reduced[0]))));
 }
 
 #[test]
