@@ -20,4 +20,5 @@ const STRUCTURE_FIXTURES = (
     "product_reduction_scan",
     "scalar_broadcast",
     "elementwise_operators",
+    "operator_cells",
 )

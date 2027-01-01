@@ -133,20 +133,38 @@ fn an_application_as_the_value_of_a_makearray_region() {
         json!({"op": "*", "args": [2, {"op": "*", "args": [2,
             {"op": "index", "args": ["u", "_r1"]}]}]})
     );
-    let shared =
+    // the array and its element at the cell, to the cellwise variant
+    let share =
         json!({"op": "apply_operator", "args": [], "name": "share", "bindings": {"f": "u"}});
-    for value in [
-        shared.clone(),
-        json!({"op":"apply_operator","args":[],"name":"twice","bindings":{"f":shared,"by":"b"}}),
-    ] {
-        let err = view(value).unwrap_err();
-        assert!(
-            err.0
-                .contains("`share`, applied elementwise inside a `makearray` region"),
-            "{}",
-            err.0
-        );
-    }
+    let coefs = serde_json::to_string(&view(share).unwrap()).unwrap();
+    assert!(coefs.contains("share.cell_f.d_f_cell"), "{coefs}");
+    assert!(coefs.contains(r#""f":"u""#), "{coefs}");
+}
+
+#[test]
+fn a_region_has_its_values_extents() {
+    let text = fs::read_to_string(root().join("tests/valid/elementwise_operators.esm")).unwrap();
+    let mut d: Value = serde_json::from_str(&text).unwrap();
+    let app = json!({"op":"apply_operator","args":[],"name":"twice","bindings":{"f":"u","by":"b"}});
+    d["models"]["Box"]["equations"][2]["rhs"] = json!({"op": "makearray", "args": [], "regions": [[[1, 3]], [[1, 2]]], "values": [1.5, app]});
+    let file = earthsci_ast::load_string(&d.to_string()).unwrap();
+    let err = sysview(&file, None).err().expect("refused");
+    assert!(
+        err.0
+            .contains("of extents 3, is the value of a `makearray` region of 2 cells"),
+        "{}",
+        err.0
+    );
+}
+
+#[test]
+fn a_model_view_reads_the_cells_flatten_leaves() {
+    let file = load("operator_cells");
+    let flat = earthsci_ast::flatten(&file).unwrap();
+    assert_eq!(
+        bands(&sysview_flat(&flat).unwrap()).replace("Box.", ""),
+        bands(&sysview(&file, None).unwrap())
+    );
 }
 
 #[test]

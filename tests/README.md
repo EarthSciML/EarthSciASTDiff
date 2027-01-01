@@ -142,6 +142,15 @@ Cross-language test surface for EarthSciASTDiff (mirrors EarthSciAST's
     `cellwise` variant). Goldens on the states and `parameters` axes and the
     (states, states) and (states, parameters) pairs, byte for byte by Julia and
     Rust and by value by every binding
+  - `operator_cells.esm` — the same operators where `flatten` does not lift
+    them (spec §3.6): as the value of a `makearray` region (over the whole
+    array, over a row, over an index set of one cell, in a branch of a
+    condition, in an operator's body), as the array an `index` reads inside a
+    sum, and as the argument of an operator that reads an array; some of an
+    array read both at the element and whole.
+    `operator_cells_written_out.esm` is the same model with each application
+    written at its cell, which every evaluator reads: its central differences
+    check the derivatives. Goldens as for `elementwise_operators.esm`
   - `sum_terms.esm` — sums of a weight times a part that reads a state at
     several points (spec §9.3, sum terms): with a branch inside the part, a
     range that starts at 2, a sum inside the summand, a filter on another

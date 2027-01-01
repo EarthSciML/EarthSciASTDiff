@@ -59,6 +59,7 @@ end
             "narrow_step_shared",
             "scalar_broadcast",
             "elementwise_operators",
+            "operator_cells",
         )
         file = fixture("$name.esm")
         entries = jacobian_bands(file, first(keys(file.models)))

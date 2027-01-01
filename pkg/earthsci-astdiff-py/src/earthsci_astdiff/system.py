@@ -13,7 +13,7 @@ from earthsci_ast.expr_walk import map_children
 from earthsci_ast.expression import free_variables
 
 from .bands import BandError, Ctx
-from .elementwise import lift_applications, refuse_whole_arrays
+from .elementwise import lift_applications, read_at_cells, refuse_whole_arrays
 from .loop_names import distinct_equations
 
 
@@ -79,7 +79,7 @@ def _sysview(obj, model_name, data_sources) -> SysView:
         expanded = expand_document(obj)
         name = model_name if model_name is not None else _only_model(expanded)
         model = expanded.models[name]
-        return SysView(
+        return _read_at_cells(
             dict(model.variables),
             distinct_equations(lift_applications(expanded, name), model.variables),
             dict(expanded.index_sets),
@@ -93,13 +93,27 @@ def _sysview(obj, model_name, data_sources) -> SysView:
         vars.update(d)
     index_sets = dict(obj.index_sets)
     _promote_lifted(vars, index_sets, getattr(obj, "lifted_shapes", None) or {})
-    return SysView(
+    return _read_at_cells(
         vars,
         distinct_equations(list(obj.equations), vars),
         index_sets,
         getattr(obj, "domain", None),
         data_sources,
     )
+
+
+def _read_at_cells(*fields) -> SysView:
+    """The view of ``fields`` with the operator applications that ``flatten``
+    does not lift read per cell (elementwise.py)."""
+    sv = SysView(*fields)
+    sv.equations = read_at_cells(
+        sv.equations,
+        sv.variables,
+        sv.index_sets,
+        lambda: ctx_of(sv),
+        lambda eq: lhs_state(eq) or lhs_definition(eq),
+    )
+    return sv
 
 
 def _promote_lifted(vars: dict, index_sets: dict, lifted_shapes: dict) -> None:

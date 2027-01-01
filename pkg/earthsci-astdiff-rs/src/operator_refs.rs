@@ -60,10 +60,13 @@ pub fn is_ref(e: &Expr) -> bool {
 }
 
 /// Where an expression stands in a definition's body.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Role {
     Value,
     Array,
+    /// an array position whose occupant is an array: there an application of a
+    /// scalar definition is elementwise, so what it reads by value is an array
+    Whole,
     /// a subscript of an `index`
     Subscript,
 }
@@ -86,6 +89,8 @@ pub(crate) struct DefInfo {
     pub entry: Value,
     pub value: HashSet<String>,
     pub array: HashSet<String>,
+    /// of `array`: those read where an array stands
+    pub whole: HashSet<String>,
     pub structural: HashSet<String>,
     pub rank: usize,
     pub scalar_bodies: RefCell<HashMap<Vec<usize>, bool>>,
@@ -304,6 +309,21 @@ pub(crate) fn adjoint_param_tag(p: &str) -> String {
         .replace('@', "%40")
 }
 
+fn cellwise_param_tag(p: &str) -> String {
+    adjoint_param_tag(p).replace(',', "%2C")
+}
+
+/// `<D>.cell_<p>` (`<D>.cell_<p>,<q>`): scalar definition D reading parameter
+/// `p` at the cell through a parameter of its own
+/// ([`RefLayer::cellwise_def`]): (D, the parameters' tags).
+fn cellwise_name(name: &str) -> Option<(String, Vec<String>)> {
+    let (base, tags) = name.rsplit_once(".cell_")?;
+    if base.is_empty() || tags.is_empty() || tags.contains(['.', '@']) {
+        return None;
+    }
+    Some((base.into(), tags.split(',').map(String::from).collect()))
+}
+
 /// The shape key a derived band name's `<shape>` tag denotes ([`shape_tag`]
 /// read back): one part per array parameter of `d`, in parameter order.
 pub(crate) fn parse_shape_tag(d: &DefInfo, tag: &str, name: &str) -> R<ShapeKey> {
@@ -414,6 +434,21 @@ impl RefLayer {
                 ))
             });
         }
+        if let Some((base, tags)) = cellwise_name(name) {
+            let bd = self.def(&base)?;
+            let both: Vec<String> = bd
+                .params
+                .iter()
+                .filter(|p| tags.contains(&cellwise_param_tag(p)))
+                .cloned()
+                .collect();
+            if both.len() != tags.len() {
+                return Err(BandError(format!(
+                    "operator reference to `{name}`: `{base}` does not have those parameters"
+                )));
+            }
+            return Ok(self.cellwise_def(&bd, &both)?.0);
+        }
         let derived = derived_name(name);
         if derived.is_none()
             && (crate::stencil_nodes::stencil_def(self, name)?
@@ -461,6 +496,7 @@ impl RefLayer {
             entry,
             value: HashSet::new(),
             array: HashSet::new(),
+            whole: HashSet::new(),
             structural: HashSet::new(),
             rank: 0,
             scalar_bodies: RefCell::default(),
@@ -488,8 +524,11 @@ impl RefLayer {
         let n = match e {
             Expr::Variable(v) => {
                 if ps.contains(v) {
+                    if role == Role::Whole {
+                        d.whole.insert(v.clone());
+                    }
                     match role {
-                        Role::Array => d.array.insert(v.clone()),
+                        Role::Array | Role::Whole => d.array.insert(v.clone()),
                         Role::Subscript => reads.subscripts.insert(v.clone()),
                         Role::Value => d.value.insert(v.clone()),
                     };
@@ -524,21 +563,28 @@ impl RefLayer {
             let callee = self.def(n.name.as_deref().unwrap_or(""))?;
             let mut bs: Vec<_> = n.bindings.iter().flatten().collect();
             bs.sort_by(|a, b| a.0.cmp(b.0));
+            let whole = role == Role::Whole && callee.rank == 0;
             for (q, b) in bs {
                 match b {
                     Expr::Variable(v) if ps.contains(v) => {
                         if callee.value.contains(q) {
-                            d.value.insert(v.clone());
+                            let by = if whole { &mut d.array } else { &mut d.value };
+                            by.insert(v.clone());
                         }
                         if callee.array.contains(q) {
                             d.array.insert(v.clone());
+                        }
+                        if callee.whole.contains(q) || whole && callee.value.contains(q) {
+                            d.whole.insert(v.clone());
                         }
                         if callee.structural.contains(q) {
                             d.structural.insert(v.clone());
                         }
                     }
                     _ => {
-                        let role = if callee.array.contains(q) {
+                        let role = if whole || callee.whole.contains(q) {
+                            Role::Whole
+                        } else if callee.array.contains(q) {
                             Role::Array
                         } else {
                             Role::Value
@@ -552,7 +598,7 @@ impl RefLayer {
         match n.op.as_str() {
             "index" => {
                 if let Some(a) = n.args.first() {
-                    self.walk_roles(a, Role::Array, ps, d, reads)?;
+                    self.walk_roles(a, Role::Whole, ps, d, reads)?;
                     // Even scalar reads inside a region faq need the region's bands.
                     if matches!(a, Expr::Operator(x) if x.op == "makearray") {
                         reads.makearray = true;
@@ -575,8 +621,13 @@ impl RefLayer {
                 }
             }
             "makearray" => {
-                for x in n.values.iter().flatten() {
-                    self.walk_roles(x, Role::Array, ps, d, reads)?;
+                for (x, r) in n.values.iter().flatten().zip(n.regions.iter().flatten()) {
+                    let role = if r.iter().all(|[lo, hi]| lo == hi) {
+                        Role::Array
+                    } else {
+                        Role::Whole
+                    };
+                    self.walk_roles(x, role, ps, d, reads)?;
                 }
             }
             _ => {
@@ -666,6 +717,141 @@ impl RefLayer {
         st.defs.insert(name.to_string(), d);
         st.derived.insert(name.to_string(), entry);
         Ok(())
+    }
+
+    /// The cellwise variant of scalar definition `d` (esm-spec §9.6.11,
+    /// "Cellwise variants"): each parameter `p` of `both`, which its body reads
+    /// in a value and in an array position, is read in the value positions
+    /// through a parameter of its own, `p_cell`, so a reference can bind the
+    /// array to `p` and its element at the cell to `p_cell`. The references of
+    /// the body are taken the same way. The variant, and `p` → `p_cell`.
+    fn cellwise_def(
+        &self,
+        d: &DefInfo,
+        both: &[String],
+    ) -> R<(Rc<DefInfo>, HashMap<String, String>)> {
+        let mut names: HashSet<String> = d.params.iter().cloned().collect();
+        all_names(&d.body, &mut names);
+        let mut cell = HashMap::new();
+        for p in both {
+            let mut c = format!("{p}_cell");
+            while !names.insert(c.clone()) {
+                c.push('_');
+            }
+            cell.insert(p.clone(), c);
+        }
+        let tags: Vec<String> = both.iter().map(|p| cellwise_param_tag(p)).collect();
+        let name = format!("{}.cell_{}", d.name, tags.join(","));
+        if let Some(known) = self.written(&name) {
+            return Ok((known, cell));
+        }
+        let body = self.cellwise(&d.body, true, &cell)?;
+        let mut params = d.params.clone();
+        params.extend(both.iter().map(|p| cell[p].clone()));
+        let params = used_params(&body, &params);
+        if self.registry.contains_key(&name) {
+            // a document this package wrote
+            let old = self.def(&name)?;
+            let new = crate::loop_names::distinct_loops(&body, &params.iter().cloned().collect())?;
+            if old.params == params && skey(&old.body) == skey(&new) {
+                return Ok((old, cell));
+            }
+        }
+        let cells: Vec<&str> = both.iter().map(|p| cell[p].as_str()).collect();
+        let what = format!(
+            "{}, reading {} at the cell through {}",
+            d.name,
+            both.join(", "),
+            cells.join(", ")
+        );
+        self.register_derived(&name, params, body, &what)?;
+        Ok((self.def(&name)?, cell))
+    }
+
+    /// `e` with each parameter of `cell` read through its `p_cell` in value
+    /// positions; `value` is the position of `e` itself.
+    fn cellwise(&self, e: &Expr, value: bool, cell: &HashMap<String, String>) -> R<Expr> {
+        let n = match e {
+            Expr::Variable(v) if value && cell.contains_key(v) => {
+                return Ok(Expr::Variable(cell[v].clone()))
+            }
+            Expr::Operator(n) => n,
+            _ => return Ok(e.clone()),
+        };
+        let reads = |b: &Expr| {
+            crate::helpers::free_vars(b)
+                .iter()
+                .any(|v| cell.contains_key(v))
+        };
+        if !reads(e) {
+            return Ok(e.clone());
+        }
+        if is_ref(e) {
+            let c = self.def(n.name.as_deref().unwrap_or(""))?;
+            let bound = |q: &String| n.bindings.as_ref().and_then(|m| m.get(q));
+            let twice: Vec<String> = c
+                .params
+                .iter()
+                .filter(|q| c.value.contains(*q) && c.array.contains(*q))
+                .filter(|q| bound(q).is_some_and(reads))
+                .cloned()
+                .collect();
+            return self.at_element(n, &c, &twice, &mut |b, value| self.cellwise(b, value, cell));
+        }
+        let mut k = 0;
+        let position = |k: usize| match n.op.as_str() {
+            "index" => k > 0,
+            "faq" => true,
+            "makearray" => false,
+            _ => value,
+        };
+        // a faq's operand list reads nothing
+        let listless = (n.op == "faq" && !n.args.is_empty()).then(|| {
+            let mut m = (**n).clone();
+            m.args.clear();
+            Expr::operator(m)
+        });
+        crate::bands::try_map_children(listless.as_ref().unwrap_or(e), &mut |x| {
+            k += 1;
+            self.cellwise(x, position(k - 1), cell)
+        })
+    }
+
+    /// The reference `n` to `d` with each argument `b` written `arg(b, true)`
+    /// where `d` reads it by value and `arg(b, false)` where only as an array.
+    /// The parameters `both`, read both ways, are given both, to `d`'s
+    /// cellwise variant.
+    fn at_element(
+        &self,
+        n: &ExpressionNode,
+        d: &DefInfo,
+        both: &[String],
+        arg: &mut dyn FnMut(&Expr, bool) -> R<Expr>,
+    ) -> R<Expr> {
+        let variant = match both {
+            [] => None,
+            _ => Some(self.cellwise_def(d, both)?),
+        };
+        let mut out = n.clone();
+        let mut args = Vec::new();
+        for (p, b) in n.bindings.iter().flatten() {
+            let whole = d.structural.contains(p) || (d.array.contains(p) && !d.value.contains(p));
+            match &variant {
+                Some((v, cell)) if cell.contains_key(p) => {
+                    args.push((cell[p].clone(), arg(b, true)?));
+                    if v.params.contains(p) {
+                        args.push((p.clone(), arg(b, false)?));
+                    }
+                }
+                Some((v, _)) if !v.params.contains(p) => {}
+                _ => args.push((p.clone(), arg(b, !whole)?)),
+            }
+        }
+        if let Some((v, _)) = &variant {
+            out.name = Some(v.name.clone());
+        }
+        out.bindings = n.bindings.is_some().then(|| args.into_iter().collect());
+        Ok(Expr::operator(out))
     }
 
     /// `∂D/∂p` of a scalar definition, generic in D's parameter names: `0`, a
@@ -1133,6 +1319,7 @@ impl RefLayer {
         let me = current_layer();
         ctx.refs = me.clone();
         let body = specialized(d, sk)?;
+        let body = crate::elementwise::cells_of_body(&body, &ctx, &d.name)?;
         let Expr::Operator(n) = &body else {
             return Err(BandError(format!(
                 "`{}`: an array definition's body is a leaf",
@@ -2258,26 +2445,38 @@ pub(crate) fn is_array_ref(e: &Expr, array: &dyn Fn(&Expr) -> bool) -> bool {
 }
 
 /// The application `n` of a scalar definition read at a cell: each argument
-/// read by value through `read`, each read only as an array kept whole
-/// (esm-spec §9.6.11). `None` for an array definition.
+/// read by value through `read`, each read only as an array kept whole. An
+/// array read both ways is given both ways, to the definition's cellwise
+/// variant ([`RefLayer::cellwise_def`]; esm-spec §9.6.11). `None` for an array
+/// definition.
 pub(crate) fn ref_at_cell(
     n: &ExpressionNode,
-    read: &mut dyn FnMut(&Expr) -> Result<Expr, BandError>,
-) -> Result<Option<Expr>, BandError> {
-    let d = layer()
-        .map_err(|e| BandError(e.0))?
-        .def(n.name.as_deref().unwrap_or(""))?;
+    ctx: &Ctx,
+    read: &mut dyn FnMut(&Expr) -> R<Expr>,
+) -> R<Option<Expr>> {
+    let l = layer().map_err(|e| BandError(e.0))?;
+    let d = l.def(n.name.as_deref().unwrap_or(""))?;
     if d.rank > 0 {
         return Ok(None);
     }
-    let mut out = n.clone();
-    for (p, b) in out.bindings.iter_mut().flatten() {
-        if d.structural.contains(p) || (d.array.contains(p) && !d.value.contains(p)) {
-            continue;
+    let both: Vec<String> = d
+        .params
+        .iter()
+        .filter(|p| d.value.contains(*p) && d.array.contains(*p) && !d.structural.contains(*p))
+        .filter(|p| {
+            let b = n.bindings.as_ref().and_then(|m| m.get(*p));
+            b.is_some_and(|b| crate::bands::is_array_expr(b, ctx))
+        })
+        .cloned()
+        .collect();
+    l.at_element(n, &d, &both, &mut |b, value| {
+        if value {
+            read(b)
+        } else {
+            Ok(b.clone())
         }
-        *b = read(b)?;
-    }
-    Ok(Some(Expr::operator(out)))
+    })
+    .map(Some)
 }
 
 // ── closing a registry ──────────────────────────────────────────────────────
@@ -2562,6 +2761,7 @@ mod name_tests {
             entry: Value::Null,
             value: HashSet::from(["k".to_string()]),
             array: HashSet::from(["f".to_string(), "g".to_string()]),
+            whole: HashSet::new(),
             structural: HashSet::new(),
             rank: 1,
             scalar_bodies: RefCell::default(),

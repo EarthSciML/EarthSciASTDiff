@@ -42,6 +42,7 @@ const STATE_NAMES = (
     "sum_terms",
     "scalar_broadcast",
     "elementwise_operators",
+    "operator_cells",
 )
 # The native compiler declines a derived model whose coefficients carry a sum,
 # a filter or a non-`+` reduction (`compiler_refused_rule`); the interpreter
@@ -51,7 +52,7 @@ for (name, wrt, t, tag) in Iterators.flatten(
         (
             ((n, :states, 0.7, "") for n in STATE_NAMES),
             (("tgrad_photolysis", :time, 0.7, ".time"), ("tgrad_named_steps", :time, 0.7, ".time"), ("tgrad_surface", :time, 0.7, ".time"), ("scalar_broadcast", :time, 0.7, ".time")),
-            (("recurrence_sweep", :parameters, 0.7, ".parameters"), ("param_chain", :parameters, 0.7, ".parameters"), ("sum_terms", :parameters, 0.7, ".parameters"), ("scalar_broadcast", :parameters, 0.7, ".parameters"), ("elementwise_operators", :parameters, 0.7, ".parameters")),
+            (("recurrence_sweep", :parameters, 0.7, ".parameters"), ("param_chain", :parameters, 0.7, ".parameters"), ("sum_terms", :parameters, 0.7, ".parameters"), ("scalar_broadcast", :parameters, 0.7, ".parameters"), ("elementwise_operators", :parameters, 0.7, ".parameters"), ("operator_cells", :parameters, 0.7, ".parameters")),
             (
                 ("forcing_bracket", w, t, ".$w$sfx") for w in (:forcing, :parameters)
                     for (t, sfx) in ((0.37, ""), (2.0, ".w0"))
@@ -61,10 +62,11 @@ for (name, wrt, t, tag) in Iterators.flatten(
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     mname = first(keys(file.models))
     bkw = name in INTERPRETED ? (compiler = :interpreter,) : NamedTuple()
-    f!, u0, p0, _, vm = tw_build(file; bkw...)
+    source = EarthSciAST.load_path(written_out(joinpath(root, "tests", "valid"), name))
+    f!, u0, p0, _, vm = tw_build(source; bkw...)
     n = length(u0)
     u = [0.2 + 0.6 * abs(sin(2.3 * i)) for i in 1:n]
-    res = doc_jacobian(file; wrt = wrt, u = u, t = t, build_kwargs = bkw)
+    res = doc_jacobian(file; wrt = wrt, u = u, t = t, build_kwargs = bkw, source = source)
     rn, cn = res.rownames, res.colnames
     entries = Any[]
     I, J, V = findnz(res.J)
@@ -143,11 +145,14 @@ for (name, wrt, t) in (
         ("narrow_step", (:states, :states), 0.7),
         ("narrow_step_shared", (:states, :states), 0.7),
         ("elementwise_operators", (:states, :states), 0.7),
+        ("operator_cells", (:states, :states), 0.7),
         ("elementwise_operators", (:states, :parameters), 0.7),
+        ("operator_cells", (:states, :parameters), 0.7),
     )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     bkw = name in INTERPRETED ? (compiler = :interpreter,) : NamedTuple()
-    rn = _doc_source(file, nothing, bkw).rownames
+    source = EarthSciAST.load_path(written_out(joinpath(root, "tests", "valid"), name))
+    rn = _doc_source(source, nothing, bkw).rownames
     cn = wrt[1] == :time ? ["t"] : rn
     u = [0.2 + 0.6 * abs(sin(2.3 * i)) for i in eachindex(rn)]
     ps = [
@@ -156,7 +161,7 @@ for (name, wrt, t) in (
             wrt[1] == :time ? 0.5 + 0.25 * s : [cos(0.6 * k + 1.1 * s) for k in eachindex(cn)],
         ) for s in 1:2
     ]
-    g, gn = doc_hvp(file, ps; wrt = wrt, u = u, t = t, build_kwargs = bkw)
+    g, gn = doc_hvp(file, ps; wrt = wrt, u = u, t = t, build_kwargs = bkw, source = source)
     reached = sort!(
         [findfirst(==(c), gn) for c in _reached2(file, wrt)]; by = c -> gn[c]
     )

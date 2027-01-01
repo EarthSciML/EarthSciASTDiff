@@ -561,6 +561,7 @@ fn name_parts(l: &RefLayer, s: Rc<DefInfo>) -> R<Rc<DefInfo>> {
         entry: s.entry.clone(),
         value: s.value.clone(),
         array: s.array.clone(),
+        whole: s.whole.clone(),
         structural: s.structural.clone(),
         rank: s.rank,
         scalar_bodies: s.scalar_bodies.clone(),

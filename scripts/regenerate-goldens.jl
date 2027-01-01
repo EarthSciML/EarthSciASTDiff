@@ -18,6 +18,7 @@ for name in (
         "product_reduction_scan",
         "scalar_broadcast",
         "elementwise_operators",
+        "operator_cells",
     )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     mname = first(keys(file.models))
@@ -290,6 +291,7 @@ for (name, wrt) in (
         ("scalar_broadcast", :parameters),
         ("scalar_broadcast", :time),
         ("elementwise_operators", :parameters),
+        ("operator_cells", :parameters),
     )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     mname = first(keys(file.models))
@@ -337,7 +339,9 @@ for (name, wrt) in (
         ("narrow_step", (:states, :states)),
         ("narrow_step_shared", (:states, :states)),
         ("elementwise_operators", (:states, :states)),
+        ("operator_cells", (:states, :states)),
         ("elementwise_operators", (:states, :parameters)),
+        ("operator_cells", (:states, :parameters)),
     )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     mname = first(keys(file.models))
@@ -374,6 +378,7 @@ for (name, wrt) in (
         ("sum_terms", :states), ("sum_terms", :parameters),
         ("scalar_broadcast", :states), ("scalar_broadcast", :parameters), ("scalar_broadcast", :time),
         ("elementwise_operators", :states), ("elementwise_operators", :parameters),
+        ("operator_cells", :states), ("operator_cells", :parameters),
     )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     tag = wrt == :states ? "" : ".$wrt"
@@ -411,7 +416,9 @@ for (name, wrt) in (
         ("narrow_step", (:states, :states)),
         ("narrow_step_shared", (:states, :states)),
         ("elementwise_operators", (:states, :states)),
+        ("operator_cells", (:states, :states)),
         ("elementwise_operators", (:states, :parameters)),
+        ("operator_cells", (:states, :parameters)),
     )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     forms = wrt == (:states, :states) ? (:contract, :symmetric) : (:contract,)

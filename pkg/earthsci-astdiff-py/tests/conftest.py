@@ -65,9 +65,13 @@ _REF_STRUCTURE_GOLDENS = frozenset(
     {
         "coupled_chem_advection.structure.bands.json",
         "elementwise_operators.bands.json",
+        "operator_cells.bands.json",
         "elementwise_operators.states-parameters.bands.json",
+        "operator_cells.states-parameters.bands.json",
         "elementwise_operators.states-states.bands.json",
+        "operator_cells.states-states.bands.json",
         "elementwise_operators.structure.bands.json",
+        "operator_cells.structure.bands.json",
         "singleton_output_idx.structure.bands.json",
     }
 )

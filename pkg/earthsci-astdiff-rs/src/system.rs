@@ -143,8 +143,7 @@ pub fn sysview<'a>(file: &'a EsmFile, model_name: Option<&str>) -> Result<SysVie
         refs,
         parameters: None,
     };
-    crate::elementwise::refuse_whole_arrays(&sv)?;
-    Ok(sv)
+    crate::elementwise::view_at_cells(sv)
 }
 
 /// View a flattened system (EarthSciAST's `flatten` of a coupled document)
@@ -236,8 +235,7 @@ pub fn sysview_flat(flat: &FlattenedSystem) -> Result<SysView<'_>, BandError> {
         refs,
         parameters: None,
     };
-    crate::elementwise::refuse_whole_arrays(&sv)?;
-    Ok(sv)
+    crate::elementwise::view_at_cells(sv)
 }
 
 type ClosedRefs<'a> = (

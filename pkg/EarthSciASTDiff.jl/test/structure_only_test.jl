@@ -62,6 +62,7 @@ end
             ("tgrad_photolysis", :time), ("tgrad_named_steps", :time), ("tgrad_surface", :time), ("forcing_bracket", :forcing),
             ("forcing_bracket", :parameters), ("scalar_broadcast", :parameters), ("scalar_broadcast", :time),
             ("elementwise_operators", :parameters),
+            ("operator_cells", :parameters),
         )
         sv = _so_view(name)
         full = jacobian_bands(sv; wrt = wrt)

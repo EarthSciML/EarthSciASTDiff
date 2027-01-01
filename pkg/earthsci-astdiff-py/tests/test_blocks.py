@@ -38,6 +38,7 @@ NAMES = (
     "narrow_step_shared",
     "scalar_broadcast",
     "elementwise_operators",
+    "operator_cells",
 )
 
 
@@ -72,6 +73,7 @@ AXIS_GOLDENS = (
     ("scalar_broadcast", "parameters"),
     ("scalar_broadcast", "time"),
     ("elementwise_operators", "parameters"),
+    ("operator_cells", "parameters"),
 )
 
 
