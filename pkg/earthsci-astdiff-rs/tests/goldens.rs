@@ -16,7 +16,7 @@ use common::docvals::doc_jacobian;
 use common::{load, root};
 
 /// Every fixture with a band golden (the reference writes them all).
-const NAMES: [&str; 24] = [
+const NAMES: [&str; 25] = [
     "bd_chem",
     "adv_interior",
     "contracted_ops",
@@ -40,28 +40,31 @@ const NAMES: [&str; 24] = [
     "narrow_step_bypassed",
     "narrow_step_shared",
     "product_reduction_scan",
+    "elementwise_operators",
     "scalar_broadcast",
 ];
 /// Per-(fixture, axis) goldens beyond the states axis: `<name>.<axis>.*`
 /// (`wrt = time`, spec §4.2; `wrt = forcing` / `parameters`, spec §4.3).
-const AXES: [(&str, Wrt); 8] = [
+const AXES: [(&str, Wrt); 9] = [
     ("tgrad_photolysis", Wrt::Time),
     ("tgrad_named_steps", Wrt::Time),
     ("tgrad_surface", Wrt::Time),
     ("forcing_bracket", Wrt::Forcing),
     ("forcing_bracket", Wrt::Parameters),
     ("recurrence_sweep", Wrt::Parameters),
+    ("elementwise_operators", Wrt::Parameters),
     ("scalar_broadcast", Wrt::Parameters),
     ("scalar_broadcast", Wrt::Time),
 ];
 /// Extra value-golden points per (fixture, axis): `<name>.<axis><sfx>.jvals.json`.
-const VALUE_POINTS: [(&str, Wrt, &[&str]); 8] = [
+const VALUE_POINTS: [(&str, Wrt, &[&str]); 9] = [
     ("tgrad_photolysis", Wrt::Time, &[""]),
     ("tgrad_named_steps", Wrt::Time, &[""]),
     ("tgrad_surface", Wrt::Time, &[""]),
     ("forcing_bracket", Wrt::Forcing, &["", ".w0"]),
     ("forcing_bracket", Wrt::Parameters, &["", ".w0"]),
     ("recurrence_sweep", Wrt::Parameters, &[""]),
+    ("elementwise_operators", Wrt::Parameters, &[""]),
     ("scalar_broadcast", Wrt::Parameters, &[""]),
     ("scalar_broadcast", Wrt::Time, &[""]),
 ];

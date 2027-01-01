@@ -29,6 +29,7 @@ const PRODUCT_AXES = (
     ("product_reduction_scan", :states),
     ("sum_terms", :states), ("sum_terms", :parameters),
     ("scalar_broadcast", :states), ("scalar_broadcast", :parameters), ("scalar_broadcast", :time),
+    ("elementwise_operators", :states), ("elementwise_operators", :parameters),
 )
 _axistag(wrt::Symbol) = wrt == :states ? "" : ".$wrt"
 

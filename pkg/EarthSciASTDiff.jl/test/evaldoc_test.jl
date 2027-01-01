@@ -20,6 +20,7 @@ using EarthSciASTDiff: _evaluation_document, lhs_state
             "narrow_step_shared",
             "product_reduction_scan",
             "scalar_broadcast",
+            "elementwise_operators",
         )
         file = fixture("$name.esm")
         sv = sysview(file, first(keys(file.models)))

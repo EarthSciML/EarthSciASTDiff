@@ -308,7 +308,7 @@ pub fn is_array_expr(e: &Expr, ctx: &Ctx) -> bool {
                 return false;
             }
             if crate::operator_refs::is_ref(e) {
-                return crate::operator_refs::is_array_ref(e);
+                return crate::operator_refs::is_array_ref(e, &|x| is_array_expr(x, ctx));
             }
             n.args.iter().any(|x| is_array_expr(x, ctx))
         }
@@ -1590,6 +1590,12 @@ fn push_index(e: &Expr, idx: &[Expr], ctx: &Ctx, at: &AtFn) -> R<Expr> {
                      elementwise op",
                     n.op
                 )));
+            }
+            if crate::operator_refs::is_ref(e) {
+                let mut read = |x: &Expr| push_index(x, idx, ctx, at);
+                if let Some(r) = crate::operator_refs::ref_at_cell(n, &mut read)? {
+                    return Ok(r);
+                }
             }
             try_map_children(e, &mut |x| push_index(x, idx, ctx, at))
         }

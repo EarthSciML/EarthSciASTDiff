@@ -19,4 +19,5 @@ const STRUCTURE_FIXTURES = (
     "narrow_step_shared",
     "product_reduction_scan",
     "scalar_broadcast",
+    "elementwise_operators",
 )

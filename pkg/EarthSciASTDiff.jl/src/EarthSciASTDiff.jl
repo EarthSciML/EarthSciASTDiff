@@ -93,6 +93,7 @@ include("clip.jl")           # static region clipping + band re-merging
 include("operator_refs.jl")  # operator references: derived definitions, composition
 include("captures.jl")       # references whose arguments name an index of the definition
 include("system.jl")         # SysView over Model / FlattenedSystem, expansion
+include("elementwise.jl")    # scalar definitions applied to whole arrays
 include("recurrence.jl")     # causal recurrences: extended system, transfer, sweeps
 include("companions.jl")     # time companions: d/dt of each moving observed, named once
 include("jacobian.jl")       # jacobian_bands driver

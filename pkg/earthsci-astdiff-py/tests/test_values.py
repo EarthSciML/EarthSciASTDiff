@@ -34,6 +34,7 @@ NAMES = (
     "narrow_step",
     "narrow_step_bypassed",
     "narrow_step_shared",
+    "elementwise_operators",
     "faq_elementwise_alignment",
     "scalar_broadcast",
 )
@@ -52,6 +53,7 @@ AXIS_VALUES = (
     ("recurrence_sweep", "parameters", ""),
     ("scalar_broadcast", "parameters", ""),
     ("scalar_broadcast", "time", ""),
+    ("elementwise_operators", "parameters", ""),
 )
 
 

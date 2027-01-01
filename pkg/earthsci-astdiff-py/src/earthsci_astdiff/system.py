@@ -13,6 +13,7 @@ from earthsci_ast.expr_walk import map_children
 from earthsci_ast.expression import free_variables
 
 from .bands import BandError, Ctx
+from .elementwise import lift_applications, refuse_whole_arrays
 from .loop_names import distinct_equations
 
 
@@ -80,12 +81,13 @@ def _sysview(obj, model_name, data_sources) -> SysView:
         model = expanded.models[name]
         return SysView(
             dict(model.variables),
-            distinct_equations(list(model.equations), model.variables),
+            distinct_equations(lift_applications(expanded, name), model.variables),
             dict(expanded.index_sets),
             getattr(expanded, "domain", None),
             data_sources if data_sources is not None else getattr(obj, "data_sources", None),
         )
     # FlattenedSystem
+    obj = refuse_whole_arrays(obj)
     vars: dict[str, object] = {}
     for d in (obj.state_variables, obj.parameters, obj.observed_variables):
         vars.update(d)

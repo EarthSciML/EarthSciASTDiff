@@ -348,7 +348,12 @@ function is_array_expr(e::ASTExpr, ctx::Ctx)::Bool
         "reshape", "transpose", "concat",
     ) && return true
     e.op == "index" && return false
-    _is_ref(e) && return _def!(_layer(), e.name).rank > 0
+    if _is_ref(e)
+        D = _def!(_layer(), e.name)
+        # a scalar definition that reads an array by value applies elementwise
+        # (esm-spec §9.6.11)
+        return D.rank > 0 || any(b -> is_array_expr(b, ctx), _value_args(e, D))
+    end
     return any(x -> is_array_expr(x, ctx), e.args)
 end
 
@@ -878,7 +883,7 @@ function _bands_makearray!(out, e::OpExpr, v::String, ctx::Ctx, scale, co::Bool)
                 length(frame.regions[1])
             elseif frame isa VarExpr && haskey(ctx.shapes, frame.name)
                 length(ctx.shapes[frame.name])
-            elseif _is_ref(frame)
+            elseif _is_ref(frame) && _def!(_layer(), frame.name).rank > 0
                 _def!(_layer(), frame.name).rank
             else
                 nothing
@@ -980,9 +985,26 @@ function _push_index(e::ASTExpr, idx::Vector{ASTExpr}, ctx::Ctx, at = _ -> nothi
                     "nested under an elementwise op"
             )
         )
-        return map_children(x -> _push_index(x, idx, ctx, at), e)
+        read(x) = _push_index(x, idx, ctx, at)
+        if _is_ref(e)
+            D = _def!(_layer(), e.name)
+            D.rank == 0 && return _ref_at_cell(e, D, ctx, read)
+        end
+        return map_children(read, e)
     end
     return e
+end
+
+# The application `e` of a scalar definition `D` read at a cell: each argument
+# read by value through `read`, each read only as an array kept whole
+# (esm-spec §9.6.11).
+function _ref_at_cell(e::OpExpr, D, ctx::Ctx, read)
+    at = Dict{String, ASTExpr}()
+    for (p, b) in e.bindings
+        whole = p in D.structural || (p in D.array && !(p in D.value))
+        at[p] = whole ? b : read(b)
+    end
+    return EarthSciAST.reconstruct(e; bindings = at)
 end
 
 # Substitute the operand's cell indices into the body and filter. A singleton
