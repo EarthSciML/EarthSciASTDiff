@@ -212,6 +212,40 @@ function _conditional_subtrees(t::_CSEIndex, roots, min_nodes, conditions)
     return inline
 end
 
+# The subtrees with an occurrence under a loop of a coefficient's own that binds
+# an index they read, such as a term of an inner sum. An observed has only the
+# axes of the band, and no value for that index.
+function _loop_bound_subtrees(t::_CSEIndex)
+    n = length(t.reps)
+    own = [r isa OpExpr ? _binders(r) : String[] for r in t.reps]
+    names = Set{String}(Iterators.flatten(own))
+    bound = falses(n)
+    isempty(names) && return bound
+    none = Set{String}()
+    reads = fill(none, n)                # the indices of `names` each reads, less its own
+    for id in 1:n
+        r = t.reps[id]
+        r isa VarExpr && r.name in names && (reads[id] = Set{String}((r.name,)))
+        r isa OpExpr || continue
+        s = union(none, (reads[k] for k in t.kids[id])...)
+        setdiff!(s, own[id])
+        for rg in values(something(r.ranges, Dict{String, Any}())), x in _range_parents(rg)
+            x in names && !(x in own[id]) && push!(s, x)
+        end
+        isempty(s) || (reads[id] = s)
+    end
+    around = fill(none, n)               # the indices bound around some occurrence
+    for id in n:-1:1
+        bound[id] = !isdisjoint(reads[id], around[id])
+        inner = isempty(own[id]) ? around[id] : union(around[id], own[id])
+        isempty(inner) && continue
+        for k in t.kids[id]
+            issubset(inner, around[k]) || (around[k] = union(around[k], inner))
+        end
+    end
+    return bound
+end
+
 """
     cse_templates(exprs; min_nodes = 12, prefix = "jt")
         -> (templates::OrderedDict{String,ASTExpr}, rewritten::Vector{ASTExpr})
@@ -228,10 +262,15 @@ reference. The result is a reference DAG, acyclic by strict containment, and
 a body only references templates named after it. Θ(distinct subtrees ·
 log) after one walk of the inputs (a subtree shared in memory is walked
 once).
+
+With `observed`, the extracted subtrees are to be variables rather than
+fragments put back where they were, and a subtree that reads an index bound by
+a loop around it inside its input stays where it is.
 """
 function cse_templates(
         exprs::Vector{ASTExpr}; min_nodes::Int = 12,
-        prefix::String = "jt", support_conditions::Union{Nothing, Vector{ASTExpr}} = nothing
+        prefix::String = "jt", support_conditions::Union{Nothing, Vector{ASTExpr}} = nothing,
+        observed::Bool = support_conditions !== nothing
     )
     t = _CSEIndex()
     roots = Int[_cse_id!(t, e) for e in exprs]
@@ -252,6 +291,7 @@ function cse_templates(
     # Even an empty support list selects product observed hoisting.
     inline = support_conditions === nothing ? falses(n) :
         _conditional_subtrees(t, roots, min_nodes, conditions)
+    observed && (inline .|= _loop_bound_subtrees(t))
     for r in roots
         uses[r] += 1
     end

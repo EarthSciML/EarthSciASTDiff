@@ -1,0 +1,119 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "zero_term_under_filter",
+    "description": "A definition whose derivative along one parameter is zero under a filter: the filter's two cases, 0.0 and 0, are one value, so every binding drops the term."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 4
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "shape": [
+            "x"
+          ],
+          "default": 0.4
+        },
+        "c": {
+          "type": "unknown",
+          "default": 0.5
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "g",
+            "bindings": {
+              "k": "u",
+              "a": "c"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "c"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "*",
+            "args": [
+              -0.1,
+              "c"
+            ]
+          }
+        }
+      ],
+      "operators": {
+        "g": {
+          "params": [
+            "k",
+            "a"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": [
+                1,
+                4
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "-",
+                  "args": [
+                    {
+                      "op": "index",
+                      "args": [
+                        "k",
+                        "i"
+                      ]
+                    },
+                    {
+                      "op": "index",
+                      "args": [
+                        "k",
+                        "i"
+                      ]
+                    }
+                  ]
+                },
+                "a"
+              ]
+            },
+            "filter": {
+              "op": ">",
+              "args": [
+                "a",
+                0.3
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

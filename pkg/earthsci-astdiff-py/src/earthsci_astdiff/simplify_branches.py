@@ -17,10 +17,13 @@ _INT64_MIN, _INT64_MAX = -(2**63), 2**63 - 1
 
 
 def _skc(e: Expr, cache: dict[int, str]) -> str:
+    """The structural key of ``e`` with every literal as a document writes it
+    (:func:`canon_lits`), which is how :func:`simp` leaves it: branches that
+    differ only as ``0`` and ``0.0`` do are equal."""
     k = id(e)
     got = cache.get(k)
     if got is None:
-        got = cache[k] = skey(e)
+        got = cache[k] = skey(canon_lits(e))
     return got
 
 

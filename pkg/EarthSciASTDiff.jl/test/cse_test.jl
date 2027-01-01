@@ -15,9 +15,15 @@ using EarthSciASTDiff: skey, _simp
     # equal branches collapse regardless of the condition
     @test simplify_branches(ife(c, x, x)) === x
     @test simplify_branches(ife(c, NumExpr(2.0), NumExpr(2.0))) isa NumExpr
-    # equality is STRUCTURAL: a float 0 and an int 0 do not collapse
-    r = simplify_branches(ife(c, NumExpr(0.0), IntExpr(0)))
+    # equality is structural, with literals as a document writes them: 0.0 and
+    # 0 are both `0` there, and 0.5 is not
+    @test skey(simplify_branches(ife(c, NumExpr(0.0), IntExpr(0)))) == skey(NumExpr(0.0))
+    r = simplify_branches(ife(c, NumExpr(0.5), IntExpr(0)))
     @test r isa OpExpr && r.op == "ifelse"
+    # conditions are compared alike
+    c0(z) = OpExpr(">", ASTExpr[x, z])
+    @test skey(simplify_branches(ife(c0(IntExpr(0)), ife(c0(NumExpr(0.0)), x, y), y))) ==
+        skey(ife(c0(IntExpr(0)), x, y))
 
     # literal conditions select a branch
     @test simplify_branches(ife(NumExpr(1.0), x, y)) === x
@@ -188,6 +194,25 @@ end
     # The first coefficient's eager read does not protect the second.
     templates, _ = cse_templates(ASTExpr[eager, guard("b")]; min_nodes = 2, support_conditions = ASTExpr[])
     @test isempty(templates)
+end
+
+@testset "a hoisted observed reads no index of an inner sum" begin
+    sq(n) = OpExpr("sin", ASTExpr[OpExpr("*", ASTExpr[VarExpr("x"), VarExpr(n)])])
+    total(n, body) = OpExpr(
+        "faq", ASTExpr[]; output_idx = Any[], ranges = Dict{String, Any}(n => [1, 3]), expr_body = body
+    )
+    twice(e) = OpExpr("+", ASTExpr[OpExpr("exp", ASTExpr[e]), OpExpr("cos", ASTExpr[e])])
+    hoisted(es...) = [
+        skey(b) for b in values(first(cse_templates(ASTExpr[es...]; min_nodes = 2, observed = true)))
+    ]
+    # bound by the sum around it: stays; as a fragment it may go
+    @test isempty(hoisted(total("p", twice(sq("p")))))
+    @test !isempty(first(cse_templates(ASTExpr[total("p", twice(sq("p")))]; min_nodes = 2)))
+    # free there, or the whole sum: moved out
+    @test hoisted(total("p", twice(sq("i")))) == [skey(sq("i"))]
+    @test hoisted(twice(total("p", sq("p")))) == [skey(total("p", sq("p")))]
+    # one occurrence inside such a sum is enough to keep the others
+    @test isempty(hoisted(total("p", sq("p")), sq("p")))
 end
 
 @testset "minmod limiter: oracle + swell control" begin
