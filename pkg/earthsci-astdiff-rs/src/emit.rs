@@ -231,7 +231,66 @@ pub fn cse_templates(
     min_nodes: usize,
     prefix: &str,
 ) -> (Vec<(String, Expr)>, Vec<Expr>) {
-    cse_templates_with_support(exprs, min_nodes, prefix, None)
+    extract_subtrees(exprs, min_nodes, prefix, None, false)
+}
+
+/// The subtrees with an occurrence under a loop of a coefficient's own that
+/// binds an index they read, such as a term of an inner sum. An observed has
+/// only the axes of the band, and no value for that index.
+fn loop_bound_subtrees(t: &CseIndex) -> Vec<bool> {
+    let n = t.reps.len();
+    let own: Vec<Vec<String>> = t
+        .reps
+        .iter()
+        .map(|r| match r {
+            Expr::Operator(node) => crate::inline::binders(node),
+            _ => Vec::new(),
+        })
+        .collect();
+    let names: HashSet<&str> = own.iter().flatten().map(String::as_str).collect();
+    let mut bound = vec![false; n];
+    if names.is_empty() {
+        return bound;
+    }
+    // the indices of `names` each subtree reads, less its own
+    let mut reads: Vec<HashSet<&str>> = vec![HashSet::new(); n];
+    for (id, r) in t.reps.iter().enumerate() {
+        match r {
+            Expr::Variable(v) => reads[id].extend(names.get(v.as_str())),
+            Expr::Operator(node) => {
+                let mut s: HashSet<&str> = t.kids[id]
+                    .iter()
+                    .flat_map(|&k| reads[k - 1].iter().copied())
+                    .collect();
+                for p in node
+                    .ranges
+                    .iter()
+                    .flat_map(|ranges| ranges.values())
+                    .flat_map(crate::bands::range_parents)
+                {
+                    s.extend(names.get(p.as_str()));
+                }
+                for b in &own[id] {
+                    s.remove(b.as_str());
+                }
+                reads[id] = s;
+            }
+            _ => {}
+        }
+    }
+    // the indices bound around some occurrence of each
+    let mut around: Vec<HashSet<&str>> = vec![HashSet::new(); n];
+    for id in (0..n).rev() {
+        let mut inner = std::mem::take(&mut around[id]);
+        bound[id] = !reads[id].is_disjoint(&inner);
+        inner.extend(own[id].iter().map(String::as_str));
+        if !inner.is_empty() {
+            for &k in &t.kids[id] {
+                around[k - 1].extend(&inner);
+            }
+        }
+    }
+    bound
 }
 
 // Product observed buffers are eager. A subtree read through a lazy
@@ -344,11 +403,24 @@ fn conditional_subtrees(
     inline
 }
 
-pub(crate) fn cse_templates_with_support(
+/// [`cse_templates`] for subtrees that become variables rather than fragments
+/// put back where they were: one that reads an index bound by a loop around it
+/// inside its input stays where it is.
+pub(crate) fn cse_observed(
     exprs: &[Expr],
     min_nodes: usize,
     prefix: &str,
     support_conditions: Option<&[Expr]>,
+) -> (Vec<(String, Expr)>, Vec<Expr>) {
+    extract_subtrees(exprs, min_nodes, prefix, support_conditions, true)
+}
+
+fn extract_subtrees(
+    exprs: &[Expr],
+    min_nodes: usize,
+    prefix: &str,
+    support_conditions: Option<&[Expr]>,
+    observed: bool,
 ) -> (Vec<(String, Expr)>, Vec<Expr>) {
     let mut t = CseIndex::new();
     let roots: Vec<usize> = exprs.iter().map(|e| t.intern(e)).collect();
@@ -370,10 +442,15 @@ pub(crate) fn cse_templates_with_support(
         uses[id] += 1;
     }
     // Even an empty support list selects product observed hoisting.
-    let inline = support_conditions.map_or_else(
+    let mut inline = support_conditions.map_or_else(
         || vec![false; n],
         |_| conditional_subtrees(&t, &roots, min_nodes, &conditions),
     );
+    if observed {
+        for (i, bound) in inline.iter_mut().zip(loop_bound_subtrees(&t)) {
+            *i |= bound;
+        }
+    }
     for &r in &roots {
         uses[r - 1] += 1;
     }

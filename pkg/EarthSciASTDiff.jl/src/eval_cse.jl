@@ -81,7 +81,7 @@ function hoist_observed(
     while any(startswith(k, pfx) for k in keys(sv.variables))
         pfx *= "x"
     end
-    templates, rewritten = cse_templates(coefs; min_nodes = min_nodes, prefix = pfx, support_conditions)
+    templates, rewritten = cse_templates(coefs; min_nodes = min_nodes, prefix = pfx, support_conditions, observed = true)
     isempty(templates) && return nothing
     tnames = collect(keys(templates))
 

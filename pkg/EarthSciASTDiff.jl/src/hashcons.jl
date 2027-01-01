@@ -29,9 +29,11 @@
 # compare ids across indices.
 
 """
-    StructIndex()
+    StructIndex(; wire = false)
 
-Interning table for structural expression equality. See [`sid`](@ref).
+Interning table for structural expression equality. See [`sid`](@ref). With
+`wire`, literals that a document writes alike ([`_wire_leaf`](@ref): `0`,
+`0.0` and `-0.0`) are one.
 """
 struct StructIndex
     ids::Dict{String, Int}        # shell key → id
@@ -45,10 +47,11 @@ struct StructIndex
     plain::Dict{Tuple{String, Vector{Int}}, Int}
     n::Base.RefValue{Int}         # ids handed out; both tables draw from it
     memo::IdDict{OpExpr, Int}     # node identity → id (0 is "absent")
+    wire::Bool                    # literals by the value a document gives them
 end
-StructIndex() = StructIndex(
+StructIndex(; wire::Bool = false) = StructIndex(
     Dict{String, Int}(), Dict{String, Int}(), Dict{Int64, Int}(), Dict{Float64, Int}(),
-    Dict{Tuple{String, Vector{Int}}, Int}(), Ref(0), IdDict{OpExpr, Int}()
+    Dict{Tuple{String, Vector{Int}}, Int}(), Ref(0), IdDict{OpExpr, Int}(), wire
 )
 
 # Distinct from the `__cse⟦…⟧` placeholders of the Rust and Python CSE
@@ -102,7 +105,23 @@ function _native_children(e::OpExpr)::Vector{ASTExpr}
     return cs
 end
 
+"""
+    _wire_leaf(e::ASTExpr) -> ASTExpr
+
+The leaf `e` as a document gives it back (CONFORMANCE_SPEC §5.5.3.1 rule 1): an
+integral float that an `Int64` holds is that integer.
+"""
+_wire_leaf(e::ASTExpr) = e
+function _wire_leaf(e::NumExpr)
+    x = e.value
+    return (
+            isinteger(x) && typemin(Int64) <= x <= typemax(Int64) &&
+            Float64(Int64(x)) == x
+        ) ? IntExpr(Int64(x)) : e
+end
+
 function _leaf_sid(ix::StructIndex, e::ASTExpr)::Int
+    ix.wire && (e = _wire_leaf(e))
     # Leaves are immutable, so `===` identity is not a reliable memo key for
     # them (types.jl) and every occurrence is re-keyed. Roughly half the nodes
     # of a lowered RHS are leaves, so they are keyed by value, in a table per
@@ -163,14 +182,15 @@ end
 # [`sid`](@ref). Never use it as an identity.
 
 """
-    StructHash()
+    StructHash(; wire = false)
 
 Identity-memoized structural hash. See [`shash`](@ref).
 """
 struct StructHash
     memo::IdDict{OpExpr, UInt}    # 0 is "absent"
+    wire::Bool                    # as in `StructIndex`
 end
-StructHash() = StructHash(IdDict{OpExpr, UInt}())
+StructHash(; wire::Bool = false) = StructHash(IdDict{OpExpr, UInt}(), wire)
 
 """
     shash(hx::StructHash, e::ASTExpr) -> UInt
@@ -180,6 +200,7 @@ Hash of `e`'s operator/child structure. `skey(a) == skey(b)` implies
 memoized on node identity.
 """
 function shash(hx::StructHash, e::ASTExpr)::UInt
+    hx.wire && (e = _wire_leaf(e))
     e isa VarExpr && return hash(e.name, 0x9e3779b97f4a7c11 % UInt)
     e isa IntExpr && return hash(e.value, 0xc2b2ae3d27d4eb4f % UInt)
     e isa NumExpr && return hash(e.value, 0x165667b19e3779f9 % UInt)

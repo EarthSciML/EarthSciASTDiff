@@ -2636,7 +2636,9 @@ The derived model is named `JacobianEval` and holds:
 - with coefficient hoisting, the hoisted observed (`Jcse<n>`, over `jcax<n>`
   index sets) and their definitions, and the recurrence auxiliaries (§4.5).
   Hoisting extracts the coefficients' repeated subtrees by §4.1's rule
-  (prefix `Jcse`) and declares each, in name order, as an observed. Its
+  (prefix `Jcse`), except one that reads an index bound by a loop around it
+  inside its coefficient (§9.1), and declares each, in name order, as an
+  observed. Its
   axes are the free index names of its body (through the bodies it
   references) that some entry binds as a row index or a `contracted`
   dimension, sorted by code point. With none it is a scalar observed,
@@ -3086,7 +3088,9 @@ applies no additional condition-use counts. A subtree reached only through
 a lazy operand of an `ifelse`, `and` or `or` in any coefficient that uses it
 stays inline. For a condition read by multiple support tests, the size
 threshold counts the condition's AST nodes plus the `ifelse` and its two
-branch slots.
+branch slots. A subtree that reads an index bound by a loop around one of its
+occurrences, inside the coefficient (a term of an inner sum), stays inline at
+every occurrence: a hoisted observed has no value for that index.
 
 This is reverse accumulation (forward accumulation for `Jv`): each node's
 cotangent is formed once, from its readers' bands and cotangents, so the

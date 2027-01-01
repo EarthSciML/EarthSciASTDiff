@@ -25,6 +25,7 @@ const PRODUCT_AXES = (
     ("param_chain", :states), ("param_chain", :parameters),
     ("gated_column", :states), ("guarded_quotient", :states),
     ("product_support_hoisted", :states),
+    ("hoist_inner_index", :states), ("zero_term_under_filter", :states),
     ("product_reduction_scan", :states),
     ("sum_terms", :states), ("sum_terms", :parameters),
 )

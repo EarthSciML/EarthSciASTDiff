@@ -56,7 +56,9 @@ struct _SbrCtx
     hx::StructHash
     seen::Dict{UInt, Int}   # condition hash → surviving `ifelse` nodes already built
 end
-_SbrCtx() = _SbrCtx(StructIndex(), StructHash(), Dict{UInt, Int}())
+# `_simp` ends by writing each literal as a document does, so two branches or
+# conditions that differ only there (`0` and `0.0`) are already one.
+_SbrCtx() = _SbrCtx(StructIndex(; wire = true), StructHash(; wire = true), Dict{UInt, Int}())
 
 _skc(e::ASTExpr, cx::_SbrCtx) = sid(cx.ix, e)
 _note!(cx::_SbrCtx, h::UInt) = (cx.seen[h] = get(cx.seen, h, 0) + 1)
@@ -138,10 +140,7 @@ function _canon_lit(e::NumExpr)
     x = e.value
     isnan(x) && return op("/", IntExpr(0), IntExpr(0))
     isinf(x) && return op("/", IntExpr(x > 0 ? 1 : -1), IntExpr(0))
-    return (
-            isinteger(x) && typemin(Int64) <= x <= typemax(Int64) &&
-            Float64(Int64(x)) == x
-        ) ? IntExpr(Int64(x)) : e
+    return _wire_leaf(e)
 end
 function _canon_lits(e::ASTExpr)::ASTExpr
     e isa OpExpr && return map_children(_canon_lits, e)

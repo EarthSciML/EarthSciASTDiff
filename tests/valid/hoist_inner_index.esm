@@ -1,0 +1,174 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "hoist_inner_index",
+    "description": "A subtree that occurs twice under a sum inside a coefficient and reads that sum's index: it has a value only inside the sum, so no document stores it in a variable."
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 4
+    }
+  },
+  "models": {
+    "M": {
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "shape": [
+            "x"
+          ],
+          "default": 0.4
+        }
+      },
+      "equations": [
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [
+              "i"
+            ],
+            "ranges": {
+              "i": [
+                1,
+                4
+              ]
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "u",
+                    "i"
+                  ]
+                },
+                {
+                  "op": "faq",
+                  "args": [],
+                  "output_idx": [],
+                  "ranges": {
+                    "p": [
+                      1,
+                      3
+                    ]
+                  },
+                  "expr": {
+                    "op": "+",
+                    "args": [
+                      {
+                        "op": "sin",
+                        "args": [
+                          {
+                            "op": "+",
+                            "args": [
+                              {
+                                "op": "*",
+                                "args": [
+                                  0.3,
+                                  "p"
+                                ]
+                              },
+                              {
+                                "op": "*",
+                                "args": [
+                                  0.7,
+                                  {
+                                    "op": "*",
+                                    "args": [
+                                      "p",
+                                      {
+                                        "op": "+",
+                                        "args": [
+                                          "p",
+                                          {
+                                            "op": "*",
+                                            "args": [
+                                              1.5,
+                                              {
+                                                "op": "+",
+                                                "args": [
+                                                  "p",
+                                                  2
+                                                ]
+                                              }
+                                            ]
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "op": "cos",
+                        "args": [
+                          {
+                            "op": "+",
+                            "args": [
+                              {
+                                "op": "*",
+                                "args": [
+                                  0.3,
+                                  "p"
+                                ]
+                              },
+                              {
+                                "op": "*",
+                                "args": [
+                                  0.7,
+                                  {
+                                    "op": "*",
+                                    "args": [
+                                      "p",
+                                      {
+                                        "op": "+",
+                                        "args": [
+                                          "p",
+                                          {
+                                            "op": "*",
+                                            "args": [
+                                              1.5,
+                                              {
+                                                "op": "+",
+                                                "args": [
+                                                  "p",
+                                                  2
+                                                ]
+                                              }
+                                            ]
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

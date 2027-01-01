@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 
 use crate::bands::Band;
 use crate::clip::RIdx;
-use crate::emit::cse_templates_with_support;
+use crate::emit::cse_observed;
 use crate::helpers::{map_expr_children, op, ser_expr};
 use crate::jacobian::JacEntry;
 use crate::system::SysView;
@@ -96,8 +96,7 @@ pub(crate) fn hoist_observed_bands(
     while sv.variables.keys().any(|k| k.starts_with(&pfx)) {
         pfx.push('x');
     }
-    let (templates, rewritten) =
-        cse_templates_with_support(&coefs, min_nodes, &pfx, support_conditions);
+    let (templates, rewritten) = cse_observed(&coefs, min_nodes, &pfx, support_conditions);
     if templates.is_empty() {
         return None;
     }
