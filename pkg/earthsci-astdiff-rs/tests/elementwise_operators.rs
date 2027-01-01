@@ -133,13 +133,68 @@ fn an_application_as_the_value_of_a_makearray_region() {
         json!({"op": "*", "args": [2, {"op": "*", "args": [2,
             {"op": "index", "args": ["u", "_r1"]}]}]})
     );
-    let err = view(json!({"op": "apply_operator", "args": [], "name": "share",
-        "bindings": {"f": "u"}}))
-    .unwrap_err();
-    assert!(
-        err.0
-            .contains("`share`, applied elementwise inside a `makearray` region"),
-        "{}",
-        err.0
-    );
+    let shared =
+        json!({"op": "apply_operator", "args": [], "name": "share", "bindings": {"f": "u"}});
+    for value in [
+        shared.clone(),
+        json!({"op":"apply_operator","args":[],"name":"twice","bindings":{"f":shared,"by":"b"}}),
+    ] {
+        let err = view(value).unwrap_err();
+        assert!(
+            err.0
+                .contains("`share`, applied elementwise inside a `makearray` region"),
+            "{}",
+            err.0
+        );
+    }
+}
+
+#[test]
+fn region_axes() {
+    let text = fs::read_to_string(root().join("tests/valid/elementwise_operators.esm")).unwrap();
+    let wbands = |app: Value, ny: usize, wrt: Wrt, region: bool| {
+        let mut d: Value = serde_json::from_str(&text).unwrap();
+        d["index_sets"]["y"]["size"] = json!(ny);
+        let eqs = &mut d["models"]["Box"]["equations"];
+        if region {
+            eqs[6]["rhs"] =
+                json!({"op":"makearray","args":[],"regions":[[[1,3],[1,ny]]],"values":[app]});
+        } else {
+            eqs[5]["rhs"] = app;
+        }
+        let file = earthsci_ast::load_string(&d.to_string()).unwrap();
+        jacobian_bands_view(&sysview(&file, None).unwrap(), wrt, None)
+            .unwrap()
+            .iter()
+            .map(serialize_band)
+            .filter(|b| b["row"] == "w")
+            .collect::<Vec<_>>()
+    };
+    for (f, rank) in [("w", 2), ("u", 1)] {
+        let app =
+            json!({"op":"apply_operator","args":[],"name":"twice","bindings":{"f":f,"by":"b"}});
+        let bands = wbands(app, 1, Wrt::States, true);
+        let b = &bands[0];
+        assert_eq!(
+            b["col_idx"],
+            json!(&b["row_idx"].as_array().unwrap()[..rank])
+        );
+    }
+    let app = json!({"op":"apply_operator","args":[],"name":"growth","bindings":{"f":"w","g":"p"}});
+    // Compare the column axis independently of the lift's local index names.
+    let layout = |region| {
+        let bands = wbands(app.clone(), 2, Wrt::Parameters, region);
+        assert_eq!(bands.len(), 1);
+        let b = &bands[0];
+        let row = b["row_idx"].as_array().unwrap();
+        let axes: Vec<_> = b["col_idx"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| row.iter().position(|y| y == x))
+            .collect();
+        json!([b["rows"], b["col"], axes])
+    };
+    assert_eq!(layout(true), layout(false));
+    assert_eq!(layout(true), json!([[[1, 3], [1, 2]], "p", [0]]));
 }

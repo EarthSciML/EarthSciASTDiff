@@ -110,6 +110,34 @@ end
     # a parameter read both at the element and as a whole has no single argument
     # to read at the cell
     shared = Dict{String, Any}("op" => "apply_operator", "args" => Any[], "name" => "share", "bindings" => Dict("f" => "u"))
-    region["values"] = Any[shared]
-    @test_throws r"`share`, applied elementwise inside a `makearray` region, reads its parameter `f`" vjp_document(_ew_variant(region; at = "D(u)"))
+    for value in (shared, _twice(shared))
+        region["values"] = Any[value]
+        @test_throws r"`share`, applied elementwise inside a `makearray` region, reads its parameter `f`" vjp_document(_ew_variant(region; at = "D(u)"))
+    end
+end
+
+@testset "elementwise operators: region axes" begin
+    function wbands(app, ny, wrt; region = true)
+        d = EarthSciASTDiff.JSON3.read(read(joinpath(FIXTURES, _EW), String), Dict{String, Any})
+        d["index_sets"]["y"]["size"] = ny
+        eqs = d["models"]["Box"]["equations"]
+        if region
+            eqs[7]["rhs"] = Dict("op" => "makearray", "args" => Any[], "regions" => [[[1, 3], [1, ny]]], "values" => [app])
+        else
+            eqs[6]["rhs"] = app
+        end
+        file = EarthSciAST.load_string(EarthSciASTDiff.JSON3.write(d))
+        return [EarthSciASTDiff.serialize_band(en) for en in jacobian_bands(file, "Box"; wrt) if en.u == "w"]
+    end
+    for f in ("w", "u")
+        band = only(wbands(_twice(f), 1, :states))
+        @test band["col_idx"] == band["row_idx"][1:(f == "w" ? 2 : 1)]
+    end
+    app = Dict("op" => "apply_operator", "args" => Any[], "name" => "growth", "bindings" => Dict("f" => "w", "g" => "p"))
+    # Compare the column axis independently of the lift's local index names.
+    function layout(region)
+        band = only(wbands(app, 2, :parameters; region))
+        return (band["rows"], band["col"], indexin(band["col_idx"], band["row_idx"]))
+    end
+    @test layout(true) == layout(false) == ([[1, 3], [1, 2]], "p", [1])
 end

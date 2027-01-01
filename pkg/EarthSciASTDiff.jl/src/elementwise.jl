@@ -177,6 +177,9 @@ function _refuse_two_reads(r::OpExpr, ctx)
     L = _layer()
     D = _def!(L, r.name)
     D.rank == 0 || return
+    for arg in _value_args(r, D), nested in _applied!(OpExpr[], arg, L.registry)
+        _refuse_two_reads(nested, ctx)
+    end
     for p in D.params
         (p in D.value && p in D.array) || continue
         b = get(something(r.bindings, Dict{String, ASTExpr}()), p, nothing)

@@ -32,7 +32,11 @@ fn elementwise(op: &str) -> bool {
 
 // The references `e` holds in elementwise position, where the lift reaches
 // them, whose definition has no array body.
-fn applied<'a>(e: &'a Expr, raw: &IndexMap<String, Value>, out: &mut Vec<&'a ExpressionNode>) {
+pub(crate) fn applied<'a>(
+    e: &'a Expr,
+    raw: &IndexMap<String, Value>,
+    out: &mut Vec<&'a ExpressionNode>,
+) {
     let Expr::Operator(n) = e else { return };
     if is_ref(e) {
         if !n.name.as_deref().is_some_and(|d| has_array_body(d, raw)) {
@@ -274,6 +278,13 @@ fn refuse_two_reads(r: &ExpressionNode, layer: &RefLayer, ctx: &Ctx) -> Result<(
     let d = layer.def(r.name.as_deref().unwrap_or(""))?;
     if d.rank > 0 {
         return Ok(());
+    }
+    let mut nested = Vec::new();
+    for arg in crate::inline::value_args(r, &d) {
+        applied(arg, &layer.registry, &mut nested);
+    }
+    for inner in nested {
+        refuse_two_reads(inner, layer, ctx)?;
     }
     for p in &d.params {
         if !(d.value.contains(p) && d.array.contains(p)) {
