@@ -504,6 +504,7 @@ function _scatter_term(
         b::Band, coef::ASTExpr, out::String, ci::Vector{ASTExpr}, shape_o::Vector{Int},
         wrt::Symbol, conj, body, bodynames::Set{String}, taken::Set{String}; ctx = nothing
     )
+    _check_rank(out, ci, shape_o)
     # the equality drops every ghost, but on the forcing axis a dropped
     # point is a lost gradient
     wrt == :forcing && _ghost_conjuncts(b, out, ci, shape_o, wrt)

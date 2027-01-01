@@ -726,6 +726,26 @@ fn row_names(shape_u: &[i64]) -> Vec<RIdx> {
         .collect()
 }
 
+/// A scalar term `e` of an array-level expression, the same value in every
+/// cell (spec §3.5): each of its sites is one band over the whole of
+/// `shape_u` whose column reads no row index, a scalar's `cidx` being empty.
+fn broadcast_bands(
+    out: &mut Vec<Band>,
+    e: &Expr,
+    v: &str,
+    ctx: &Ctx,
+    shape_u: &[i64],
+    scale: &[Expr],
+    co: bool,
+) -> R<()> {
+    let rows: Vec<(i64, i64)> = shape_u.iter().map(|n| (1, *n)).collect();
+    let names: Vec<RIdx> = cell_names(e, shape_u, scale)
+        .into_iter()
+        .map(RIdx::Name)
+        .collect();
+    scalar_bands(out, e, v, ctx, &rows, &names, scale, co)
+}
+
 fn bands_array(
     out: &mut Vec<Band>,
     e: &Expr,
@@ -738,6 +758,9 @@ fn bands_array(
     if let Expr::Variable(name) = e {
         if name != v {
             return Ok(());
+        }
+        if !is_array_expr(e, ctx) {
+            return broadcast_bands(out, e, v, ctx, shape_u, scale, co);
         }
         let names = row_names(shape_u);
         let org = ctx.origins.get(name);
@@ -795,10 +818,7 @@ fn bands_array(
         "*" => {
             let arr: Vec<&Expr> = n.args.iter().filter(|x| is_array_expr(x, ctx)).collect();
             if arr.is_empty() {
-                return Err(BandError(
-                    "elementwise product of 0 array-valued factors at array level; wrap in a faq node"
-                        .into(),
-                ));
+                return broadcast_bands(out, e, v, ctx, shape_u, scale, co);
             }
             if let [array] = arr.as_slice() {
                 let sc = n.args.iter().filter(|x| !is_array_expr(x, ctx));
@@ -994,6 +1014,18 @@ fn bands_faq(
     co: bool,
 ) -> R<()> {
     let eoidx: Vec<String> = n.output_idx.clone().unwrap_or_default();
+    if eoidx.is_empty() && !shape_u.is_empty() {
+        // a scalar sum, the same value in every cell: its bands on every row
+        let names = cell_names(&Expr::Operator(n.clone().into()), shape_u, scale);
+        let mut sub = Vec::new();
+        bands_faq_named(&mut sub, n, eoidx, v, ctx, &[], scale, co)?;
+        for mut b in sub {
+            b.rows = shape_u.iter().map(|s| (1, *s)).collect();
+            b.ridx = names.iter().cloned().map(RIdx::Name).collect();
+            out.push(b);
+        }
+        return Ok(());
+    }
     let single = singleton_dims(&eoidx)?;
     if !single.iter().any(|&s| s) {
         return bands_faq_named(out, n, eoidx, v, ctx, shape_u, scale, co);
@@ -1407,7 +1439,7 @@ fn bands_makearray(
             };
             bands_array(&mut sub, val, v, ctx, &sub_shape, scale, co)?;
             let origins: Vec<i64> = if let Expr::Operator(vn) = frame {
-                if vn.op == "faq" {
+                if vn.op == "faq" && val_rank.is_some_and(|r| r > 0) {
                     let empty = HashMap::new();
                     let vr = vn.ranges.as_ref().unwrap_or(&empty);
                     let mut o = Vec::new();
@@ -1541,6 +1573,12 @@ fn push_index(e: &Expr, idx: &[Expr], ctx: &Ctx, at: &AtFn) -> R<Expr> {
             Ok(op("index", args))
         }
         Expr::Operator(n) if scalar_read(n, ctx) => Ok(e.clone()),
+        // a scalar sum
+        Expr::Operator(n)
+            if n.op == "faq" && n.output_idx.as_ref().is_none_or(|o| o.is_empty()) =>
+        {
+            Ok(e.clone())
+        }
         Expr::Operator(n) if n.op == "faq" => {
             let aligned = at(e)?;
             faq_at(n, aligned.as_deref().unwrap_or(idx), ctx)

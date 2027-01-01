@@ -24,7 +24,7 @@ use common::{load, root};
 const SS: (Wrt, Wrt) = (Wrt::States, Wrt::States);
 
 /// Every axis with a value golden (spec §9.6).
-const PRODUCT_AXES: [(&str, Wrt); 29] = [
+const PRODUCT_AXES: [(&str, Wrt); 32] = [
     ("bd_chem", Wrt::States),
     ("adv_interior", Wrt::States),
     ("contracted_ops", Wrt::States),
@@ -54,6 +54,9 @@ const PRODUCT_AXES: [(&str, Wrt); 29] = [
     ("product_reduction_scan", Wrt::States),
     ("sum_terms", Wrt::States),
     ("sum_terms", Wrt::Parameters),
+    ("scalar_broadcast", Wrt::States),
+    ("scalar_broadcast", Wrt::Parameters),
+    ("scalar_broadcast", Wrt::Time),
 ];
 
 const SECOND_ORDER: [(&str, (Wrt, Wrt)); 23] = [

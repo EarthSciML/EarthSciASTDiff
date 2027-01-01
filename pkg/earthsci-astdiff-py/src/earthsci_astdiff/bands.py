@@ -408,6 +408,9 @@ def _bands_array(out, e: Expr, v: str, ctx: Ctx, shape_u, scale, co: bool) -> No
     if isinstance(e, str):
         if e != v:
             return
+        if not is_array_expr(e, ctx):
+            _broadcast_bands(out, e, v, ctx, shape_u, scale, co)
+            return
         names = [f"_r{k + 1}" for k in range(len(shape_u))]
         coef = mul(*scale) if co else _ONE
         out.append(Band([(1, n) for n in shape_u], list(names), [n for n in names], coef))
@@ -428,9 +431,8 @@ def _bands_array(out, e: Expr, v: str, ctx: Ctx, shape_u, scale, co: bool) -> No
     elif o == "*":
         arr = [x for x in e.args if is_array_expr(x, ctx)]
         if not arr:
-            raise BandError(
-                "elementwise product of 0 array-valued factors at array level; wrap in a faq node"
-            )
+            _broadcast_bands(out, e, v, ctx, shape_u, scale, co)
+            return
         if len(arr) == 1:
             sc = [x for x in e.args if not is_array_expr(x, ctx)]
             if not any(occurs_var(x, v) for x in sc):
@@ -461,6 +463,15 @@ def _bands_array(out, e: Expr, v: str, ctx: Ctx, shape_u, scale, co: bool) -> No
         else:
             names = [f"_r{k + 1}" for k in range(len(shape_u))]
             _scalar_bands(out, e, v, ctx, [(1, n) for n in shape_u], names, scale, co)
+
+
+def _broadcast_bands(out, e: Expr, v: str, ctx: Ctx, shape_u, scale, co: bool) -> None:
+    """A scalar term ``e`` of an array-level expression, the same value in
+    every cell (spec §3.5): each of its sites is one band over the whole of
+    ``shape_u`` whose column reads no row index, a scalar's ``cidx`` being
+    empty."""
+    names = _cell_names(e, shape_u, scale)
+    _scalar_bands(out, e, v, ctx, [(1, n) for n in shape_u], names, scale, co)
 
 
 def _cells(e: Expr, ctx: Ctx, shape_u, scale) -> ExprNode:
@@ -546,6 +557,13 @@ def _bands_faq(out, e: ExprNode, v: str, ctx: Ctx, shape_u, scale, co: bool) -> 
     conjuncts; its row-only conjuncts guard the band); a gathered column
     yields a band with contracted dimensions and the whole residual guard."""
     eoidx = e.output_idx or []
+    if not eoidx and shape_u:
+        # a scalar sum, the same value in every cell: its bands on every row
+        scalar: list[Band] = []
+        _bands_faq_named(scalar, e, [], v, ctx, [], scale, co)
+        names = _cell_names(e, shape_u, scale)
+        out.extend(replace(b, rows=[(1, n) for n in shape_u], ridx=list(names)) for b in scalar)
+        return
     single = singleton_dims(eoidx)
     if not any(single):
         _bands_faq_named(out, e, [str(x) for x in eoidx], v, ctx, shape_u, scale, co)
@@ -759,7 +777,7 @@ def _bands_makearray(out, e: ExprNode, v: str, ctx: Ctx, scale, co: bool) -> Non
             else:
                 sub_shape = [rows[k][1] - rows[k][0] + 1 for k in nonsing]
             _bands_array(sub, val, v, ctx, sub_shape, scale, co)
-            if isinstance(frame, ExprNode) and frame.op == "faq":
+            if isinstance(frame, ExprNode) and frame.op == "faq" and val_rank:
                 vr = frame.ranges or {}
                 origins = [
                     _range_of(vr[n], ctx)[0] if isinstance(n, str) and n in vr else 1
@@ -828,6 +846,8 @@ def _push_index(e: Expr, idx: list, ctx: Ctx, at=lambda _n: None) -> Expr:
         if _scalar_read(e, ctx):
             return e
         if e.op == "faq":
+            if not e.output_idx:
+                return e  # a scalar sum
             ix = at(e)
             return _faq_at(e, idx if ix is None else ix, ctx)
         if e.op in ("makearray", "index"):

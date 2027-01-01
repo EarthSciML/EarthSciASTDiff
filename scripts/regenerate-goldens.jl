@@ -16,6 +16,7 @@ for name in (
         "narrow_step_bypassed",
         "narrow_step_shared",
         "product_reduction_scan",
+        "scalar_broadcast",
     )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     mname = first(keys(file.models))
@@ -285,6 +286,8 @@ for (name, wrt) in (
         ("forcing_bracket", :forcing),
         ("forcing_bracket", :parameters),
         ("recurrence_sweep", :parameters),
+        ("scalar_broadcast", :parameters),
+        ("scalar_broadcast", :time),
     )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     mname = first(keys(file.models))
@@ -364,6 +367,7 @@ for (name, wrt) in (
         ("product_support_hoisted", :states),
         ("product_reduction_scan", :states),
         ("sum_terms", :states), ("sum_terms", :parameters),
+        ("scalar_broadcast", :states), ("scalar_broadcast", :parameters), ("scalar_broadcast", :time),
     )
     file = EarthSciAST.load_path(joinpath(root, "tests", "valid", "$name.esm"))
     tag = wrt == :states ? "" : ".$wrt"

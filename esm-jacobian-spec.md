@@ -410,6 +410,15 @@ given by an integer extent, or a synthetic lift index set, §4.2): those
 align by position, which needs equal rank. A `faq`, `makearray`, `index` or
 operator reference indexes its operands itself and is read as written.
 
+**A scalar term of a whole-array expression is broadcast.** A term with no
+array result (`a`, `b*c`, `s/k`, `t`, a scalar observed or a scalar sum, a `faq`
+with an empty `output_idx`, in `D(u) = a - b*c + p*u`, or a whole right-hand
+side `q - r` of scalars) has the same value in every cell. A site in it is a
+band over every row, with the scalar rule's coefficient (§3.2), and its column
+has the indices the site is written with: none for a scalar, so `col_idx` is
+`[]` and every row reads that one column, and the contracted ones for a read
+under a scalar sum. Fixture: `scalar_broadcast.esm`.
+
 **Elementwise products and quotients can be read per cell.** Each array
 operand is indexed at the row's cell, aligned as above, and the scalar product
 or quotient rule (§3.2) applies. For example, `-(ray*u)/h` over one index set

@@ -1108,6 +1108,7 @@ fn scatter_term_with_gather(
     ctx: Option<&Ctx>,
     prefer_gather: bool,
 ) -> R<Option<Value>> {
+    check_rank(out, ci, shape_o)?;
     // the equality drops every ghost, but on the forcing axis a dropped
     // point is a lost gradient
     if wrt == Wrt::Forcing {

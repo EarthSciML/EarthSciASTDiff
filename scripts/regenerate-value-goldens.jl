@@ -38,6 +38,7 @@ const STATE_NAMES = (
     "product_support_hoisted",
     "product_reduction_scan",
     "sum_terms",
+    "scalar_broadcast",
 )
 # The native compiler declines a derived model whose coefficients carry a sum,
 # a filter or a non-`+` reduction (`compiler_refused_rule`); the interpreter
@@ -46,8 +47,8 @@ const INTERPRETED = ("contracted_ops", "contracting_observed", "filtered_scan", 
 for (name, wrt, t, tag) in Iterators.flatten(
         (
             ((n, :states, 0.7, "") for n in STATE_NAMES),
-            (("tgrad_photolysis", :time, 0.7, ".time"), ("tgrad_named_steps", :time, 0.7, ".time"), ("tgrad_surface", :time, 0.7, ".time")),
-            (("recurrence_sweep", :parameters, 0.7, ".parameters"), ("param_chain", :parameters, 0.7, ".parameters"), ("sum_terms", :parameters, 0.7, ".parameters")),
+            (("tgrad_photolysis", :time, 0.7, ".time"), ("tgrad_named_steps", :time, 0.7, ".time"), ("tgrad_surface", :time, 0.7, ".time"), ("scalar_broadcast", :time, 0.7, ".time")),
+            (("recurrence_sweep", :parameters, 0.7, ".parameters"), ("param_chain", :parameters, 0.7, ".parameters"), ("sum_terms", :parameters, 0.7, ".parameters"), ("scalar_broadcast", :parameters, 0.7, ".parameters")),
             (
                 ("forcing_bracket", w, t, ".$w$sfx") for w in (:forcing, :parameters)
                     for (t, sfx) in ((0.37, ""), (2.0, ".w0"))

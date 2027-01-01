@@ -588,6 +588,7 @@ def _scatter_term(
     """One entry's term landing in output variable ``out`` (shape
     ``shape_o``) at column index ``ci``: Σ over the points with ``ci == j``
     of ``body``, under the extra filter conjuncts ``conj``."""
+    _check_rank(out, ci, shape_o)
     # the equality drops every ghost, but on the forcing axis a dropped
     # point is a lost gradient
     if wrt == "forcing":

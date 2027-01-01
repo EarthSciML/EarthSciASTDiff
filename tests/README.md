@@ -127,6 +127,12 @@ Cross-language test surface for EarthSciASTDiff (mirrors EarthSciAST's
     goldens (derived definitions `pair.d_w.s<k>@<shape>`) are checked byte
     for byte by Julia and Rust (Python expands references at load); the
     Julia reference checks points and values against the expanded system
+  - `scalar_broadcast.esm` — scalar terms of whole-array right-hand sides
+    (spec §3.5): a scalar parameter, state, observed and `t` alone in a sum,
+    products and quotients of scalars, scalar sums over an array, scalars as the
+    values of a makearray's regions, and a right-hand side with no array in it.
+    Each band covers every row, and the column of a scalar variable has no
+    index. Goldens on the states, `parameters` and `time` axes
   - `sum_terms.esm` — sums of a weight times a part that reads a state at
     several points (spec §9.3, sum terms): with a branch inside the part, a
     range that starts at 2, a sum inside the summand, a filter on another
