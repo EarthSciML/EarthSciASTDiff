@@ -198,14 +198,20 @@ end
 end
 
 @testset "product documents: the ifelse guard makes every reduced name occur" begin
-    # contracting_observed's third entry reads its contracted name only in
-    # its column index: Jᵀλ's body must still mention it
-    file = fixture("contracting_observed.esm")
+    # Reverse the four columns in c's sum so a shifted gather cannot apply.
+    # The scatter reads k only in the column index, so its guard must mention k.
+    path = joinpath(FIXTURES, "contracting_observed.esm")
+    source = EarthSciASTDiff.JSON3.read(read(path, String), Dict{String, Any})
+    equations = source["models"]["ContractingObserved"]["equations"]
+    c = only(eq["rhs"] for eq in equations if eq["lhs"] == "c")
+    c["args"][2]["expr"]["args"][3] = Dict("op" => "-", "args" => Any[5, "k"])
+    file = EarthSciAST.load_string(stable_json(source))
     doc, io = vjp_document(file)
     m = doc["models"][io.model]
     rhs = only(eq["rhs"] for eq in m["equations"] if eq["lhs"] isa AbstractDict && eq["lhs"]["args"] == [io.vjp["u"]])
-    text = stable_json(rhs)
-    @test occursin("\"ifelse\"", text)
+    scatter = only(term for term in rhs["args"] if term["expr"]["op"] == "ifelse")
+    reduced = only(setdiff(keys(scatter["ranges"]), scatter["output_idx"]))
+    @test occursin(stable_json(reduced), stable_json(scatter["expr"]["args"][1]))
 end
 
 @testset "product documents: refusals" begin
