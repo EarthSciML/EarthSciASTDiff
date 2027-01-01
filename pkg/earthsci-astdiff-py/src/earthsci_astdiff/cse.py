@@ -13,7 +13,9 @@ import struct
 from earthsci_ast.esm_types import Expr, ExprNode
 from earthsci_ast.expr_walk import iter_children, map_children
 
+from .bands import _range_parents
 from .expr_helpers import key_json, ser_expr
+from .inline import binders
 
 
 def _leaf_key(e: Expr) -> str:
@@ -199,12 +201,45 @@ def _conditional_subtrees(t, roots, min_nodes, conditions):
     return inline
 
 
+def _loop_bound_subtrees(t):
+    """The subtrees with an occurrence under a loop of a coefficient's own that
+    binds an index they read, such as a term of an inner sum. An observed has
+    only the axes of the band, and no value for that index."""
+    n = len(t.reps)
+    own = [set(binders(r)) if isinstance(r, ExprNode) else set() for r in t.reps]
+    names = set().union(*own)
+    if not names:
+        return [False] * n
+    none: frozenset[str] = frozenset()
+    reads = [none] * n  # the indices of `names` each reads, less its own
+    for i, r in enumerate(t.reps):
+        if isinstance(r, str):
+            reads[i] = names & {r}
+        elif isinstance(r, ExprNode):
+            s = none.union(*(reads[k - 1] for k in t.kids[i]))
+            for rg in (r.ranges or {}).values():
+                s = s.union(names.intersection(_range_parents(rg)))
+            reads[i] = s - own[i]
+    bound = [False] * n
+    around: list[set[str]] = [set() for _ in range(n)]  # the indices bound around some occurrence
+    for i in range(n - 1, -1, -1):
+        bound[i] = bool(around[i])
+        inner = around[i]
+        inner.update(own[i])
+        if inner:
+            for k in t.kids[i]:
+                if reads[k - 1]:
+                    around[k - 1] |= inner & reads[k - 1]
+    return bound
+
+
 def cse_templates(
     exprs: list[Expr],
     min_nodes: int = 12,
     prefix: str = "jt",
     *,
     support_conditions: tuple[Expr, ...] | None = None,
+    observed: bool | None = None,
 ):
     """Extract repeated subtrees by the rule of esm-jacobian-spec §4.1 (the
     reference's cse.jl). Every distinct subtree is visited once, largest
@@ -212,7 +247,12 @@ def cse_templates(
     occurrences left once every larger extracted subtree is a reference whose
     body is kept once; one of at least ``min_nodes`` nodes that still counts
     at least 2 is extracted and named ``<prefix><k>`` in visiting order.
-    Returns (templates: {name: body}, rewritten exprs)."""
+    Returns (templates: {name: body}, rewritten exprs).
+
+    With ``observed`` (by default, with ``support_conditions``), the extracted
+    subtrees are to be variables rather than fragments put back where they
+    were, and a subtree that reads an index bound by a loop around it inside
+    its input stays where it is."""
     t = _CSEIndex()
     roots = [t.intern(e) for e in exprs]
     n = len(t.reps)
@@ -234,6 +274,8 @@ def cse_templates(
         if support_conditions is None
         else _conditional_subtrees(t, roots, min_nodes, conditions)
     )
+    if support_conditions is not None if observed is None else observed:
+        inline = [a or b for a, b in zip(inline, _loop_bound_subtrees(t), strict=True)]
     for r in roots:
         uses[r - 1] += 1
     name: list[str | None] = [None] * n

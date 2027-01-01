@@ -17,3 +17,11 @@ def test_prunes_a_condition_that_assume_rewrote():
     e = _ife(c, _ife(q, _ife(cq, "a", "b"), "d"), "f")
     want = _ife(c, _ife(q, "a", "d"), "f")
     assert skey(simplify_branches(e)) == skey(want)
+
+
+def test_literals_compare_as_a_document_writes_them():
+    c = op("<", "x", "y")
+    assert simplify_branches(_ife(c, 0.0, 0)) == 0
+    assert simplify_branches(_ife(c, 0.5, 0)).op == "ifelse"
+    e = _ife(op(">", "x", 0), _ife(op(">", "x", 0.0), "x", "y"), "y")
+    assert skey(simplify_branches(e)) == skey(_ife(op(">", "x", 0), "x", "y"))

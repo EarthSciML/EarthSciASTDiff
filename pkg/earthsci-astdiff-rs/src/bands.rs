@@ -1698,7 +1698,7 @@ fn from_one(r: &RangeSpec) -> bool {
 }
 
 /// The parent indices a dependent range (`{"from": X, "of": [...]}`) names.
-fn range_parents(r: &RangeSpec) -> &[String] {
+pub(crate) fn range_parents(r: &RangeSpec) -> &[String] {
     match r {
         RangeSpec::IndexSetRef { of: Some(of), .. } => of,
         _ => &[],

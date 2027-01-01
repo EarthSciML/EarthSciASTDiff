@@ -107,7 +107,11 @@ def hoist_observed(
     while any(str(k).startswith(pfx) for k in sv.variables):
         pfx += "x"
     templates, rewritten = cse_templates(
-        coefs, min_nodes=min_nodes, prefix=pfx, support_conditions=support_conditions
+        coefs,
+        min_nodes=min_nodes,
+        prefix=pfx,
+        support_conditions=support_conditions,
+        observed=True,
     )
     if not templates:
         return None
