@@ -268,9 +268,20 @@ function _summed_from_name!(L::RefLayer, name::String)
     return get(L.defs, name, nothing)
 end
 
+# A scalar reduction broadcast to an array needs one tangent and one
+# cotangent. Stay outside index binders and conditional branches.
+function _lift_broadcasts(W::_SumWalk, e::ASTExpr)
+    e isa OpExpr || return e
+    if e.op == "faq" && isempty(something(e.output_idx, Any[])) && _reads_act(W, e)
+        return VarExpr(W.make(e, Int[], nothing))
+    end
+    e.op in ("+", "-", "*", "/", "^", "makearray") || return e
+    return map_children(c -> _lift_broadcasts(W, c), e)
+end
+
 # `sv` with the sums of its equations written through their terms' arrays, each
 # one more observed; `sv` itself when there is none.
-function _sum_view(sv::SysView, wrt::Symbol, forcing, info)
+function _sum_view(sv::SysView, wrt::Symbol, forcing, info; reverse::Bool)
     targets = Set{String}(_targets(sv, wrt, forcing, info.obs))
     active = union!(_reader_closure(info.obs, targets), targets)
     wrt == :forcing && setdiff!(active, targets)
@@ -305,7 +316,8 @@ function _sum_view(sv::SysView, wrt::Symbol, forcing, info)
                 end
             end
             W = _SumWalk(L, info.ctx, active, IdDict{OpExpr, Bool}(), make)
-            rhs = _lift_sums(W, eq.rhs, _no_around())
+            rhs = isempty(get(info.ctx.shapes, s, Int[])) ? eq.rhs : _lift_broadcasts(W, eq.rhs)
+            reverse && (rhs = _lift_sums(W, rhs, _no_around()))
             rhs === eq.rhs || (equations[i] = EarthSciAST.Equation(eq.lhs, rhs; _comment = eq._comment))
         end
         isempty(extra) && return sv

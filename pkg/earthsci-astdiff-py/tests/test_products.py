@@ -184,6 +184,30 @@ def test_evaldoc_element_derivative_lhs_refused():
 # ── product documents: goldens ───────────────────────────────────────────────
 
 
+@pytest.mark.parametrize("build", [jvp_document, vjp_document])
+@pytest.mark.parametrize("wrt", ["states", "parameters"])
+def test_scalar_broadcast_linear_work(build, wrt, valid_dir):
+    # Only x grows (y stays at two). No FAQ loop nest may traverse x twice,
+    # whether the row and reduction ranges are in one FAQ or nested FAQs.
+    _, sv = _sv(valid_dir, "scalar_broadcast")
+    doc, _ = build(sv, wrt=wrt)
+
+    def check(node, loops=0):
+        if isinstance(node, dict):
+            if node.get("op") == "faq":
+                for bounds in node["ranges"].values():
+                    if bounds == {"from": "x"} or isinstance(bounds, list) and bounds[1] == 3:
+                        loops += 1
+                assert loops <= 1, node
+            for child in node.values():
+                check(child, loops)
+        elif isinstance(node, list):
+            for child in node:
+                check(child, loops)
+
+    check(doc["models"])
+
+
 @pytest.mark.parametrize("name,wrt", PRODUCT_AXES)
 @pytest.mark.parametrize("kind", ["jvp", "vjp"])
 def test_product_goldens(name, wrt, kind, valid_dir, golden_dir):

@@ -446,6 +446,11 @@ end
 # column's extent.
 function _gather_form(b::Band, ci, shape_o, conj, body, bodynames)
     (isempty(shape_o) || !_has_names(b) || b.guard !== nothing || b.join !== nothing) && return :scatter
+    # For a scalar row, the contraction itself is the gather box.
+    if isempty(b.rows)
+        rows = [(lo, hi) for (_, lo, hi) in b.contracted]
+        b = Band(rows, first.(b.contracted), b.cidx, b.coef)
+    end
     rown = _row_names(b)
     sh = Tuple{String, Int}[]       # a shifted row name, or ("", k) at a literal k
     for e in ci
@@ -1744,6 +1749,8 @@ function jvp_document(
     info = _rec_info(sv)
     _through_recurrence(info, _targets(sv, wrt, forcing, info.obs)) &&
         return _jvp_sweeps(sv, _first_pass(sv, wrt, forcing), wrt, forcing, cse, cse_min_nodes)
+    sw = _sum_view(sv, wrt, forcing, info; reverse = false)
+    sw === sv || ((sv, info) = (sw, _rec_info(sw)))
     return _jvp_document(sv, _product_pass(sv, wrt, forcing, info), forcing; cse = cse, cse_min_nodes = cse_min_nodes)
 end
 
@@ -1760,7 +1767,7 @@ end
     sw = _stencil_view(sv, wrt, forcing, info)
     sw === sv || ((sv, info) = (sw, _rec_info(sw)))
     # the sums that read a column through an array of their terms
-    sw = _sum_view(sv, wrt, forcing, info)
+    sw = _sum_view(sv, wrt, forcing, info; reverse = true)
     sw === sv || ((sv, info) = (sw, _rec_info(sw)))
     return _vjp_document(sv, _product_pass(sv, wrt, forcing, info; uses = true), forcing; cse = cse, cse_min_nodes = cse_min_nodes)
 end

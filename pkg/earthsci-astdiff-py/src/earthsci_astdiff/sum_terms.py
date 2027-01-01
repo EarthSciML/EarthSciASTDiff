@@ -185,6 +185,16 @@ class _Walk:
         read = op("index", self.make(value, ext), *(_shifted(n, 1 - box[n][0]) for n in idx))
         return replace(e, args=[], expr=put(read))
 
+    def lift_broadcasts(self, e):
+        """Share a broadcast reduction outside index binders and branches."""
+        if not isinstance(e, ExprNode):
+            return e
+        if e.op == "faq" and not e.output_idx and self.reads_act(e):
+            return self.make(e, [])
+        if e.op not in ("+", "-", "*", "/", "^", "makearray"):
+            return e
+        return map_children(e, self.lift_broadcasts)
+
     def lift(self, e, a: _Around):
         """``e`` with the sums inside it written through their terms' arrays."""
         if not isinstance(e, ExprNode) or not self.reads_act(e):
@@ -231,7 +241,7 @@ def _active(targets: set[str], obs: dict) -> set[str]:
     return act
 
 
-def sum_view(sv: SysView, wrt: str, targets, obs: dict, ctx: Ctx) -> SysView:
+def sum_view(sv: SysView, wrt: str, targets, obs: dict, ctx: Ctx, *, reverse: bool) -> SysView:
     """``sv`` with the sums of its equations written through their terms'
     arrays, each one more observed; ``sv`` itself when there is none."""
     from .eval_cse import jcax_name
@@ -255,7 +265,8 @@ def sum_view(sv: SysView, wrt: str, targets, obs: dict, ctx: Ctx) -> SysView:
         if isinstance(eq.lhs, ExprNode) and eq.lhs.op == "ic":
             equations.append(eq)
             continue
-        scope, dot, own = (_lhs_subject(ser_expr(eq.lhs)) or "").rpartition(".")
+        subject = _lhs_subject(ser_expr(eq.lhs)) or ""
+        scope, dot, own = subject.rpartition(".")
         base = scope + dot + re.sub(r"[^A-Za-z0-9_]", "_", own)
 
         def make(value, ext, base=base):
@@ -267,7 +278,10 @@ def sum_view(sv: SysView, wrt: str, targets, obs: dict, ctx: Ctx) -> SysView:
                 extra.append(Equation(lhs=nm, rhs=value))
             return made[key]
 
-        rhs = _Walk(ctx, act, make).lift(eq.rhs, _Around())
+        walk = _Walk(ctx, act, make)
+        rhs = walk.lift_broadcasts(eq.rhs) if ctx.shapes.get(subject) else eq.rhs
+        if reverse:
+            rhs = walk.lift(rhs, _Around())
         equations.append(eq if rhs is eq.rhs else replace(eq, rhs=rhs))
     if not extra:
         return sv

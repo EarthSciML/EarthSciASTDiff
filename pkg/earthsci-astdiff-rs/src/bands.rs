@@ -1745,7 +1745,7 @@ fn scalar_read(n: &ExpressionNode, ctx: &Ctx) -> bool {
 }
 
 /// `e` with `f` applied to each child, the first error returned.
-fn try_map_children(e: &Expr, f: &mut dyn FnMut(&Expr) -> R<Expr>) -> R<Expr> {
+pub(crate) fn try_map_children(e: &Expr, f: &mut dyn FnMut(&Expr) -> R<Expr>) -> R<Expr> {
     let mut err = None;
     let out = map_expr_children(e, &mut |x| match f(x) {
         Ok(v) => v,

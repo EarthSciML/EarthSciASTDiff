@@ -946,6 +946,23 @@ fn gather_form(
     if shape_o.is_empty() || !has_names(b) || b.guard.is_some() || b.join.is_some() {
         return Gather::Scatter;
     }
+    // For a scalar row, the contraction itself is the gather box.
+    let promoted;
+    let b = if b.rows.is_empty() {
+        promoted = Band {
+            rows: b.contracted.iter().map(|(_, lo, hi)| (*lo, *hi)).collect(),
+            ridx: b
+                .contracted
+                .iter()
+                .map(|(n, _, _)| RIdx::Name(n.clone()))
+                .collect(),
+            contracted: Vec::new(),
+            ..b.clone()
+        };
+        &promoted
+    } else {
+        b
+    };
     let rown = row_names(b);
     // a shifted row name, or ("", k) at a literal k
     let mut sh: Vec<(String, i64)> = Vec::new();
@@ -2027,11 +2044,17 @@ pub fn jvp_document(
 /// It builds the direct bands and sweeps the observed graph. For a recurrence
 /// it builds the extended system and runs the tangent sweep.
 pub fn jvp_document_view(sv: &SysView, wrt: Wrt, opts: &ProductOptions) -> R<(Value, JvpIo)> {
-    let info = rec_info(sv)?;
-    if through_recurrence(&info, &targets(sv, wrt, opts.forcing, &info.obs)?) {
+    let mut info = rec_info(sv)?;
+    let ts = targets(sv, wrt, opts.forcing, &info.obs)?;
+    if through_recurrence(&info, &ts) {
         let ext = extended_for(sv, wrt, opts.forcing)?;
         return jvp_sweeps(sv, &ext, &ext.rows, wrt, opts);
     }
+    let sw = sum_view(sv, wrt, &ts, &info.obs, &info.ctx, false)?;
+    if let Some(sw) = &sw {
+        info = rec_info(sw)?;
+    }
+    let sv = sw.as_ref().unwrap_or(sv);
     let pp = product_pass(sv, wrt, opts.forcing, &info, false)?;
     jvp_pass(sv, &pp, opts)
 }
@@ -2073,7 +2096,7 @@ pub fn vjp_document_view(sv: &SysView, wrt: Wrt, opts: &ProductOptions) -> R<(Va
     let sv = sw.as_ref().unwrap_or(sv);
     // the sums that read a column through an array of their terms
     let ts = targets(sv, wrt, opts.forcing, &info.obs)?;
-    let sw = sum_view(sv, wrt, &ts, &info.obs, &info.ctx)?;
+    let sw = sum_view(sv, wrt, &ts, &info.obs, &info.ctx, true)?;
     if let Some(sw) = &sw {
         info = rec_info(sw)?;
     }

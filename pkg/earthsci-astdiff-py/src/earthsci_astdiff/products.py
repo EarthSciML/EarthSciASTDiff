@@ -509,6 +509,14 @@ def _gather_form(b: Band, ci: list, shape_o: list, conj: list, body, bodynames: 
     column's extent."""
     if not shape_o or not _has_names(b) or b.guard is not None or b.join is not None:
         return _SCATTER
+    # For a scalar row, the contraction itself is the gather box.
+    if not b.rows:
+        b = replace(
+            b,
+            rows=[(lo, hi) for _, lo, hi in b.contracted],
+            ridx=[n for n, _, _ in b.contracted],
+            contracted=[],
+        )
     rown = _row_names(b)
     sh: list = []  # a shifted row name, or ("", k) at a literal k
     for e in ci:
@@ -2038,8 +2046,12 @@ def jvp_document(
     sv = sysview(obj, model_name, data_sources, parameters=parameters)
     _check_axis(wrt)
     info = _rec_info(sv)
-    if _through_recurrence(info, _targets(sv, wrt, forcing, info.obs)):
+    targets = _targets(sv, wrt, forcing, info.obs)
+    if _through_recurrence(info, targets):
         return _jvp_sweeps(sv, _first_pass(sv, wrt, forcing), wrt, forcing, cse, cse_min_nodes)
+    lifted = sum_view(sv, wrt, targets, info.obs, info.ctx, reverse=False)
+    if lifted is not sv:
+        sv, info = lifted, _rec_info(lifted)
     pp = _product_pass(sv, wrt, forcing, info)
     return _jvp_document(sv, pp, forcing, cse=cse, cse_min_nodes=cse_min_nodes)
 
@@ -2065,10 +2077,11 @@ def vjp_document(
     sv = sysview(obj, model_name, data_sources, parameters=parameters)
     _check_axis(wrt)
     info = _rec_info(sv)
-    if _through_recurrence(info, _targets(sv, wrt, forcing, info.obs)):
+    targets = _targets(sv, wrt, forcing, info.obs)
+    if _through_recurrence(info, targets):
         return _vjp_sweeps(sv, _first_pass(sv, wrt, forcing), wrt, forcing, cse, cse_min_nodes)
     # the sums that read a column through an array of their terms (§9.3)
-    lifted = sum_view(sv, wrt, _targets(sv, wrt, forcing, info.obs), info.obs, info.ctx)
+    lifted = sum_view(sv, wrt, targets, info.obs, info.ctx, reverse=True)
     if lifted is not sv:
         sv, info = lifted, _rec_info(lifted)
     pp = _product_pass(sv, wrt, forcing, info)

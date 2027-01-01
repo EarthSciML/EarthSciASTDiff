@@ -3097,6 +3097,14 @@ stays inline. For a condition read by multiple support tests, the size
 threshold counts the condition's AST nodes plus the `ifelse` and its two
 branch slots.
 
+**Broadcast reductions.** Before forming the direct bands for a first-order
+product, lift an active scalar `faq` broadcast on a whole-array right-hand
+side into a shared scalar observed. Walk arithmetic operands and
+`makearray` values, stopping at index binders and conditional branches.
+For `z + sum(p[i] * z[i])`, the forward sweep computes the sum's tangent
+once. The reverse sweep sums the row cotangents once before applying the
+sum's partials.
+
 This is reverse accumulation (forward accumulation for `Jv`): each node's
 cotangent is formed once, from its readers' bands and cotangents, so the
 document is about the size of the direct bands, a constant multiple of the
@@ -3327,7 +3335,12 @@ there; until it lands, `VjpEval` documents are correct but quadratic. (At
 the time of writing EarthSciAST.jl's native compiler refuses such a node
 outright, `compiler_refused_rule`, and its interpreter evaluates it.)
 
-**Gather form.** Most bands need no scatter at all: when every column
+**Gather form.** For a scalar row, use the contracted names and their
+ranges as the row box for the gather rule below, leaving the scalar
+cotangent unindexed. Thus a sum reading `p[i]` contributes directly at
+output index `i` without an equality filter over a second index.
+
+Most bands need no scatter at all: when every column
 index `e_{k,d}` is either a distinct row name `r_d` of the band, alone or
 shifted by an integer literal (`r_d`, `r_d + c`, `c + r_d`, `r_d - c`), or
 an integer literal `c_d`, the band has an index name, no `where` (`ω_k`)
