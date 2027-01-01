@@ -212,7 +212,7 @@ def _check_linear_work(doc):
         if isinstance(node, dict):
             if node.get("op") == "faq":
                 for bounds in node["ranges"].values():
-                    if bounds == {"from": "x"} or isinstance(bounds, list) and bounds[1] == 3:
+                    if bounds == {"from": "x"} or (isinstance(bounds, list) and bounds[1] == 3):
                         loops += 1
                 assert loops <= 1, node
             for child in node.values():
