@@ -189,9 +189,9 @@ class _Walk:
         """Share a broadcast reduction outside index binders and branches."""
         if not isinstance(e, ExprNode):
             return e
-        if e.op == "faq" and not e.output_idx and self.reads_act(e):
+        if e.op == "faq" and not e.output_idx:
             return self.make(e, [])
-        if e.op not in ("+", "-", "*", "/", "^", "makearray"):
+        if e.op not in ("+", "-", "*", "/", "^", "neg", "makearray"):
             return e
         return map_children(e, self.lift_broadcasts)
 

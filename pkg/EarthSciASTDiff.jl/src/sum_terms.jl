@@ -268,14 +268,14 @@ function _summed_from_name!(L::RefLayer, name::String)
     return get(L.defs, name, nothing)
 end
 
-# A scalar reduction broadcast to an array needs one tangent and one
-# cotangent. Stay outside index binders and conditional branches.
+# Share even inactive reductions used as coefficients. Stay outside
+# index binders and conditional branches.
 function _lift_broadcasts(W::_SumWalk, e::ASTExpr)
     e isa OpExpr || return e
-    if e.op == "faq" && isempty(something(e.output_idx, Any[])) && _reads_act(W, e)
+    if e.op == "faq" && isempty(something(e.output_idx, Any[]))
         return VarExpr(W.make(e, Int[], nothing))
     end
-    e.op in ("+", "-", "*", "/", "^", "makearray") || return e
+    e.op in ("+", "-", "*", "/", "^", "neg", "makearray") || return e
     return map_children(c -> _lift_broadcasts(W, c), e)
 end
 

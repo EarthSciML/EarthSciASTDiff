@@ -3098,8 +3098,10 @@ threshold counts the condition's AST nodes plus the `ifelse` and its two
 branch slots.
 
 **Broadcast reductions.** Before forming the direct bands for a first-order
-product, lift an active scalar `faq` broadcast on a whole-array right-hand
-side into a shared scalar observed. Walk arithmetic operands and
+product, lift a scalar `faq` broadcast on a whole-array right-hand
+side into a shared scalar observed. Even a sum with zero tangent can be
+a coefficient, as in `z * sum(p[i])` for state derivatives. Walk arithmetic
+operands (including unary negation) and
 `makearray` values, stopping at index binders and conditional branches.
 For `z + sum(p[i] * z[i])`, the forward sweep computes the sum's tangent
 once. The reverse sweep sums the row cotangents once before applying the

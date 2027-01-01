@@ -352,10 +352,10 @@ impl Walk<'_> {
             return Ok(e.clone());
         };
         match n.op.as_str() {
-            "faq" if n.output_idx.as_ref().is_none_or(Vec::is_empty) && self.reads_act(e) => {
+            "faq" if n.output_idx.as_ref().is_none_or(Vec::is_empty) => {
                 Ok(Expr::Variable(make(e.clone(), Vec::new(), None)?))
             }
-            "+" | "-" | "*" | "/" | "^" | "makearray" => {
+            "+" | "-" | "*" | "/" | "^" | "neg" | "makearray" => {
                 crate::bands::try_map_children(e, &mut |c| self.lift_broadcasts(c, make))
             }
             _ => Ok(e.clone()),

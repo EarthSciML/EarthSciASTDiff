@@ -9,6 +9,7 @@ evaldoc_test.jl."""
 
 import json
 import math
+from dataclasses import replace
 
 import earthsci_ast as ea
 import pytest
@@ -28,6 +29,7 @@ from earthsci_astdiff import (
     vjp_document,
 )
 from earthsci_astdiff.emit import _evaluation_document
+from earthsci_astdiff.expr_helpers import op
 from earthsci_astdiff.system import lhs_state
 from test_goldens import AXIS_GOLDENS, GOLDEN_NAMES
 from test_second_order import SECOND_ORDER
@@ -190,8 +192,22 @@ def test_scalar_broadcast_linear_work(build, wrt, valid_dir):
     # Only x grows (y stays at two). No FAQ loop nest may traverse x twice,
     # whether the row and reduction ranges are in one FAQ or nested FAQs.
     _, sv = _sv(valid_dir, "scalar_broadcast")
-    doc, _ = build(sv, wrt=wrt)
+    _check_linear_work(build(sv, wrt=wrt)[0])
 
+
+@pytest.mark.parametrize("build", [jvp_document, vjp_document])
+@pytest.mark.parametrize("variable", ["p", "z"])
+def test_broadcast_coefficient_and_negation(build, variable, valid_dir):
+    _, sv = _sv(valid_dir, "scalar_broadcast")
+    # Build neg after loading because the loader normalizes it to unary minus.
+    total = op("faq", output_idx=[], ranges={"i": {"from": "x"}}, expr=op("index", variable, "i"))
+    rhs = op("*", "z", total) if variable == "p" else op("+", "z", op("neg", total))
+    equations = [replace(eq, rhs=rhs) if lhs_state(eq) == "z" else eq for eq in sv.equations]
+    sv = replace(sv, equations=equations)
+    _check_linear_work(build(sv, wrt="states")[0])
+
+
+def _check_linear_work(doc):
     def check(node, loops=0):
         if isinstance(node, dict):
             if node.get("op") == "faq":
