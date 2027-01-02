@@ -65,7 +65,7 @@ jobs:
         run: |
           prefix="astdiff-julia-v1-$RUNNER_OS-$RUNNER_ARCH-$JULIA_VERSION"
           echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
-          echo "key=$prefix-$AST_VERSION-$PROJECT-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+          echo "base=$prefix-$AST_VERSION-$PROJECT-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
       # Upstream may execute a workflow_dispatch ref. It can restore a depot
       # populated by the released-version jobs, but never saves its own depot.
       - name: Restore Julia depot
@@ -78,8 +78,11 @@ jobs:
             ~/.julia/registries
             ~/.julia/compiled
             ~/.julia/scratchspaces
-          key: ${{ steps.julia-key.outputs.key }}
+          # The manifest is resolved in Test. Start with the most recent
+          # depot for this project and week, then try older depots.
+          key: ${{ steps.julia-key.outputs.base }}-latest
           restore-keys: |
+            ${{ steps.julia-key.outputs.base }}-
             ${{ steps.julia-key.outputs.prefix }}-${{ matrix.version || 'upstream' }}-
             ${{ steps.julia-key.outputs.prefix }}-
       # Manifest.toml is gitignored. A release: `add` pins EarthSciAST to it
@@ -110,12 +113,24 @@ jobs:
             Pkg.status("EarthSciAST")
             Pkg.test(; allow_reresolve=false)'
 
+      # Cache entries are immutable. A dependency update can invalidate
+      # EarthSciAST even on a weekly cache hit, so save the rebuilt depot
+      # under the resolved manifest and reuse it on subsequent runs.
+      - name: Resolved Julia cache key
+        id: julia-resolved
+        if: ${{ !inputs.upstream }}
+        env:
+          BASE: ${{ steps.julia-key.outputs.base }}
+        run: |
+          digest=$(sha256sum EarthSciASTDiff/pkg/EarthSciASTDiff.jl/Manifest.toml)
+          echo "key=$BASE-${digest%% *}" >> "$GITHUB_OUTPUT"
+
       - name: Save published Julia depot
-        if: ${{ !inputs.upstream && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && steps.julia-depot.outputs.cache-hit != 'true' }}
+        if: ${{ !inputs.upstream && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && steps.julia-depot.outputs.cache-matched-key != steps.julia-resolved.outputs.key }}
         uses: actions/cache/save@v6
         with:
           path: *julia-depot
-          key: ${{ steps.julia-key.outputs.key }}
+          key: ${{ steps.julia-resolved.outputs.key }}
 
   python:
     name: Python, EarthSciAST ${{ matrix.label }}
