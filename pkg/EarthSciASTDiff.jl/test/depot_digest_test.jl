@@ -4,9 +4,12 @@ depot_digest(package, sandbox) = bytes2hex(sha256(package * sandbox))
 
 # Pkg.test removes the sandbox (including the resolved test extras) on exit.
 if haskey(ENV, "ASTDIFF_DEPOT_DIGEST")
-    write(ENV["ASTDIFF_DEPOT_DIGEST"], depot_digest(
-        read(joinpath(@__DIR__, "..", "Manifest.toml"), String),
-        read(joinpath(dirname(Base.active_project()), "Manifest.toml"), String)))
+    write(
+        ENV["ASTDIFF_DEPOT_DIGEST"], depot_digest(
+            read(joinpath(@__DIR__, "..", "Manifest.toml"), String),
+            read(joinpath(dirname(Base.active_project()), "Manifest.toml"), String)
+        )
+    )
 end
 
 @testset "Depot digest tracks test-only dependency updates" begin
