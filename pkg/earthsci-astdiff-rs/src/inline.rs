@@ -1073,7 +1073,7 @@ const ARRAY_FORMS: [&str; 8] = [
 
 /// The arguments of reference `r` that its definition `d` reads in a value
 /// position (esm-spec §9.6.11), in parameter order.
-fn value_args<'e>(r: &'e ExpressionNode, d: &DefInfo) -> Vec<&'e Expr> {
+pub(crate) fn value_args<'e>(r: &'e ExpressionNode, d: &DefInfo) -> Vec<&'e Expr> {
     d.params
         .iter()
         .filter(|p| d.value.contains(*p) && !d.structural.contains(*p))

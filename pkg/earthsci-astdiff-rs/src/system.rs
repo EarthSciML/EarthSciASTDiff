@@ -115,11 +115,22 @@ pub fn sysview<'a>(file: &'a EsmFile, model_name: Option<&str>) -> Result<SysVie
     let raw = file
         .component_operators(&format!("models.{name}"))
         .to_json();
-    let (equations, refs) = closed_refs(&raw, &model.equations, &index_sets)?;
+    let lifted = if raw.is_empty() {
+        None
+    } else {
+        crate::elementwise::lift_applications(file, &name, model, &raw)?
+    };
+    let (equations, refs) = match lifted {
+        Some((eqs, defs)) => {
+            let (eqs, refs) = closed_refs(&defs, &eqs, &index_sets)?;
+            (Cow::Owned(eqs.into_owned()), refs)
+        }
+        None => closed_refs(&raw, &model.equations, &index_sets)?,
+    };
     let equations =
         crate::loop_names::distinct_equations(&equations, model.variables.keys(), refs.as_deref())?
             .map_or(equations, Cow::Owned);
-    Ok(SysView {
+    let sv = SysView {
         variables: model
             .variables
             .iter()
@@ -131,7 +142,9 @@ pub fn sysview<'a>(file: &'a EsmFile, model_name: Option<&str>) -> Result<SysVie
         data_sources: file.data_sources.as_ref(),
         refs,
         parameters: None,
-    })
+    };
+    crate::elementwise::refuse_whole_arrays(&sv)?;
+    Ok(sv)
 }
 
 /// View a flattened system (EarthSciAST's `flatten` of a coupled document)
@@ -214,7 +227,7 @@ pub fn sysview_flat(flat: &FlattenedSystem) -> Result<SysView<'_>, BandError> {
     let equations =
         crate::loop_names::distinct_equations(&equations, variables.keys(), refs.as_deref())?
             .map_or(equations, Cow::Owned);
-    Ok(SysView {
+    let sv = SysView {
         variables,
         equations,
         index_sets,
@@ -222,7 +235,9 @@ pub fn sysview_flat(flat: &FlattenedSystem) -> Result<SysView<'_>, BandError> {
         data_sources: None,
         refs,
         parameters: None,
-    })
+    };
+    crate::elementwise::refuse_whole_arrays(&sv)?;
+    Ok(sv)
 }
 
 type ClosedRefs<'a> = (

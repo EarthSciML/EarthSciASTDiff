@@ -991,7 +991,7 @@ pub(crate) fn key_text(sk: &ShapeKey) -> String {
 }
 
 impl RefLayer {
-    fn expr_shape(&self, e: &Expr, ctx: &Ctx) -> R<Vec<i64>> {
+    pub(crate) fn expr_shape(&self, e: &Expr, ctx: &Ctx) -> R<Vec<i64>> {
         match e {
             Expr::Variable(v) => Ok(ctx.shapes.get(v).cloned().unwrap_or_default()),
             Expr::Operator(n) if REF_OPS.contains(&n.op.as_str()) => {
@@ -2245,14 +2245,39 @@ pub(crate) fn compose(outer: &[Band], inner: &[Band], co: bool) -> R<Vec<Band>> 
     Ok(out)
 }
 
-/// Whether `e` is an array-valued reference (for `is_array_expr`).
-pub(crate) fn is_array_ref(e: &Expr) -> bool {
+/// Whether `e` is an array-valued reference (for `is_array_expr`): one to an
+/// array definition, or an application of a scalar one that reads an array by
+/// value, which is elementwise (esm-spec §9.6.11).
+pub(crate) fn is_array_ref(e: &Expr, array: &dyn Fn(&Expr) -> bool) -> bool {
     let (Some(n), Some(l)) = (ref_node(e), current_layer()) else {
         return false;
     };
     l.def(n.name.as_deref().unwrap_or(""))
-        .map(|d| d.rank > 0)
+        .map(|d| d.rank > 0 || crate::inline::value_args(n, &d).into_iter().any(array))
         .unwrap_or(false)
+}
+
+/// The application `n` of a scalar definition read at a cell: each argument
+/// read by value through `read`, each read only as an array kept whole
+/// (esm-spec §9.6.11). `None` for an array definition.
+pub(crate) fn ref_at_cell(
+    n: &ExpressionNode,
+    read: &mut dyn FnMut(&Expr) -> Result<Expr, BandError>,
+) -> Result<Option<Expr>, BandError> {
+    let d = layer()
+        .map_err(|e| BandError(e.0))?
+        .def(n.name.as_deref().unwrap_or(""))?;
+    if d.rank > 0 {
+        return Ok(None);
+    }
+    let mut out = n.clone();
+    for (p, b) in out.bindings.iter_mut().flatten() {
+        if d.structural.contains(p) || (d.array.contains(p) && !d.value.contains(p)) {
+            continue;
+        }
+        *b = read(b)?;
+    }
+    Ok(Some(Expr::operator(out)))
 }
 
 // ── closing a registry ──────────────────────────────────────────────────────
@@ -2375,7 +2400,7 @@ pub(crate) fn close_refs(e: &Expr, closing: &HashMap<String, Vec<String>>) -> Ex
 
 // ── carrying definitions into derived documents ─────────────────────────────
 
-fn raw_refs(x: &Value, acc: &mut Vec<(String, Option<Value>)>) {
+pub(crate) fn raw_refs(x: &Value, acc: &mut Vec<(String, Option<Value>)>) {
     match x {
         Value::Object(m) => {
             if let (Some(Value::String(o)), Some(Value::String(name))) =

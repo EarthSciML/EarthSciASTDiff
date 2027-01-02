@@ -67,12 +67,16 @@ function sysview(file::EarthSciAST.EsmFile, model_name; data_sources = file.data
     raw = _model_registry(file, name)
     eqs = model.equations
     refs = nothing
+    vars = Dict{String, Any}(String(k) => v for (k, v) in model.variables)
     if raw !== nothing && !isempty(raw)
+        system = name === nothing ? String(first(keys(file.models))) : name
+        eqs, raw = _lift_applications(file, system, eqs, vars, raw)
         eqs, refs = _closed_refs(raw, eqs, isets)
     end
-    vars = Dict{String, Any}(String(k) => v for (k, v) in model.variables)
-    return SysView(
-        vars, _distinct_equations(eqs, vars, refs), isets, file.domain, data_sources, refs
+    return _refuse_whole_arrays(
+        SysView(
+            vars, _distinct_equations(eqs, vars, refs), isets, file.domain, data_sources, refs
+        )
     )
 end
 
@@ -130,7 +134,9 @@ function sysview(flat::EarthSciAST.FlattenedSystem; data_sources = nothing)
     reg = flat.template_registry
     eqs, refs = isempty(reg) ? (flat.equations, nothing) :
         _closed_refs(reg, flat.equations, isets)
-    return SysView(vars, _distinct_equations(eqs, vars, refs), isets, flat.domain, data_sources, refs)
+    return _refuse_whole_arrays(
+        SysView(vars, _distinct_equations(eqs, vars, refs), isets, flat.domain, data_sources, refs)
+    )
 end
 
 # The equations and the reference layer of a registry closed as `flatten`

@@ -34,15 +34,17 @@ GOLDEN_NAMES = (
     "narrow_step_shared",
     "product_reduction_scan",
     "scalar_broadcast",
+    "elementwise_operators",
 )
 
 
 @pytest.mark.parametrize("name", GOLDEN_NAMES)
 def test_band_golden(name, valid_dir, golden_dir):
+    want = ref_golden(golden_dir / f"{name}.bands.json")
     file = ea.load_path(str(valid_dir / f"{name}.esm"))
     entries = jacobian_bands(file, next(iter(file.models)))
     text = stable_json([serialize_band(e) for e in entries])
-    assert text == (golden_dir / f"{name}.bands.json").read_text()
+    assert text == want
 
 
 @pytest.mark.parametrize("name", GOLDEN_NAMES)
@@ -71,6 +73,7 @@ AXIS_GOLDENS = (
     ("recurrence_sweep", "parameters"),
     ("scalar_broadcast", "parameters"),
     ("scalar_broadcast", "time"),
+    ("elementwise_operators", "parameters"),
 )
 TIME_NAMES = tuple(n for n, w in AXIS_GOLDENS if w == "time")
 # Time-dependent fixtures pinned on other axes only (no `.time.*` goldens).

@@ -10,6 +10,7 @@ mod captures;
 pub mod clip;
 pub(crate) mod coalesce;
 pub(crate) mod companions;
+mod elementwise;
 pub mod emit;
 pub mod eval_cse;
 pub(crate) mod fold;

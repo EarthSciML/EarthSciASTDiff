@@ -50,6 +50,8 @@ SECOND_ORDER = (
     ("param_chain", ("time", "parameters")),
     ("narrow_step", ("states", "states")),
     ("narrow_step_shared", ("states", "states")),
+    ("elementwise_operators", ("states", "states")),
+    ("elementwise_operators", ("states", "parameters")),
 )
 
 

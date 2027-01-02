@@ -133,6 +133,15 @@ Cross-language test surface for EarthSciASTDiff (mirrors EarthSciAST's
     values of a makearray's regions, and a right-hand side with no array in it.
     Each band covers every row, and the column of a scalar variable has no
     index. Goldens on the states, `parameters` and `time` axes
+  - `elementwise_operators.esm` — operators whose bodies compute one number,
+    given whole arrays (esm-spec §9.6.11, spec §3.6): an application alone, in a
+    sum, a product and a function, with an argument that is an expression or
+    another application, in an observed declared without a shape, with an
+    argument that repeats along an axis, with a body that sums over an array it
+    reads whole, and with one array both read at the element and summed (a
+    `cellwise` variant). Goldens on the states and `parameters` axes and the
+    (states, states) and (states, parameters) pairs, byte for byte by Julia and
+    Rust and by value by every binding
   - `sum_terms.esm` — sums of a weight times a part that reads a state at
     several points (spec §9.3, sum terms): with a branch inside the part, a
     range that starts at 2, a sum inside the summand, a filter on another

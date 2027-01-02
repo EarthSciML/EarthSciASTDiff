@@ -1,0 +1,467 @@
+{
+  "esm": "2.4.0",
+  "metadata": {
+    "name": "ElementwiseOperators",
+    "description": "Operators whose bodies compute one number, given whole arrays (esm-spec §9.6.11; spec §3.6): each is applied once per element, its array arguments read there and repeated along the index sets they lack. As a whole right-hand side, in a sum, a product and a function, with an argument that is an expression or another application, in an observed declared without a shape, with a body that sums over an array it reads whole, and with one array both read at the element and summed.",
+    "authors": [
+      "EarthSciML Authors and Contributors"
+    ]
+  },
+  "index_sets": {
+    "x": {
+      "kind": "interval",
+      "size": 3
+    },
+    "y": {
+      "kind": "interval",
+      "size": 2
+    }
+  },
+  "models": {
+    "Box": {
+      "operators": {
+        "twice": {
+          "params": [
+            "f",
+            "by"
+          ],
+          "body": {
+            "op": "-",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  2,
+                  "f"
+                ]
+              },
+              "by"
+            ]
+          }
+        },
+        "growth": {
+          "params": [
+            "f",
+            "g"
+          ],
+          "body": {
+            "op": "+",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  "f",
+                  "f",
+                  "g"
+                ]
+              },
+              {
+                "op": "exp",
+                "args": [
+                  "g"
+                ]
+              }
+            ]
+          }
+        },
+        "nested": {
+          "params": [
+            "f",
+            "g"
+          ],
+          "body": {
+            "op": "*",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "growth",
+                "bindings": {
+                  "f": "f",
+                  "g": "g"
+                }
+              },
+              "f"
+            ]
+          }
+        },
+        "table": {
+          "params": [
+            "a",
+            "f"
+          ],
+          "body": {
+            "op": "faq",
+            "args": [],
+            "output_idx": [],
+            "ranges": {
+              "i": {
+                "from": "x"
+              }
+            },
+            "expr": {
+              "op": "*",
+              "args": [
+                {
+                  "op": "index",
+                  "args": [
+                    "a",
+                    "i"
+                  ]
+                },
+                {
+                  "op": "^",
+                  "args": [
+                    "f",
+                    "i"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "share": {
+          "params": [
+            "f"
+          ],
+          "body": {
+            "op": "/",
+            "args": [
+              "f",
+              {
+                "op": "+",
+                "args": [
+                  1,
+                  {
+                    "op": "faq",
+                    "args": [],
+                    "output_idx": [],
+                    "ranges": {
+                      "i": {
+                        "from": "x"
+                      }
+                    },
+                    "expr": {
+                      "op": "*",
+                      "args": [
+                        {
+                          "op": "index",
+                          "args": [
+                            "f",
+                            "i"
+                          ]
+                        },
+                        {
+                          "op": "index",
+                          "args": [
+                            "f",
+                            "i"
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "variables": {
+        "u": {
+          "type": "unknown",
+          "shape": [
+            "x"
+          ],
+          "default": [
+            0.3,
+            0.5,
+            0.7
+          ],
+          "description": "an application alone"
+        },
+        "z": {
+          "type": "unknown",
+          "shape": [
+            "x"
+          ],
+          "default": [
+            1.1,
+            0.9,
+            0.4
+          ],
+          "description": "applications in a product, a function and a sum"
+        },
+        "w": {
+          "type": "unknown",
+          "shape": [
+            "x",
+            "y"
+          ],
+          "default": 0.6,
+          "description": "a column argument repeated along y"
+        },
+        "m": {
+          "type": "unknown",
+          "shape": [
+            "x"
+          ],
+          "default": [
+            0.2,
+            0.8,
+            0.5
+          ],
+          "description": "a sum in the body and an array read both ways"
+        },
+        "s": {
+          "type": "unknown",
+          "default": 0.8,
+          "description": "a scalar state, given to an application beside an array"
+        },
+        "b": {
+          "type": "parameter",
+          "default": 1.3,
+          "description": "a scalar argument"
+        },
+        "p": {
+          "type": "parameter",
+          "shape": [
+            "x"
+          ],
+          "default": [
+            0.9,
+            1.2,
+            1.7
+          ],
+          "description": "an array argument"
+        },
+        "o": {
+          "type": "unknown",
+          "description": "an observed declared without a shape"
+        },
+        "u_rate": {
+          "type": "unknown",
+          "shape": [
+            "x"
+          ],
+          "description": "rate of u"
+        },
+        "z_rate": {
+          "type": "unknown",
+          "shape": [
+            "x"
+          ],
+          "description": "rate of z"
+        },
+        "w_rate": {
+          "type": "unknown",
+          "shape": [
+            "x",
+            "y"
+          ],
+          "description": "rate of w"
+        },
+        "m_rate": {
+          "type": "unknown",
+          "shape": [
+            "x"
+          ],
+          "description": "rate of m"
+        }
+      },
+      "equations": [
+        {
+          "lhs": "o",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "growth",
+            "bindings": {
+              "f": {
+                "op": "apply_operator",
+                "args": [],
+                "name": "twice",
+                "bindings": {
+                  "f": "u",
+                  "by": "p"
+                }
+              },
+              "g": "s"
+            }
+          }
+        },
+        {
+          "lhs": "u_rate",
+          "rhs": {
+            "op": "apply_operator",
+            "args": [],
+            "name": "twice",
+            "bindings": {
+              "f": "u",
+              "by": "b"
+            }
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "u"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "u_rate"
+        },
+        {
+          "lhs": "z_rate",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  "z",
+                  {
+                    "op": "apply_operator",
+                    "args": [],
+                    "name": "nested",
+                    "bindings": {
+                      "f": "u",
+                      "g": "p"
+                    }
+                  }
+                ]
+              },
+              {
+                "op": "exp",
+                "args": [
+                  {
+                    "op": "-",
+                    "args": [
+                      {
+                        "op": "apply_operator",
+                        "args": [],
+                        "name": "twice",
+                        "bindings": {
+                          "f": {
+                            "op": "*",
+                            "args": [
+                              "u",
+                              "z"
+                            ]
+                          },
+                          "by": "s"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              "o"
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "z"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "z_rate"
+        },
+        {
+          "lhs": "w_rate",
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "growth",
+                "bindings": {
+                  "f": "w",
+                  "g": "u"
+                }
+              },
+              {
+                "op": "*",
+                "args": [
+                  "b",
+                  "w"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "w"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "w_rate"
+        },
+        {
+          "lhs": "m_rate",
+          "rhs": {
+            "op": "+",
+            "args": [
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "table",
+                "bindings": {
+                  "a": "p",
+                  "f": "m"
+                }
+              },
+              {
+                "op": "apply_operator",
+                "args": [],
+                "name": "share",
+                "bindings": {
+                  "f": "m"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "m"
+            ],
+            "wrt": "t"
+          },
+          "rhs": "m_rate"
+        },
+        {
+          "lhs": {
+            "op": "D",
+            "args": [
+              "s"
+            ],
+            "wrt": "t"
+          },
+          "rhs": {
+            "op": "-",
+            "args": [
+              {
+                "op": "*",
+                "args": [
+                  "b",
+                  "s"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

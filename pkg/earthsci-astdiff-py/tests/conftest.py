@@ -59,10 +59,15 @@ def golden_dir() -> Path:
 
 # Goldens without an `apply_operator` node that still depend on kept
 # references: the structure-only bands of a document whose stencil bands are
-# composed at their uses (their boxes split where the definition's do).
+# composed at their uses (their boxes split where the definition's do), and the
+# bands of one whose definitions' derivatives are all named as intermediates.
 _REF_STRUCTURE_GOLDENS = frozenset(
     {
         "coupled_chem_advection.structure.bands.json",
+        "elementwise_operators.bands.json",
+        "elementwise_operators.states-parameters.bands.json",
+        "elementwise_operators.states-states.bands.json",
+        "elementwise_operators.structure.bands.json",
         "singleton_output_idx.structure.bands.json",
     }
 )

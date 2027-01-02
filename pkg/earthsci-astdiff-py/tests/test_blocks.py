@@ -37,14 +37,16 @@ NAMES = (
     "narrow_step_bypassed",
     "narrow_step_shared",
     "scalar_broadcast",
+    "elementwise_operators",
 )
 
 
 @pytest.mark.parametrize("name", NAMES)
 def test_block_golden(name, valid_dir, golden_dir):
+    want = ref_golden(golden_dir / f"{name}.block.json")
     file = ea.load_path(str(valid_dir / f"{name}.esm"))
     block = jacobian_block(file, next(iter(file.models)))
-    assert stable_json(block) == (golden_dir / f"{name}.block.json").read_text()
+    assert stable_json(block) == want
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -69,6 +71,7 @@ AXIS_GOLDENS = (
     ("recurrence_sweep", "parameters"),
     ("scalar_broadcast", "parameters"),
     ("scalar_broadcast", "time"),
+    ("elementwise_operators", "parameters"),
 )
 
 

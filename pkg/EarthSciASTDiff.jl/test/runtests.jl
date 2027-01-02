@@ -58,6 +58,7 @@ end
             "structure_only_test.jl",
             "time_test.jl",
             "elementwise_aligned_test.jl",
+            "elementwise_operators_test.jl",
             "whole_array_read_test.jl",
             "makearray_read_in_definition_test.jl",
             "forcing_test.jl",

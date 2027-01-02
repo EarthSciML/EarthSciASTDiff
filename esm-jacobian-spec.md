@@ -805,6 +805,23 @@ Where it would name an index of the definition it is passed to, that loop
 symbol is renamed in the document's copy of the definition, to a `_c<k>_n` that
 the document does not hold.
 
+**Whole arrays as arguments.** A reference to a definition with a scalar body
+that is given an array in a value position is applied once per element
+(esm-spec §9.6.11): `twice(u, b)`, with `twice(f, by) = 2·f − by` and `u` over
+`[x]`, is `twice(u[i], b)` at `i`. `flatten` writes that lift into the
+equation, as a `faq` over the result's index sets whose references have their
+arguments read at the cell, and adds the cellwise variants it needs
+(`D.cellwise<k>`) to the registry. A producer differentiates the lifted
+equation, in a flattened system and in a view of a single model alike: there
+it takes the equation, and the variants it reaches, as `flatten` of that model
+alone writes them, in the model's own names. An application in elementwise
+position that `flatten` leaves, because an array it reads by value has no index
+sets or has one that the equation's target lacks, has no element at a cell. It
+is refused with `array_shape_mismatch`, as every evaluator refuses it. In the
+value of a `makearray` region, which `flatten` does not lift, the application is
+read at each cell of the region in the same way; one that reads a parameter
+both at the element and as a whole is refused there.
+
 - **Scalar definition** (its body is a scalar). For each parameter `p` read in
   a value position, `∂D/∂p` is the derivative of the body with respect to the
   bare parameter, by the rules of this section, written as the derived
