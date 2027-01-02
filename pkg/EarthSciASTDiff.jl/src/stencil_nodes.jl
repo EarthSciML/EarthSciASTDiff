@@ -198,7 +198,7 @@ function _name_parts!(L::RefLayer, S::_DefInfo)
         names[k] = _ref_node(L, name, _identity_bindings(ps))
     end
     n == 0 && return S
-    return _DefInfo(S.name, S.params, put(S.body, true), S.entry, S.derived, S.value, S.array, S.structural, S.rank)
+    return _DefInfo(S.name, S.params, put(S.body, true), S.entry, S.derived, S.value, S.array, S.whole, S.structural, S.rank)
 end
 
 # The regions of D's body: `(boxes, faq, names bound to D's parameters)`, or

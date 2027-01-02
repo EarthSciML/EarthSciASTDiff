@@ -62,6 +62,7 @@ mutable struct _DefInfo
     derived::Bool
     value::Set{String}
     array::Set{String}
+    whole::Set{String}               # of `array`: those read where an array stands
     structural::Set{String}
     rank::Int                        # 0: a scalar body; else its output rank
 end
@@ -168,8 +169,13 @@ const _ADJOINT_NAME = r"^(.+)\.vjp_([^.@]+)(\.strong)?@(.*)$"
 const _SWEEP_NAME = r"^(.+)\.(?:swept\d*|node_.+)@(.*)$"
 const _ON_NODES_NAME = r"^(.+)\.on@(.+)$"
 
-# Keep a scoped parameter clear of the separators in the adjoint name.
+# `<D>.cell_<p>` (`<D>.cell_<p>,<q>`): scalar definition D reading parameter
+# `p` at the cell through a parameter of its own (`_cellwise_def!`).
+const _CELLWISE_NAME = r"^(.+)\.cell_([^.@]+)$"
+
+# Keep a scoped parameter clear of the separators in a derived name.
 _adjoint_param_tag(p::String) = replace(p, "%" => "%25", "." => "%2E", "@" => "%40")
+_cellwise_param_tag(p::String) = replace(_adjoint_param_tag(p), "," => "%2C")
 
 # The definition `name`: a registry entry, or a derived definition — one this
 # layer wrote, or one a document written from another view of the same
@@ -186,7 +192,7 @@ function _def!(L::RefLayer, name::AbstractString)::_DefInfo
         body = _distinct_params(expression_from_json(_entry_get(entry, "body")), params)
         d = _DefInfo(
             name, params, body, entry, false, Set{String}(), Set{String}(),
-            Set{String}(), 0
+            Set{String}(), Set{String}(), 0
         )
         L.defs[name] = d
         _roles!(L, d)
@@ -207,6 +213,16 @@ function _def!(L::RefLayer, name::AbstractString)::_DefInfo
             BandError("adjoint definition `$name` is empty: `$(base.name)` has no band with respect to `$p` there")
         )
         return d
+    end
+    c = match(_CELLWISE_NAME, name)
+    if c !== nothing
+        base = _def!(L, c.captures[1])
+        tags = split(c.captures[2], ",")
+        both = String[p for p in base.params if _cellwise_param_tag(p) in tags]
+        length(both) == length(tags) || throw(
+            BandError("operator reference to `$name`: `$(base.name)` does not have those parameters")
+        )
+        return _cellwise_def!(L, base, both)[1]
     end
     m = match(_DERIVED_NAME, name)
     m === nothing && (d = _stencil_def!(L, name)) !== nothing && return d
@@ -239,6 +255,8 @@ end
 # Each parameter's roles in `d`'s body (and through the references it makes,
 # where a parameter takes the roles of the callee parameter it is bound to),
 # and the body's output rank.
+_one_cell(region) = all(((lo, hi),) -> lo isa ASTExpr && hi isa ASTExpr ? skey(lo) == skey(hi) : lo == hi, region)
+
 function _roles!(L::RefLayer, d::_DefInfo)
     ps = Set{String}(d.params)
     # a structural field holds a name as a string, or (a range bound in the
@@ -253,9 +271,13 @@ function _roles!(L::RefLayer, d::_DefInfo)
     end
     reads_makearray = false
     subscripts = Set{String}()
+    # `:whole` is an array position whose occupant is an array: there an
+    # application of a scalar definition is elementwise, so what it reads by
+    # value is an array too
     function walk(e, pos::Symbol)
         if e isa VarExpr
-            e.name in ps && push!(pos == :array ? d.array : pos == :subscript ? subscripts : d.value, e.name)
+            e.name in ps && push!(pos in (:array, :whole) ? d.array : pos == :subscript ? subscripts : d.value, e.name)
+            e.name in ps && pos == :whole && push!(d.whole, e.name)
             return
         end
         e isa OpExpr || return
@@ -266,19 +288,21 @@ function _roles!(L::RefLayer, d::_DefInfo)
         e.regions === nothing || scal!(e.regions)
         if _is_ref(e)
             callee = _def!(L, e.name)
+            whole = pos == :whole && callee.rank == 0
             for (q, b) in something(e.bindings, Dict{String, ASTExpr}())
                 if b isa VarExpr && b.name in ps
-                    q in callee.value && push!(d.value, b.name)
+                    q in callee.value && push!(whole ? d.array : d.value, b.name)
                     q in callee.array && push!(d.array, b.name)
+                    (q in callee.whole || (whole && q in callee.value)) && push!(d.whole, b.name)
                     q in callee.structural && push!(d.structural, b.name)
                 else
-                    walk(b, q in callee.array ? :array : :value)
+                    walk(b, whole || q in callee.whole ? :whole : q in callee.array ? :array : :value)
                 end
             end
             return
         elseif e.op == "index"
             a = e.args[1]
-            walk(a, :array)
+            walk(a, :whole)
             # Even scalar reads inside a region faq need the region's bands.
             if a isa OpExpr && a.op == "makearray"
                 reads_makearray = true
@@ -296,8 +320,8 @@ function _roles!(L::RefLayer, d::_DefInfo)
             e.filter === nothing || walk(e.filter, :value)
             return
         elseif e.op == "makearray"
-            for x in something(e.values, ASTExpr[])
-                walk(x, :array)
+            for (x, r) in zip(something(e.values, ASTExpr[]), something(e.regions, Any[]))
+                walk(x, _one_cell(r) ? :array : :whole)
             end
             return
         end
@@ -434,11 +458,74 @@ function _register_derived!(L::RefLayer, name::String, params::Vector{String}, b
         "description" => what,
         "reference_only" => true,
     )
-    d = _DefInfo(name, params, body, entry, true, Set{String}(), Set{String}(), Set{String}(), 0)
+    d = _DefInfo(name, params, body, entry, true, Set{String}(), Set{String}(), Set{String}(), Set{String}(), 0)
     _roles!(L, d)
     L.defs[name] = d
     L.derived[name] = entry
     return d
+end
+
+# The cellwise variant of scalar definition `D` (esm-spec §9.6.11, "Cellwise
+# variants"): each parameter `p` of `both`, which D's body reads in a value and
+# in an array position, is read in the value positions through a parameter of
+# its own, `p_cell`, so a reference can bind the array to `p` and its element
+# at the cell to `p_cell`. The references of the body are taken the same way.
+# The variant, and `p` => `p_cell`.
+function _cellwise_def!(L::RefLayer, D::_DefInfo, both::Vector{String})
+    names = _all_names!(Set{String}(D.params), D.body)
+    cell = Dict{String, String}()
+    for p in both
+        c = p * "_cell"
+        while c in names
+            c *= "_"
+        end
+        push!(names, c)
+        cell[p] = c
+    end
+    name = D.name * ".cell_" * join(_cellwise_param_tag.(both), ",")
+    known = get(L.defs, name, nothing)
+    known === nothing || return known, cell
+    reads(b) = !isdisjoint(free_variables(b), both)
+    function at(e, value::Bool)
+        e isa VarExpr && return value && haskey(cell, e.name) ? VarExpr(cell[e.name]) : e
+        (e isa OpExpr && reads(e)) || return e
+        if _is_ref(e)
+            C = _def!(L, e.name)
+            !value && C.rank == 0 && return e
+            twice = String[
+                q for q in C.params if q in C.value && q in C.array && haskey(e.bindings, q) && reads(e.bindings[q])
+            ]
+            V, sub = isempty(twice) ? (C, Dict{String, String}()) : _cellwise_def!(L, C, twice)
+            bs = Dict{String, ASTExpr}()
+            for (q, b) in e.bindings
+                if haskey(sub, q)
+                    q in V.params && (bs[q] = at(b, false))
+                    bs[sub[q]] = at(b, true)
+                elseif q in V.params || V === C
+                    bs[q] = at(b, !(q in C.array))
+                end
+            end
+            return EarthSciAST.reconstruct(e; name = V.name, bindings = bs)
+        elseif e.op == "index"
+            return EarthSciAST.reconstruct(
+                e; args = ASTExpr[at(x, k > 1) for (k, x) in enumerate(e.args)]
+            )
+        elseif e.op == "faq"
+            # its operand list reads nothing (`sites_of`)
+            return map_children(x -> at(x, true), EarthSciAST.reconstruct(e; args = ASTExpr[]))
+        elseif e.op == "makearray"
+            return map_children(x -> at(x, false), e)
+        end
+        return map_children(x -> at(x, value), e)
+    end
+    body = at(D.body, true)
+    params = _used_params(body, vcat(D.params, String[cell[p] for p in both]))
+    what = "$(D.name), reading $(join(both, ", ")) at the cell through $(join((cell[p] for p in both), ", "))"
+    if haskey(L.registry, name)          # a document this package wrote
+        d = _def!(L, name)
+        d.params == params && skey(d.body) == skey(_distinct_loops(body, params)) && return d, cell
+    end
+    return _register_derived!(L, name, params, body, what), cell
 end
 
 # The parameters of `params` a derived body reads (in their order): a
@@ -745,8 +832,9 @@ function _def_bands!(L::RefLayer, D::_DefInfo, sk, p::String, co::Bool)::Vector{
     # a scalar definition has bands only with respect to an array parameter
     # (its sites, §3.6); a value parameter's derivative is `D.d_p`
     D.rank == 0 && !(p in D.array) && throw(BandError("`$(D.name)` is a scalar definition"))
-    body = _specialized(D, sk)
     ctx = _def_ctx(L, D, sk)
+    body = _specialized(D, sk)
+    _unlifted(body, L) && (body = _with_layer(() -> _cells_of(body, nothing, ctx, D.name), L))
     ext = D.rank == 0 ? Int[] : _body_extents(body, ctx)[1]
     # D's value parameters index like names here: at a use, where they are
     # bound, a column that still reads a value is made one-hot

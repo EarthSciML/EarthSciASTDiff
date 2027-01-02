@@ -863,16 +863,6 @@ function _makearray_value_frame(val, ctx)
     return
 end
 
-# Widest operand read at the cell of an elementwise application.
-function _operand_rank(e, ctx)
-    e isa VarExpr && return length(get(ctx.shapes, e.name, ()))
-    e isa OpExpr || return 0
-    e.op == "index" && return 0
-    e.op == "faq" && return length(something(e.output_idx, ()))
-    args = _is_ref(e) ? _value_args(e, _def!(_layer(), e.name)) : e.args
-    return maximum(a -> _operand_rank(a, ctx), args; init = 0)
-end
-
 function _bands_makearray!(out, e::OpExpr, v::String, ctx::Ctx, scale, co::Bool)
     boxes = [Tuple{Int, Int}[(_region_bound(r[1]), _region_bound(r[2])) for r in region] for region in e.regions]
     for (rows, val, visible) in zip(boxes, e.values, _visible_regions(boxes))
@@ -1006,15 +996,26 @@ function _push_index(e::ASTExpr, idx::Vector{ASTExpr}, ctx::Ctx, at = _ -> nothi
 end
 
 # The application `e` of a scalar definition `D` read at a cell: each argument
-# read by value through `read`, each read only as an array kept whole
-# (esm-spec §9.6.11).
+# read by value through `read`, each read only as an array kept whole. An array
+# read both ways is given both ways, to the definition's cellwise variant
+# (`_cellwise_def!`; esm-spec §9.6.11).
 function _ref_at_cell(e::OpExpr, D, ctx::Ctx, read)
+    both = String[
+        p for p in D.params if p in D.value && p in D.array && !(p in D.structural) &&
+            haskey(e.bindings, p) && is_array_expr(e.bindings[p], ctx)
+    ]
+    V, cell = isempty(both) ? (D, Dict{String, String}()) : _cellwise_def!(_layer(), D, both)
     at = Dict{String, ASTExpr}()
     for (p, b) in e.bindings
-        whole = p in D.structural || (p in D.array && !(p in D.value))
-        at[p] = whole ? b : read(b)
+        if haskey(cell, p)
+            p in V.params && (at[p] = _argument_cells(b, ctx, D.name))
+            at[cell[p]] = read(b)
+        elseif p in V.params || V === D
+            whole = p in D.structural || (p in D.array && !(p in D.value))
+            at[p] = whole ? b : read(b)
+        end
     end
-    return EarthSciAST.reconstruct(e; bindings = at)
+    return EarthSciAST.reconstruct(e; name = V.name, bindings = at)
 end
 
 # Substitute the operand's cell indices into the body and filter. A singleton
@@ -1156,37 +1157,14 @@ function align_whole(rhs::ASTExpr, u::String, ctx::Ctx)::ASTExpr
             )
         )
     end
-    # Region cells use local coordinates. Keep singleton axes when a value
-    # operand spans the full rank, otherwise use just the free dimensions.
-    function region_value(val, region)
-        isempty(_applied!(OpExpr[], val, ctx.refs.registry)) && return val
-        is_array_expr(val, ctx) || return val
-        shape = [_region_bound(hi) - _region_bound(lo) + 1 for (lo, hi) in region]
-        dims = findall(>(1), shape)
-        if length(dims) == length(shape) || _operand_rank(val, ctx) == length(shape)
-            dims = collect(eachindex(shape))
-        end
-        axes = axu === nothing || length(axu) != length(shape) ? nothing : axu[dims]
-        local_names = _cell_names(val, shape[dims])
-        idx = ASTExpr[VarExpr(n) for n in local_names]
-        function local_at(x)
-            axes === nothing && return nothing
-            oax = x isa VarExpr ? get(ctx.axes, x.name, nothing) : _faq_axes(x)
-            (oax === nothing || oax == axes) && return nothing
-            return _aligned_row_idx(oax, axes, idx, u, x isa VarExpr ? x.name : "faq")
-        end
-        return _cell_faq(_push_index(val, idx, ctx, local_at), local_names, shape[dims])
-    end
     leafop(e) = e.op in ("faq", "makearray", "index") || _is_ref(e)
     function needs(e)
         e isa VarExpr && return is_array(ctx, e.name) && at(e) !== nothing
         e isa OpExpr || return false
         e.op == "faq" && return at(e) !== nothing
-        e.op == "makearray" && return ctx.refs !== nothing &&
-            any(v -> !isempty(_applied!(OpExpr[], v, ctx.refs.registry)), e.values)
         return !leafop(e) && any(needs, e.args)
     end
-    (rhs isa OpExpr && rhs.op == "faq" || !needs(rhs)) && return rhs
+    (rhs isa OpExpr && leafop(rhs) || !needs(rhs)) && return rhs
     function walk(e)
         if e isa VarExpr
             is_array(ctx, e.name) || return e
@@ -1197,10 +1175,6 @@ function align_whole(rhs::ASTExpr, u::String, ctx::Ctx)::ASTExpr
             if e.op == "faq"
                 ix = at(e)
                 return ix === nothing ? e : _cell_faq(_faq_at(e, ix, ctx), names, shape_u)
-            end
-            if e.op == "makearray" && ctx.refs !== nothing
-                vals = ASTExpr[region_value(v, r) for (v, r) in zip(e.values, e.regions)]
-                return EarthSciAST.reconstruct(e; values = vals)
             end
             leafop(e) && return e
             e.op in ("+", "-", "neg") && return map_children(walk, e)

@@ -891,7 +891,7 @@ fn cells(e: &Expr, ctx: &Ctx, shape_u: &[i64], scale: &[Expr]) -> R<Expr> {
 }
 
 // These indices bind both the cell expression and its eventual coefficient.
-fn cell_names(e: &Expr, shape_u: &[i64], scale: &[Expr]) -> Vec<String> {
+pub(crate) fn cell_names(e: &Expr, shape_u: &[i64], scale: &[Expr]) -> Vec<String> {
     let mut taken = HashSet::new();
     all_names(e, &mut taken);
     for x in scale {
@@ -908,7 +908,7 @@ fn cell_names(e: &Expr, shape_u: &[i64], scale: &[Expr]) -> Vec<String> {
         .collect()
 }
 
-fn cell_faq(body: Expr, names: &[String], shape_u: &[i64]) -> Expr {
+pub(crate) fn cell_faq(body: Expr, names: &[String], shape_u: &[i64]) -> Expr {
     let ranges = names
         .iter()
         .zip(shape_u)
@@ -1385,27 +1385,6 @@ fn makearray_value_frame<'a>(mut val: &'a Expr, ctx: &Ctx) -> &'a Expr {
     val
 }
 
-// Widest operand read at the cell of an elementwise application.
-fn operand_rank(e: &Expr, ctx: &Ctx) -> R<usize> {
-    let args: Vec<_> = match e {
-        Expr::Variable(name) => return Ok(ctx.shapes.get(name).map_or(0, Vec::len)),
-        Expr::Operator(n) if n.op == "index" => return Ok(0),
-        Expr::Operator(n) if n.op == "faq" => return Ok(n.output_idx.as_ref().map_or(0, Vec::len)),
-        Expr::Operator(n) if crate::operator_refs::is_ref(e) => {
-            let d = ctx
-                .refs
-                .as_ref()
-                .unwrap()
-                .def(n.name.as_deref().unwrap_or(""))?;
-            crate::inline::value_args(n, &d)
-        }
-        Expr::Operator(n) => n.args.iter().collect(),
-        _ => return Ok(0),
-    };
-    args.into_iter()
-        .try_fold(0, |rank, a| Ok(rank.max(operand_rank(a, ctx)?)))
-}
-
 fn bands_makearray(
     out: &mut Vec<Band>,
     n: &ExpressionNode,
@@ -1575,7 +1554,7 @@ fn bands_makearray(
 
 /// The indices of an operand aligned by index-set name (`align_whole`;
 /// `None` reads it at the row's indices).
-type AtFn<'f> = dyn Fn(&Expr) -> R<Option<Vec<Expr>>> + 'f;
+pub(crate) type AtFn<'f> = dyn Fn(&Expr) -> R<Option<Vec<Expr>>> + 'f;
 
 /// Index-pushdown for bare elementwise array expressions: A ↦ index(A,
 /// idx…), or A ↦ index(A, at(A)…) where `at` gives the indices of an
@@ -1583,7 +1562,7 @@ type AtFn<'f> = dyn Fn(&Expr) -> R<Option<Vec<Expr>>> + 'f;
 /// an elementwise op is read as written, the same in every cell. A `faq`
 /// takes the index by β-reduction ([`faq_at`]); a `makearray` or any other
 /// `index` cannot take it.
-fn push_index(e: &Expr, idx: &[Expr], ctx: &Ctx, at: &AtFn) -> R<Expr> {
+pub(crate) fn push_index(e: &Expr, idx: &[Expr], ctx: &Ctx, at: &AtFn) -> R<Expr> {
     match e {
         Expr::Variable(nm) if is_array(ctx, nm) => {
             let mut args = vec![e.clone()];
@@ -1614,7 +1593,7 @@ fn push_index(e: &Expr, idx: &[Expr], ctx: &Ctx, at: &AtFn) -> R<Expr> {
             }
             if crate::operator_refs::is_ref(e) {
                 let mut read = |x: &Expr| push_index(x, idx, ctx, at);
-                if let Some(r) = crate::operator_refs::ref_at_cell(n, &mut read)? {
+                if let Some(r) = crate::operator_refs::ref_at_cell(n, ctx, &mut read)? {
                     return Ok(r);
                 }
             }
@@ -1861,19 +1840,10 @@ pub fn align_whole(rhs: &Expr, u: &str, ctx: &Ctx) -> R<Expr> {
         }
         _ => false,
     };
-    fn application(val: &Expr, ctx: &Ctx) -> bool {
-        let Some(layer) = &ctx.refs else { return false };
-        let mut refs = Vec::new();
-        crate::elementwise::applied(val, &layer.registry, &mut refs);
-        !refs.is_empty()
-    }
     fn needs(e: &Expr, ctx: &Ctx, at: &AtFn, leafop: &dyn Fn(&Expr) -> bool) -> R<bool> {
         match e {
             Expr::Variable(nm) => Ok(is_array(ctx, nm) && at(e)?.is_some()),
             Expr::Operator(n) if n.op == "faq" => Ok(at(e)?.is_some()),
-            Expr::Operator(n) if n.op == "makearray" => {
-                Ok(ctx.refs.is_some() && n.values.iter().flatten().any(|v| application(v, ctx)))
-            }
             Expr::Operator(n) if !leafop(e) => {
                 for a in &n.args {
                     if needs(a, ctx, at, leafop)? {
@@ -1885,7 +1855,7 @@ pub fn align_whole(rhs: &Expr, u: &str, ctx: &Ctx) -> R<Expr> {
             _ => Ok(false),
         }
     }
-    if matches!(rhs, Expr::Operator(n) if n.op == "faq") || !needs(rhs, ctx, &at, &leafop)? {
+    if leafop(rhs) || !needs(rhs, ctx, &at, &leafop)? {
         return Ok(rhs.clone());
     }
     let cells = |body| cell_faq(body, &names, shape_u);
@@ -1896,7 +1866,6 @@ pub fn align_whole(rhs: &Expr, u: &str, ctx: &Ctx) -> R<Expr> {
         leafop: &dyn Fn(&Expr) -> bool,
         cells: &dyn Fn(Expr) -> Expr,
         rvars: &[Expr],
-        u: &str,
     ) -> R<Expr> {
         match e {
             Expr::Variable(nm) if is_array(ctx, nm) => match at(e)? {
@@ -1911,53 +1880,9 @@ pub fn align_whole(rhs: &Expr, u: &str, ctx: &Ctx) -> R<Expr> {
                 None => Ok(e.clone()),
                 Some(ix) => Ok(cells(faq_at(n, &ix, ctx)?)),
             },
-            Expr::Operator(n) if n.op == "makearray" && ctx.refs.is_some() => {
-                let mut out = (**n).clone();
-                for (val, region) in out
-                    .values
-                    .iter_mut()
-                    .flatten()
-                    .zip(n.regions.iter().flatten())
-                {
-                    if !application(val, ctx) || !is_array_expr(val, ctx) {
-                        continue;
-                    }
-                    // Local coordinates span singleton axes only for full-rank values.
-                    let shape = region
-                        .iter()
-                        .map(|r| region_bounds(r).map(|(lo, hi)| hi - lo + 1))
-                        .collect::<R<Vec<_>>>()?;
-                    let full = !shape.contains(&1) || operand_rank(val, ctx)? == shape.len();
-                    let dims: Vec<_> = (0..shape.len()).filter(|&k| full || shape[k] > 1).collect();
-                    let axes = ctx
-                        .axes
-                        .get(u)
-                        .filter(|a| a.len() == shape.len())
-                        .map(|a| dims.iter().map(|&k| a[k].clone()).collect::<Vec<_>>());
-                    let shape: Vec<_> = dims.iter().map(|&k| shape[k]).collect();
-                    let names = cell_names(val, &shape, &[]);
-                    let idx: Vec<_> = names.iter().cloned().map(Expr::Variable).collect();
-                    let local_at = |x: &Expr| {
-                        let Some(axes) = &axes else { return Ok(None) };
-                        let (oax, name) = match x {
-                            Expr::Variable(name) => (ctx.axes.get(name).cloned(), name.as_str()),
-                            Expr::Operator(n) => (faq_axes(n), "faq"),
-                            _ => return Ok(None),
-                        };
-                        match oax {
-                            Some(a) if &a != axes => {
-                                aligned_row_idx(&a, axes, &idx, u, name).map(Some)
-                            }
-                            _ => Ok(None),
-                        }
-                    };
-                    *val = cell_faq(push_index(val, &idx, ctx, &local_at)?, &names, &shape);
-                }
-                Ok(Expr::operator(out))
-            }
             Expr::Operator(n) if !leafop(e) => {
                 if matches!(n.op.as_str(), "+" | "-" | "neg") {
-                    return try_map_children(e, &mut |x| walk(x, ctx, at, leafop, cells, rvars, u));
+                    return try_map_children(e, &mut |x| walk(x, ctx, at, leafop, cells, rvars));
                 }
                 if !needs(e, ctx, at, leafop)? {
                     return Ok(e.clone());
@@ -1970,25 +1895,23 @@ pub fn align_whole(rhs: &Expr, u: &str, ctx: &Ctx) -> R<Expr> {
                         is_array_expr(a, ctx) || earthsci_ast::free_variables(a).is_empty()
                     })
                 {
-                    return try_map_children(e, &mut |x| walk(x, ctx, at, leafop, cells, rvars, u));
+                    return try_map_children(e, &mut |x| walk(x, ctx, at, leafop, cells, rvars));
                 }
                 if n.op == "/"
                     && !is_array_expr(&n.args[1], ctx)
                     && earthsci_ast::free_variables(&n.args[1]).is_empty()
                 {
-                    return try_map_children(e, &mut |x| walk(x, ctx, at, leafop, cells, rvars, u));
+                    return try_map_children(e, &mut |x| walk(x, ctx, at, leafop, cells, rvars));
                 }
                 if matches!(n.op.as_str(), "*" | "/") && !pushable(e, ctx) {
-                    return try_map_children(e, &mut |x| walk(x, ctx, at, leafop, cells, rvars, u));
+                    return try_map_children(e, &mut |x| walk(x, ctx, at, leafop, cells, rvars));
                 }
                 Ok(cells(push_index(e, rvars, ctx, at)?))
             }
             _ => Ok(e.clone()),
         }
     }
-    crate::operator_refs::with_layer(&ctx.refs, || {
-        walk(rhs, ctx, &at, &leafop, &cells, &rvars, u)
-    })
+    walk(rhs, ctx, &at, &leafop, &cells, &rvars)
 }
 
 /// The row indices (`rvars`, one per dimension of the row variable `u` over
@@ -1996,7 +1919,7 @@ pub fn align_whole(rhs: &Expr, u: &str, ctx: &Ctx) -> R<Expr> {
 /// k-th dimension of the operand on index set X takes the row index of the
 /// k-th dimension of `u` on X. An index set `u` does not have (or has fewer
 /// times) is refused.
-fn aligned_row_idx(
+pub(crate) fn aligned_row_idx(
     oax: &[String],
     axu: &[String],
     rvars: &[Expr],

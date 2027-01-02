@@ -35,6 +35,7 @@ NAMES = (
     "narrow_step_bypassed",
     "narrow_step_shared",
     "elementwise_operators",
+    "operator_cells",
     "faq_elementwise_alignment",
     "scalar_broadcast",
 )
@@ -54,6 +55,7 @@ AXIS_VALUES = (
     ("scalar_broadcast", "parameters", ""),
     ("scalar_broadcast", "time", ""),
     ("elementwise_operators", "parameters", ""),
+    ("operator_cells", "parameters", ""),
 )
 
 

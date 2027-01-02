@@ -16,14 +16,16 @@ from __future__ import annotations
 
 import dataclasses
 
-from earthsci_ast import flatten
+from earthsci_ast import FlattenedEquation, FlattenedSystem, flatten
 from earthsci_ast.elementwise_lift import ElementwiseLiftError, lift_elementwise_applications
 from earthsci_ast.esm_types import EsmFile, ExprNode
+from earthsci_ast.expr_walk import iter_children, map_children
 from earthsci_ast.expression import free_variables
 from earthsci_ast.parse import _parse_expression as parse_expression
 from earthsci_ast.serialize import _serialize_expression
+from earthsci_ast.substitute import substitute
 
-from .bands import BandError
+from .bands import BandError, _cell_names, _range_of
 
 try:
     # a bare name that an application expanded to
@@ -133,3 +135,170 @@ def refuse_whole_arrays(flat):
         return lift_elementwise_applications(flat)
     except ElementwiseLiftError as e:
         raise BandError(str(e)) from e
+
+
+# Applications the lift does not reach. An application is an elementwise array
+# expression wherever it is written (esm-spec §9.6.11), and two places hold one
+# that ``flatten`` leaves as it is: the value of a ``makearray`` region, and the
+# array an ``index`` reads. Both are written here as the lift writes an
+# equation, by lifting the equation of an array that the application defines.
+
+
+def read_at_cells(equations: list, variables: dict, index_sets: dict, context, target_of) -> list:
+    """``equations`` with each such application lifted. ``context()`` is the
+    view's context, and ``target_of(eq)`` the name of the variable an equation
+    gives a value to, or ``None``."""
+    todo = [k for k, eq in enumerate(equations) if _unlifted(eq.rhs, {})]
+    if not todo:
+        return equations
+    ctx = context()
+    out = list(equations)
+    # ctx_of already inferred named axes through unshaped definitions once
+    # for the view. Give the lift those declarations, leaving the model alone.
+    variables = {
+        n: dataclasses.replace(v, shape=ctx.axes[n]) if v.shape is None and n in ctx.axes else v
+        for n, v in variables.items()
+    }
+    for k in todo:
+        eq = out[k]
+        target = target_of(eq)
+        lift = _Lift(variables, index_sets, ctx, target)
+        rhs = lift.cells_of(eq.rhs, ctx.axes.get(target))
+        out[k] = dataclasses.replace(eq, rhs=rhs)
+    return out
+
+
+def _unlifted(e, seen: dict[int, bool]) -> bool:
+    """Whether ``e`` holds an application in one of the two places. An expansion
+    shares its subtrees, so each is visited once."""
+    if not isinstance(e, ExprNode):
+        return False
+    if id(e) not in seen:
+        held = e.values if e.op == "makearray" else e.args[:1] if e.op == "index" else ()
+        seen[id(e)] = any(map(_applied, held)) or any(_unlifted(c, seen) for c in iter_children(e))
+    return seen[id(e)]
+
+
+class _Lift:
+    """The applications of one equation, for ``target``, lifted."""
+
+    def __init__(self, variables, index_sets, ctx, target) -> None:
+        self.ctx = ctx
+        self.target = target or "?"
+        self.index_sets = index_sets
+        self.variables = variables
+        self.seen: dict[int, bool] = {}
+        self.memo: dict = {}
+
+    def lifted(self, value, axes):
+        """``value`` as the definition of an array over ``axes`` (the union of
+        its operands' index sets when ``None``) is lifted; ``value`` itself when
+        nothing in it is."""
+        name = "the value of `" + self.target + "`"
+        like = next(iter(self.variables.values()))
+        variables = {v: self.variables[v] for v in free_variables(value) if v in self.variables}
+        variables[name] = dataclasses.replace(like, shape=None if axes is None else list(axes))
+        flat = FlattenedSystem(
+            observed_variables=variables,
+            equations=[FlattenedEquation(name, value, "")],
+            index_sets=self.index_sets,
+        )
+        return refuse_whole_arrays(flat).equations[-1].rhs
+
+    def at_cells(self, value, faq):
+        """``value`` lifted, over the index names the band calculus gives a cell."""
+        if faq is value:
+            raise BandError(
+                f"array_shape_mismatch: equation of `{self.target}`: an operator application over "
+                "whole arrays is the value of a `makearray` region of one cell (esm-spec §4.3.2)"
+            )
+        names = _cell_names(value, faq.output_idx)
+        new = dict(zip(faq.output_idx, names, strict=True))
+        return dataclasses.replace(
+            faq,
+            output_idx=names,
+            ranges={new[o]: r for o, r in faq.ranges.items()},
+            expr=substitute(faq.expr, new),
+        )
+
+    def cells_of(self, e, axes):
+        """``e`` with every such application lifted. ``axes`` are the index sets
+        of the array ``e`` is an elementwise part of, ``None`` when it names
+        none."""
+        if not isinstance(e, ExprNode) or not _unlifted(e, self.seen):
+            return e
+        key = (id(e), None if axes is None else tuple(axes))
+        if key not in self.memo:
+            self.memo[key] = self._cells_of(e, axes)
+        return self.memo[key]
+
+    def _cells_of(self, e, axes):
+        if e.op == "makearray":
+            values = [self.region(v, r, axes) for v, r in zip(e.values, e.regions, strict=True)]
+            return dataclasses.replace(e, values=values)
+        if e.op == "index":
+            args = [self.cells_of(a, None) for a in e.args]
+            if _applied(args[0]):
+                args[0] = self.lifted(args[0], None)
+            return dataclasses.replace(e, args=args)
+        if e.op == "faq":
+            axes = None
+        return map_children(e, lambda c: self.cells_of(c, axes))
+
+    def region(self, value, region, axes):
+        """The value of a region whose dimensions are over ``axes``. A value
+        spans the region's dimensions, or those of more than one cell (esm-spec
+        §4.3.2)."""
+        bounds = [_range_of(r, self.ctx) for r in region]
+        shape = [hi - lo + 1 for lo, hi in bounds]
+        if axes is not None and len(axes) != len(shape):
+            axes = None
+
+        def extents(names):
+            return [self.ctx.index_sets.get(a) for a in names]
+
+        def spanned(full):
+            return [a for a, n in zip(axes, shape, strict=True) if full or n > 1]
+
+        def walk(e):
+            if not isinstance(e, (ExprNode, AppliedName)):
+                return e
+            if not _applied(e):
+                if axes is None or e.op != "makearray" or not e.regions:
+                    return self.cells_of(e, None)
+                return self.cells_of(e, spanned(len(e.regions[0]) == len(shape)))
+            # an operand no index can be pushed into keeps its own cells
+            if _holds_makearray(e):
+                return map_children(e, walk)
+            e = self.cells_of(e, None)
+            try:
+                inferred = self.lifted(e, None)
+                if inferred is e:
+                    return e  # a number, the same in every cell
+            except BandError:  # before EarthSciAST 0.23, operands that share no index set
+                if axes is None:
+                    raise
+            if axes is None:
+                over = [inferred.ranges[i]["from"] for i in inferred.output_idx]
+                full = len(over) == len(shape)
+            else:
+                full = extents(axes) == shape
+                over = spanned(full)
+            if extents(over) != [n for n in shape if full or n > 1]:
+                raise BandError(
+                    f"array_shape_mismatch: equation of `{self.target}`: an operator application "
+                    f"over ({', '.join(over)}), of extents {' x '.join(map(str, extents(over)))}, "
+                    f"is the value of a `makearray` region of {' x '.join(map(str, shape))} cells "
+                    "(esm-spec §4.3.2)"
+                )
+            return self.at_cells(e, inferred if axes is None else self.lifted(e, over))
+
+        return walk(value)
+
+
+def _holds_makearray(e) -> bool:
+    """Whether elementwise expression ``e`` has a ``makearray`` operand."""
+    return isinstance(e, ExprNode) and (
+        e.op == "makearray"
+        or (e.op not in ("faq", "index") and any(_holds_makearray(a) for a in e.args))
+    )

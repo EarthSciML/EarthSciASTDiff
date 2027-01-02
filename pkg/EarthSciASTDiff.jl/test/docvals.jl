@@ -51,12 +51,21 @@ function _doc_cell(names::AbstractDict, cell::AbstractString)
     return names[cell[1:(k - 1)]] * cell[k:end]
 end
 
-# The source's state layout, initial point and parameters.
+# The source's state layout, initial point and parameters. A caller names
+# another `source` with the same states and parameters for a model that
+# EarthSciAST's evaluator does not read (`written_out`).
 function _doc_source(input, model_name, build_kwargs)
     _, src = _sv_src(input, model_name)
     _, u0, p0, _, vm0 = _build_eval(src, model_name; build_kwargs...)
     rownames = first.(sort(collect(vm0), by = last))
     return (u0 = u0, p = p0, var_map = vm0, rownames = rownames)
+end
+
+# The file of fixture `name` that EarthSciAST's evaluator reads: its twin
+# `<name>_written_out.esm`, where there is one.
+function written_out(dir, name)
+    twin = joinpath(dir, "$(name)_written_out.esm")
+    return isfile(twin) ? twin : joinpath(dir, "$name.esm")
 end
 
 # One call of a document's right-hand side at the source point `u` (in the
@@ -97,9 +106,10 @@ pattern throws. The rows are the source's state layout.
 function doc_jacobian(
         input; wrt::Symbol = :states, u = nothing, p = nothing, t::Real = 0.0,
         model_name = nothing, forcing = nothing, build_kwargs = NamedTuple(),
-        cse::Bool = true
+        cse::Bool = true,
+        source = input
     )
-    layout = _doc_source(input, model_name, build_kwargs)
+    layout = _doc_source(source, model_name, build_kwargs)
     sv, _ = _sv_src(input, model_name)
     pat = jacobian_pattern(
         input; wrt = wrt, model_name = model_name, forcing = forcing,
@@ -141,9 +151,10 @@ ordinal).
 """
 function doc_vjp(
         input, λ; wrt::Symbol = :states, u = nothing, p = nothing, t::Real = 0.0,
-        model_name = nothing, forcing = nothing, build_kwargs = NamedTuple()
+        model_name = nothing, forcing = nothing, build_kwargs = NamedTuple(),
+        source = input
     )
-    layout = _doc_source(input, model_name, build_kwargs)
+    layout = _doc_source(source, model_name, build_kwargs)
     sv, _ = _sv_src(input, model_name)
     doc, io = vjp_document(input; wrt = wrt, model_name = model_name, forcing = forcing)
     ev = _doc_evaluator(doc, io.model; build_kwargs = build_kwargs)
@@ -166,9 +177,10 @@ a list of stage pairs `(μ, w)`: `μ` in the source's state order, `w` likewise
 function doc_hvp(
         input, pairs; wrt = (:states, :states), form::Symbol = :contract, u = nothing,
         p = nothing, t::Real = 0.0, model_name = nothing, forcing = nothing,
-        build_kwargs = NamedTuple()
+        build_kwargs = NamedTuple(),
+        source = input
     )
-    layout = _doc_source(input, model_name, build_kwargs)
+    layout = _doc_source(source, model_name, build_kwargs)
     sv, _ = _sv_src(input, model_name)
     doc, io = hvp_document(
         input; stages = length(pairs), wrt = wrt, form = form,

@@ -13,7 +13,7 @@ from earthsci_ast.expr_walk import map_children
 from earthsci_ast.expression import free_variables
 
 from .bands import BandError, Ctx
-from .elementwise import lift_applications, refuse_whole_arrays
+from .elementwise import lift_applications, read_at_cells, refuse_whole_arrays
 from .loop_names import distinct_equations
 
 
@@ -79,7 +79,7 @@ def _sysview(obj, model_name, data_sources) -> SysView:
         expanded = expand_document(obj)
         name = model_name if model_name is not None else _only_model(expanded)
         model = expanded.models[name]
-        return SysView(
+        return _read_at_cells(
             dict(model.variables),
             distinct_equations(lift_applications(expanded, name), model.variables),
             dict(expanded.index_sets),
@@ -87,19 +87,46 @@ def _sysview(obj, model_name, data_sources) -> SysView:
             data_sources if data_sources is not None else getattr(obj, "data_sources", None),
         )
     # FlattenedSystem
-    obj = refuse_whole_arrays(obj)
-    vars: dict[str, object] = {}
-    for d in (obj.state_variables, obj.parameters, obj.observed_variables):
-        vars.update(d)
-    index_sets = dict(obj.index_sets)
-    _promote_lifted(vars, index_sets, getattr(obj, "lifted_shapes", None) or {})
-    return SysView(
+    vars, index_sets = _flat_declarations(obj)
+    sv = _read_at_cells(
         vars,
         distinct_equations(list(obj.equations), vars),
         index_sets,
         getattr(obj, "domain", None),
         data_sources,
     )
+
+    # EarthSciAST also lifts region values during validation. Read them first
+    # with the same cell names as a model so coincident bands still merge.
+    flat = dataclasses.replace(obj, equations=sv.equations)
+    lifted = refuse_whole_arrays(flat)
+    if lifted is not flat:
+        sv.equations = lifted.equations
+        sv.variables, sv.index_sets = _flat_declarations(lifted)
+    return sv
+
+
+def _flat_declarations(obj) -> tuple[dict, dict]:
+    vars: dict[str, object] = {}
+    for d in (obj.state_variables, obj.parameters, obj.observed_variables):
+        vars.update(d)
+    index_sets = dict(obj.index_sets)
+    _promote_lifted(vars, index_sets, getattr(obj, "lifted_shapes", None) or {})
+    return vars, index_sets
+
+
+def _read_at_cells(*fields) -> SysView:
+    """The view of ``fields`` with the operator applications that ``flatten``
+    does not lift read per cell (elementwise.py)."""
+    sv = SysView(*fields)
+    sv.equations = read_at_cells(
+        sv.equations,
+        sv.variables,
+        sv.index_sets,
+        lambda: ctx_of(sv),
+        lambda eq: lhs_state(eq) or lhs_definition(eq),
+    )
+    return sv
 
 
 def _promote_lifted(vars: dict, index_sets: dict, lifted_shapes: dict) -> None:
@@ -274,10 +301,8 @@ def _undeclared_axes(shapes: dict, axes: dict, sv, isets: dict) -> None:
             return r
         if isinstance(e, ExprNode):
             if e.op == "index":
-                b = e.args[0]
-                if not isinstance(b, str):
-                    return None
-                bx = ax(b, seen)
+                # A fully indexed expression contributes no axes to the union.
+                bx = ax(e.args[0], seen)
                 if bx is None:
                     return None
                 return [] if len(e.args) - 1 == len(bx) else None

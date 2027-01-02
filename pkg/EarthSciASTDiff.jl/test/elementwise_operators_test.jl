@@ -107,13 +107,6 @@ end
     want, got = (outputs(hvp_document(f; stages = 1)[1]) for f in (direct, inside))
     @test count(!iszero, values(want)) > 3
     @test all(isapprox(got[n], want[n]; rtol = 1.0e-12) for n in keys(want))
-    # a parameter read both at the element and as a whole has no single argument
-    # to read at the cell
-    shared = Dict{String, Any}("op" => "apply_operator", "args" => Any[], "name" => "share", "bindings" => Dict("f" => "u"))
-    for value in (shared, _twice(shared))
-        region["values"] = Any[value]
-        @test_throws r"`share`, applied elementwise inside a `makearray` region, reads its parameter `f`" vjp_document(_ew_variant(region; at = "D(u)"))
-    end
 end
 
 @testset "elementwise operators: region axes" begin
@@ -140,4 +133,72 @@ end
         return (band["rows"], band["col"], indexin(band["col_idx"], band["row_idx"]))
     end
     @test layout(true) == layout(false) == ([[1, 3], [1, 2]], "p", [1])
+end
+
+# An application in a region, or under an `index`, of operator_cells.esm means
+# what operator_cells_written_out.esm writes at each cell: EarthSciAST's Julia
+# evaluator reads only the second, and its central differences check every
+# product document of the first.
+@testset "operator cells: products against differences of the written-out model" begin
+    file, out = fixture("operator_cells.esm"), fixture("operator_cells_written_out.esm")
+    f!, u0, p0, _, _ = tw_build(out)
+    u = [0.3 + 0.6 * abs(sin(2.3 * i)) for i in eachindex(u0)]
+    rhs(u) = (du = zero(u); f!(du, u, p0, 0.7); du)
+    h = 1.0e-5
+    unit(c) = (e = zero(u); e[c] = 1; e)
+    fd = reduce(hcat, [(rhs(u .+ h .* unit(c)) .- rhs(u .- h .* unit(c))) ./ 2h for c in eachindex(u)])
+    for (input, source) in ((file, out), (EarthSciAST.flatten(file), EarthSciAST.flatten(out)))
+        r = doc_jacobian(input; wrt = :states, u = u, t = 0.7, source = source)
+        J = Matrix(r.J)
+        @test count(x -> abs(x) > 1.0e-6, fd) > 40
+        @test J ≈ fd rtol = 1.0e-7
+    end
+    # the parameters' columns, and the second order, as the written-out
+    # model's own documents give them
+    want = Matrix(doc_jacobian(out; wrt = :parameters, u = u, t = 0.7).J)
+    @test count(!iszero, want) > 10
+    @test Matrix(doc_jacobian(file; wrt = :parameters, u = u, t = 0.7, source = out).J) ≈ want rtol = 1.0e-12
+    function hvp(src)
+        g!, x0, p, _, names = tw_build(EarthSciAST.load_string(stable_json(hvp_document(src; stages = 1)[1])))
+        cells = sort!(collect(keys(names)))
+        x = similar(x0)
+        for (i, n) in enumerate(cells)
+            x[names[n]] = 0.2 + 0.6 * abs(sin(2.3 * i))
+        end
+        dx = zero(x)
+        g!(dx, x, p, 0.7)
+        return Dict(n => dx[names[n]] for n in cells)
+    end
+    a, b = hvp(file), hvp(out)
+    @test keys(a) == keys(b) && count(!iszero, values(b)) > 10
+    @test all(isapprox(a[n], b[n]; rtol = 1.0e-11, atol = 1.0e-13) for n in keys(b))
+end
+
+@testset "operator cells: a region and its value's extents" begin
+    box(hi) = Dict{String, Any}("op" => "makearray", "args" => Any[], "regions" => Any[Any[Any[1, 3]], Any[Any[1, hi]]], "values" => Any[1.5, _twice("u")])
+    @test !isempty(jacobian_bands(_ew_variant(box(3); at = "D(u)"), "Box"))
+    err = r"array_shape_mismatch: equation of `u`: an operator application over \(x\), of extents 3, is the value of a `makearray` region of 2 cells"
+    @test_throws err jacobian_bands(_ew_variant(box(2); at = "D(u)"), "Box")
+end
+
+@testset "operator cells: mixed argument inside total" begin
+    d = EarthSciASTDiff.JSON3.read(read(joinpath(FIXTURES, "operator_cells.esm"), String), Dict{String, Any})
+    model = d["models"]["Box"]
+    apply(name, bs) = Dict("op" => "apply_operator", "args" => Any[], "name" => name, "bindings" => bs)
+    twice = apply("twice", Dict("f" => "f", "by" => 0))
+    body = Dict("op" => "+", "args" => Any["f", apply("total", Dict("f" => twice))])
+    model["operators"]["mixed"] = Dict("params" => ["f"], "body" => body)
+    eq = model["equations"][9]
+    total = eq["rhs"]["args"][2]
+    growth = total["bindings"]["f"]
+    at1(x) = Dict("op" => "index", "args" => Any[x, 1])
+    source = fixture("operator_cells_written_out.esm")
+    function jac(rhs)
+        eq["rhs"] = rhs
+        file = EarthSciAST.load_string(EarthSciASTDiff.JSON3.write(d))
+        return Matrix(doc_jacobian(file; source, build_kwargs = (compiler = :interpreter,)).J)
+    end
+    # The first cell reads g[1] + 2 sum(g).
+    want = jac(Dict("op" => "+", "args" => Any[at1(growth), Dict("op" => "*", "args" => Any[2, total])]))
+    @test jac(at1(apply("mixed", Dict("f" => growth)))) ≈ want
 end

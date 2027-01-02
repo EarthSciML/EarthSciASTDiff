@@ -71,7 +71,9 @@ PRODUCT_AXES = (
     ("scalar_broadcast", "parameters"),
     ("scalar_broadcast", "time"),
     ("elementwise_operators", "states"),
+    ("operator_cells", "states"),
     ("elementwise_operators", "parameters"),
+    ("operator_cells", "parameters"),
 )
 
 

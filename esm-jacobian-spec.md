@@ -817,10 +817,31 @@ it takes the equation, and the variants it reaches, as `flatten` of that model
 alone writes them, in the model's own names. An application in elementwise
 position that `flatten` leaves, because an array it reads by value has no index
 sets or has one that the equation's target lacks, has no element at a cell. It
-is refused with `array_shape_mismatch`, as every evaluator refuses it. In the
-value of a `makearray` region, which `flatten` does not lift, the application is
-read at each cell of the region in the same way; one that reads a parameter
-both at the element and as a whole is refused there.
+is refused with `array_shape_mismatch`, as every evaluator refuses it.
+
+`flatten` leaves three more places as they are, and there a producer reads the
+application per cell itself, before differentiating:
+
+- the value of a `makearray` region becomes the `faq` over the region's cells of
+  the value read at each. Its operands are aligned by index-set name (esm-spec
+  §4.3.4) with the index sets of the region's dimensions: those of the
+  equation's target when its shape names them, else the union of the operands'
+  own. The value spans every dimension of the region when the region covers
+  every index set whole, else the dimensions of more than one cell (esm-spec
+  §4.3.2); a region whose extents are not those of the index sets is refused
+  with `array_shape_mismatch`;
+- the array that an `index` reads, `index(twice(u, b), i)`, becomes the
+  application read at the subscripts, `twice(index(u, i), b)`. The subscripts
+  are over the union of the operands' index sets in order of first appearance;
+- an argument that a definition reads only as an array, `total(twice(u, b))`,
+  becomes the `faq` of the application over that union.
+
+An application there that reads a parameter both at the element and as a whole
+refers to the definition's cellwise variant, as the lift's does: a parameter `p`
+read both ways is read in the value positions through a parameter of its own,
+`p_cell`, which the reference binds to the element, and `p` to the array. A
+producer that keeps references names the variants it writes `D.cell_<p>`
+(`D.cell_<p>,<q>` for more than one parameter).
 
 - **Scalar definition** (its body is a scalar). For each parameter `p` read in
   a value position, `∂D/∂p` is the derivative of the body with respect to the

@@ -31,7 +31,9 @@ const SECOND_ORDER = (
     ("narrow_step", (:states, :states)),
     ("narrow_step_shared", (:states, :states)),
     ("elementwise_operators", (:states, :states)),
+    ("operator_cells", (:states, :states)),
     ("elementwise_operators", (:states, :parameters)),
+    ("operator_cells", (:states, :parameters)),
 )
 _pairtag((a1, a2)) = "$a1-$a2"
 
@@ -69,7 +71,7 @@ _ht(name) = name == "forcing_bracket" ? 0.37 : 0.7
 # ∇ Σᵢ μᵢᵀ (∂f/∂a1) wᵢ by ForwardDiff over ForwardDiff through the tree-walk
 # RHS of the promoted document, read off at `hv.col2names`.
 function _oracle_hvp(name, hv, u, ps, t)
-    path = joinpath(FIXTURES, "$name.esm")
+    path = written_out(FIXTURES, name)
     file = EarthSciAST.load_path(path)
     model = first(keys(file.models))
     a1, a2 = hv.wrt
@@ -156,32 +158,34 @@ end
 
 # What the oracle needs to know of a pair: its axes, the second axis's column
 # space, and the row and second-column names of `doc_hvp`.
-function _hpair(file, wrt; build_kwargs = NamedTuple())
+function _hpair(file, wrt; build_kwargs = NamedTuple(), source = file)
     sv = sysview(file, first(keys(file.models)))
-    rows = _doc_source(file, nothing, build_kwargs).rownames
+    layout = _doc_source(source, nothing, build_kwargs)
+    rows = layout.rownames
     columns = wrt[2] in (:parameters, :forcing) ? jacobian_columns(sv; wrt = wrt[2]) : nothing
     return (
         wrt = wrt, columns = columns, rownames = rows,
         colnames = wrt[1] == :time ? ["t"] : rows,
-        col2names = jacobian_pattern(file; wrt = wrt[2], build_kwargs = build_kwargs).colnames,
+        col2names = jacobian_pattern(
+            file; wrt = wrt[2], build_kwargs = build_kwargs, source_layout = layout
+        ).colnames,
     )
 end
 
 @testset "second order: the contraction document against ForwardDiff over ForwardDiff" begin
     for (name, wrt) in SECOND_ORDER
         file = fixture("$name.esm")
-        hv = _hpair(file, wrt; build_kwargs = _hkw(name))
+        kw = (build_kwargs = _hkw(name), source = EarthSciAST.load_path(written_out(FIXTURES, name)))
+        hv = _hpair(file, wrt; kw...)
         u = _hpoint(length(hv.rownames))
         ps = _hpairs(length(hv.rownames), length(hv.colnames), wrt[1])
         t = _ht(name)
         ref = _oracle_hvp(name, hv, u, ps, t)
-        g, cols = doc_hvp(file, ps; wrt = wrt, u = u, t = t, build_kwargs = _hkw(name))
+        g, cols = doc_hvp(file, ps; wrt = wrt, u = u, t = t, kw...)
         @test cols == hv.col2names
         @test isapprox(g, ref; rtol = 1.0e-10, atol = 1.0e-12)
         if wrt == (:states, :states)
-            gs, _ = doc_hvp(
-                file, ps; wrt = wrt, form = :symmetric, u = u, t = t, build_kwargs = _hkw(name)
-            )
+            gs, _ = doc_hvp(file, ps; wrt = wrt, form = :symmetric, u = u, t = t, kw...)
             @test isapprox(gs, ref; rtol = 1.0e-10, atol = 1.0e-12)
         end
     end

@@ -51,7 +51,9 @@ SECOND_ORDER = (
     ("narrow_step", ("states", "states")),
     ("narrow_step_shared", ("states", "states")),
     ("elementwise_operators", ("states", "states")),
+    ("operator_cells", ("states", "states")),
     ("elementwise_operators", ("states", "parameters")),
+    ("operator_cells", ("states", "parameters")),
 )
 
 

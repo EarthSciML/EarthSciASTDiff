@@ -35,6 +35,7 @@ GOLDEN_NAMES = (
     "product_reduction_scan",
     "scalar_broadcast",
     "elementwise_operators",
+    "operator_cells",
 )
 
 
@@ -74,6 +75,7 @@ AXIS_GOLDENS = (
     ("scalar_broadcast", "parameters"),
     ("scalar_broadcast", "time"),
     ("elementwise_operators", "parameters"),
+    ("operator_cells", "parameters"),
 )
 TIME_NAMES = tuple(n for n, w in AXIS_GOLDENS if w == "time")
 # Time-dependent fixtures pinned on other axes only (no `.time.*` goldens).
@@ -161,7 +163,7 @@ def test_axis_band_golden(name, wrt, valid_dir, golden_dir):
     entries = jacobian_bands(file, next(iter(file.models)), wrt=wrt)
     assert entries
     text = stable_json([serialize_band(e) for e in entries])
-    assert text == (golden_dir / f"{name}.{wrt}.bands.json").read_text()
+    assert text == ref_golden(golden_dir / f"{name}.{wrt}.bands.json")
 
 
 # Structure-only entries (spec §2.1): `<name>.structure.bands.json`, the state

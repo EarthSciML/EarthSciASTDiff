@@ -24,7 +24,7 @@ use common::{load, root};
 const SS: (Wrt, Wrt) = (Wrt::States, Wrt::States);
 
 /// Every axis with a value golden (spec §9.6).
-const PRODUCT_AXES: [(&str, Wrt); 36] = [
+const PRODUCT_AXES: [(&str, Wrt); 38] = [
     ("bd_chem", Wrt::States),
     ("adv_interior", Wrt::States),
     ("contracted_ops", Wrt::States),
@@ -60,10 +60,12 @@ const PRODUCT_AXES: [(&str, Wrt); 36] = [
     ("scalar_broadcast", Wrt::Parameters),
     ("scalar_broadcast", Wrt::Time),
     ("elementwise_operators", Wrt::States),
+    ("operator_cells", Wrt::States),
     ("elementwise_operators", Wrt::Parameters),
+    ("operator_cells", Wrt::Parameters),
 ];
 
-const SECOND_ORDER: [(&str, (Wrt, Wrt)); 25] = [
+const SECOND_ORDER: [(&str, (Wrt, Wrt)); 27] = [
     ("bd_chem", SS),
     ("arrhenius_chem", SS),
     ("arrhenius_chem", (Wrt::States, Wrt::Parameters)),
@@ -88,7 +90,9 @@ const SECOND_ORDER: [(&str, (Wrt, Wrt)); 25] = [
     ("param_chain", (Wrt::Time, Wrt::States)),
     ("param_chain", (Wrt::Time, Wrt::Parameters)),
     ("elementwise_operators", SS),
+    ("operator_cells", SS),
     ("elementwise_operators", (Wrt::States, Wrt::Parameters)),
+    ("operator_cells", (Wrt::States, Wrt::Parameters)),
 ];
 
 fn axistag(wrt: Wrt) -> String {
