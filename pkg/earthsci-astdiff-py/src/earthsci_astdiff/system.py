@@ -87,19 +87,32 @@ def _sysview(obj, model_name, data_sources) -> SysView:
             data_sources if data_sources is not None else getattr(obj, "data_sources", None),
         )
     # FlattenedSystem
-    obj = refuse_whole_arrays(obj)
-    vars: dict[str, object] = {}
-    for d in (obj.state_variables, obj.parameters, obj.observed_variables):
-        vars.update(d)
-    index_sets = dict(obj.index_sets)
-    _promote_lifted(vars, index_sets, getattr(obj, "lifted_shapes", None) or {})
-    return _read_at_cells(
+    vars, index_sets = _flat_declarations(obj)
+    sv = _read_at_cells(
         vars,
         distinct_equations(list(obj.equations), vars),
         index_sets,
         getattr(obj, "domain", None),
         data_sources,
     )
+
+    # EarthSciAST also lifts region values during validation. Read them first
+    # with the same cell names as a model so coincident bands still merge.
+    flat = dataclasses.replace(obj, equations=sv.equations)
+    lifted = refuse_whole_arrays(flat)
+    if lifted is not flat:
+        sv.equations = lifted.equations
+        sv.variables, sv.index_sets = _flat_declarations(lifted)
+    return sv
+
+
+def _flat_declarations(obj) -> tuple[dict, dict]:
+    vars: dict[str, object] = {}
+    for d in (obj.state_variables, obj.parameters, obj.observed_variables):
+        vars.update(d)
+    index_sets = dict(obj.index_sets)
+    _promote_lifted(vars, index_sets, getattr(obj, "lifted_shapes", None) or {})
+    return vars, index_sets
 
 
 def _read_at_cells(*fields) -> SysView:
