@@ -153,16 +153,16 @@ def read_at_cells(equations: list, variables: dict, index_sets: dict, context, t
         return equations
     ctx = context()
     out = list(equations)
-    # Only declarations without shapes need equations for axis inference.
-    definitions = {
-        eq.lhs: i
-        for i, eq in enumerate(out)
-        if isinstance(eq.lhs, str) and eq.lhs in variables and variables[eq.lhs].shape is None
+    # ctx_of already inferred named axes through unshaped definitions once
+    # for the view. Give the lift those declarations, leaving the model alone.
+    variables = {
+        n: dataclasses.replace(v, shape=ctx.axes[n]) if v.shape is None and n in ctx.axes else v
+        for n, v in variables.items()
     }
     for k in todo:
         eq = out[k]
         target = target_of(eq)
-        lift = _Lift(variables, index_sets, out, definitions, ctx, target)
+        lift = _Lift(variables, index_sets, ctx, target)
         rhs = lift.cells_of(eq.rhs, ctx.axes.get(target))
         out[k] = dataclasses.replace(eq, rhs=rhs)
     return out
@@ -182,13 +182,11 @@ def _unlifted(e, seen: dict[int, bool]) -> bool:
 class _Lift:
     """The applications of one equation, for ``target``, lifted."""
 
-    def __init__(self, variables, index_sets, equations, definitions, ctx, target) -> None:
+    def __init__(self, variables, index_sets, ctx, target) -> None:
         self.ctx = ctx
         self.target = target or "?"
         self.index_sets = index_sets
         self.variables = variables
-        self.equations = equations
-        self.definitions = definitions
         self.seen: dict[int, bool] = {}
         self.memo: dict = {}
 
@@ -198,26 +196,11 @@ class _Lift:
         nothing in it is."""
         name = "the value of `" + self.target + "`"
         like = next(iter(self.variables.values()))
-        variables = {}
-        reached = []
-        pending = list(free_variables(value))
-        while pending:
-            v = pending.pop()
-            if v in variables or v not in self.variables:
-                continue
-            variables[v] = self.variables[v]
-            if v != self.target and v in self.definitions:
-                i = self.definitions[v]
-                reached.append(i)
-                pending.extend(free_variables(self.equations[i].rhs))
-        definitions = [
-            FlattenedEquation(eq.lhs, eq.rhs, "")
-            for eq in (self.equations[i] for i in sorted(reached))
-        ]
+        variables = {v: self.variables[v] for v in free_variables(value) if v in self.variables}
         variables[name] = dataclasses.replace(like, shape=None if axes is None else list(axes))
         flat = FlattenedSystem(
             observed_variables=variables,
-            equations=[*definitions, FlattenedEquation(name, value, "")],
+            equations=[FlattenedEquation(name, value, "")],
             index_sets=self.index_sets,
         )
         return refuse_whole_arrays(flat).equations[-1].rhs

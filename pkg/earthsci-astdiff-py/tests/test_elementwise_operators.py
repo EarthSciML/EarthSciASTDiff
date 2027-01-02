@@ -166,22 +166,36 @@ def test_a_region_has_its_values_extents(valid_dir, anonymous):
         jacobian_bands(file, "Box")
 
 
-def test_indexed_lift_work_scales_with_equations(valid_dir, monkeypatch):
+@pytest.mark.parametrize("shared", [False, True])
+def test_indexed_lift_work_scales_with_equations(valid_dir, monkeypatch, shared):
     from earthsci_astdiff import elementwise
 
     lift = elementwise.refuse_whole_arrays
     sizes = []
+    free_variables = elementwise.free_variables
+
+    def walk(e):
+        nonlocal visits
+        visits += e is definition
+        return free_variables(e)
 
     def count(flat):
         sizes.append(len(flat.observed_variables) + len(flat.equations))
         return lift(flat)
 
     monkeypatch.setattr(elementwise, "refuse_whole_arrays", count)
+    monkeypatch.setattr(elementwise, "free_variables", walk)
     for n in (8, 32):
         d = json.loads((valid_dir / "elementwise_operators.esm").read_text())
         box = d["models"]["Box"]
         app = box["equations"][1]["rhs"]
         box["equations"] = []
+        if shared:
+            # An unshaped scalar observed with one contribution per cell.
+            d["index_sets"]["x"]["size"] = n
+            box["variables"]["b"] = {"type": "unknown"}
+            terms = [{"op": "index", "args": ["u", i]} for i in range(1, n + 1)]
+            box["equations"].append({"lhs": "b", "rhs": {"op": "+", "args": terms}})
         for i in range(n):
             name = f"s{i}"
             box["variables"][name] = box["variables"]["s"]
@@ -190,6 +204,11 @@ def test_indexed_lift_work_scales_with_equations(valid_dir, monkeypatch):
                 "rhs": {"op": "index", "args": [app, 1]},
             })
         sizes.clear()
-        sysview(ea.load_string(json.dumps(d)))
+        file = ea.load_string(json.dumps(d))
+        definition = file.models["Box"].equations[0].rhs if shared else None
+        visits = 0
+        view = sysview(file)
+        assert all(eq.rhs.args[0].op == "faq" for eq in view.equations[-n:])
+        assert visits <= 1
         # Each lift needs u, b, the synthetic target and its equation.
         assert sizes == [4] * n
