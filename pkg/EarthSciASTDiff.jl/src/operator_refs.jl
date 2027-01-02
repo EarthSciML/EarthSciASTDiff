@@ -491,6 +491,7 @@ function _cellwise_def!(L::RefLayer, D::_DefInfo, both::Vector{String})
         (e isa OpExpr && reads(e)) || return e
         if _is_ref(e)
             C = _def!(L, e.name)
+            !value && C.rank == 0 && return e
             twice = String[
                 q for q in C.params if q in C.value && q in C.array && haskey(e.bindings, q) && reads(e.bindings[q])
             ]

@@ -216,3 +216,32 @@ fn region_axes() {
     assert_eq!(layout(true), layout(false));
     assert_eq!(layout(true), json!([[[1, 3], [1, 2]], "p", [0]]));
 }
+
+#[test]
+fn mixed_argument_keeps_the_whole_application_inside_total() {
+    let text = fs::read_to_string(root().join("tests/valid/operator_cells.esm")).unwrap();
+    let mut d: Value = serde_json::from_str(&text).unwrap();
+    let model = &mut d["models"]["Box"];
+    let twice = json!({"op":"apply_operator","args":[],"name":"twice","bindings":{"f":"f","by":0}});
+    model["operators"]["mixed"] = json!({"params":["f"],"body":{"op":"+","args":["f",
+        {"op":"apply_operator","args":[],"name":"total","bindings":{"f":twice}}]}});
+    let growth = &model["equations"][8]["rhs"]["args"][1]["bindings"]["f"];
+    let mixed = json!({"op":"apply_operator","args":[],"name":"mixed","bindings":{"f":growth}});
+    let first = json!({"op":"index","args":[mixed,1]});
+    let g1 = json!({"op":"index","args":[growth,1]});
+    let (env, _) = common::jvals_env("operator_cells");
+    let total = model["equations"][8]["rhs"]["args"][1].clone();
+    let jac = |rhs: Value| {
+        let mut doc = d.clone();
+        doc["models"]["Box"]["equations"][8]["rhs"] = rhs;
+        let file = earthsci_ast::load_string(&doc.to_string()).unwrap();
+        common::docvals::doc_jacobian(&file, None, Wrt::States, None, &env).unwrap()
+    };
+    // The first cell reads g[1] + 2 sum(g).
+    let want = jac(json!({"op":"+","args":[g1,{"op":"*","args":[2,total]}]}));
+    let got = jac(first);
+    for i in 1..=3 {
+        let key = ("s".to_string(), format!("u[{i}]"));
+        assert!(want[&key] != 0.0 && (got[&key] - want[&key]).abs() < 1e-10);
+    }
+}

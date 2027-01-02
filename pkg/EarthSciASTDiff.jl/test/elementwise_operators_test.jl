@@ -180,3 +180,25 @@ end
     err = r"array_shape_mismatch: equation of `u`: an operator application over \(x\), of extents 3, is the value of a `makearray` region of 2 cells"
     @test_throws err jacobian_bands(_ew_variant(box(2); at = "D(u)"), "Box")
 end
+
+@testset "operator cells: mixed argument inside total" begin
+    d = EarthSciASTDiff.JSON3.read(read(joinpath(FIXTURES, "operator_cells.esm"), String), Dict{String, Any})
+    model = d["models"]["Box"]
+    apply(name, bs) = Dict("op" => "apply_operator", "args" => Any[], "name" => name, "bindings" => bs)
+    twice = apply("twice", Dict("f" => "f", "by" => 0))
+    body = Dict("op" => "+", "args" => Any["f", apply("total", Dict("f" => twice))])
+    model["operators"]["mixed"] = Dict("params" => ["f"], "body" => body)
+    eq = model["equations"][9]
+    total = eq["rhs"]["args"][2]
+    growth = total["bindings"]["f"]
+    at1(x) = Dict("op" => "index", "args" => Any[x, 1])
+    source = fixture("operator_cells_written_out.esm")
+    function jac(rhs)
+        eq["rhs"] = rhs
+        file = EarthSciAST.load_string(EarthSciASTDiff.JSON3.write(d))
+        return Matrix(doc_jacobian(file; source, build_kwargs = (compiler = :interpreter,)).J)
+    end
+    # The first cell reads g[1] + 2 sum(g).
+    want = jac(Dict("op" => "+", "args" => Any[at1(growth), Dict("op" => "*", "args" => Any[2, total])]))
+    @test jac(at1(apply("mixed", Dict("f" => growth)))) ≈ want
+end

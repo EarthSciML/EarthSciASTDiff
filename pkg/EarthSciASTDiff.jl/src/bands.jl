@@ -1008,7 +1008,7 @@ function _ref_at_cell(e::OpExpr, D, ctx::Ctx, read)
     at = Dict{String, ASTExpr}()
     for (p, b) in e.bindings
         if haskey(cell, p)
-            p in V.params && (at[p] = b)
+            p in V.params && (at[p] = _argument_cells(b, ctx, D.name))
             at[cell[p]] = read(b)
         elseif p in V.params || V === D
             whole = p in D.structural || (p in D.array && !(p in D.value))

@@ -788,6 +788,9 @@ impl RefLayer {
         }
         if is_ref(e) {
             let c = self.def(n.name.as_deref().unwrap_or(""))?;
+            if !value && c.rank == 0 {
+                return Ok(e.clone());
+            }
             let bound = |q: &String| n.bindings.as_ref().and_then(|m| m.get(q));
             let twice: Vec<String> = c
                 .params
@@ -796,7 +799,9 @@ impl RefLayer {
                 .filter(|q| bound(q).is_some_and(reads))
                 .cloned()
                 .collect();
-            return self.at_element(n, &c, &twice, &mut |b, value| self.cellwise(b, value, cell));
+            return self.at_element(n, &c, &twice, &mut |_, b, value| {
+                self.cellwise(b, value, cell)
+            });
         }
         let mut k = 0;
         let position = |k: usize| match n.op.as_str() {
@@ -817,8 +822,8 @@ impl RefLayer {
         })
     }
 
-    /// The reference `n` to `d` with each argument `b` written `arg(b, true)`
-    /// where `d` reads it by value and `arg(b, false)` where only as an array.
+    /// The reference `n` to `d` with each argument `b` written `arg(p, b, true)`
+    /// where `d` reads it by value and `arg(p, b, false)` where only as an array.
     /// The parameters `both`, read both ways, are given both, to `d`'s
     /// cellwise variant.
     fn at_element(
@@ -826,7 +831,7 @@ impl RefLayer {
         n: &ExpressionNode,
         d: &DefInfo,
         both: &[String],
-        arg: &mut dyn FnMut(&Expr, bool) -> R<Expr>,
+        arg: &mut dyn FnMut(&String, &Expr, bool) -> R<Expr>,
     ) -> R<Expr> {
         let variant = match both {
             [] => None,
@@ -838,13 +843,13 @@ impl RefLayer {
             let whole = d.structural.contains(p) || (d.array.contains(p) && !d.value.contains(p));
             match &variant {
                 Some((v, cell)) if cell.contains_key(p) => {
-                    args.push((cell[p].clone(), arg(b, true)?));
+                    args.push((cell[p].clone(), arg(p, b, true)?));
                     if v.params.contains(p) {
-                        args.push((p.clone(), arg(b, false)?));
+                        args.push((p.clone(), arg(p, b, false)?));
                     }
                 }
                 Some((v, _)) if !v.params.contains(p) => {}
-                _ => args.push((p.clone(), arg(b, !whole)?)),
+                _ => args.push((p.clone(), arg(p, b, !whole)?)),
             }
         }
         if let Some((v, _)) = &variant {
@@ -2469,9 +2474,11 @@ pub(crate) fn ref_at_cell(
         })
         .cloned()
         .collect();
-    l.at_element(n, &d, &both, &mut |b, value| {
+    l.at_element(n, &d, &both, &mut |p, b, value| {
         if value {
             read(b)
+        } else if both.contains(p) {
+            crate::elementwise::argument_cells(b, ctx, &d.name)
         } else {
             Ok(b.clone())
         }

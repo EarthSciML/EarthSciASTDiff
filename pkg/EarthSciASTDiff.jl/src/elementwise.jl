@@ -262,8 +262,15 @@ end
 function _argument_cells(e, ctx::Ctx, target::String)
     (isempty(_applied!(OpExpr[], e, ctx.refs)) || _holds_makearray(e)) && return e
     axes = _operand_axes(e, ctx)
-    (axes === nothing || isempty(axes)) && return e
-    shape = Int[_set_size(a, ctx) for a in axes]
+    shape = if axes === nothing
+        # Specialized definition parameters have extents but no axis names.
+        shapes = [_expr_shape(ctx.refs, x, ctx) for x in _operands!(ASTExpr[], e, ctx)]
+        allequal(shapes) || return e
+        first(shapes)
+    else
+        Int[_set_size(a, ctx) for a in axes]
+    end
+    isempty(shape) && return e
     names = _cell_names(e, shape)
     idx = ASTExpr[VarExpr(n) for n in names]
     return _cell_faq(_push_index(e, idx, ctx, _aligned_reads(e, idx, axes, ctx, target)), names, shape)

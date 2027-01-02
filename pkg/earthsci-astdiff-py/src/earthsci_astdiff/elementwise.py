@@ -153,10 +153,16 @@ def read_at_cells(equations: list, variables: dict, index_sets: dict, context, t
         return equations
     ctx = context()
     out = list(equations)
+    # Only declarations without shapes need equations for axis inference.
+    definitions = {
+        eq.lhs: i
+        for i, eq in enumerate(out)
+        if isinstance(eq.lhs, str) and eq.lhs in variables and variables[eq.lhs].shape is None
+    }
     for k in todo:
         eq = out[k]
         target = target_of(eq)
-        lift = _Lift(variables, index_sets, out, ctx, target)
+        lift = _Lift(variables, index_sets, out, definitions, ctx, target)
         rhs = lift.cells_of(eq.rhs, ctx.axes.get(target))
         out[k] = dataclasses.replace(eq, rhs=rhs)
     return out
@@ -176,20 +182,13 @@ def _unlifted(e, seen: dict[int, bool]) -> bool:
 class _Lift:
     """The applications of one equation, for ``target``, lifted."""
 
-    def __init__(self, variables, index_sets, equations, ctx, target) -> None:
+    def __init__(self, variables, index_sets, equations, definitions, ctx, target) -> None:
         self.ctx = ctx
         self.target = target or "?"
         self.index_sets = index_sets
         self.variables = variables
-        # what gives a variable declared without a shape its index sets
-        self.definitions = [
-            FlattenedEquation(eq.lhs, eq.rhs, "")
-            for eq in equations
-            if isinstance(eq.lhs, str)
-            and eq.lhs in variables
-            and variables[eq.lhs].shape is None
-            and eq.lhs != target
-        ]
+        self.equations = equations
+        self.definitions = definitions
         self.seen: dict[int, bool] = {}
         self.memo: dict = {}
 
@@ -199,20 +198,32 @@ class _Lift:
         nothing in it is."""
         name = "the value of `" + self.target + "`"
         like = next(iter(self.variables.values()))
-        variables = {
-            **self.variables,
-            name: dataclasses.replace(like, shape=None if axes is None else list(axes)),
-        }
+        variables = {}
+        reached = []
+        pending = list(free_variables(value))
+        while pending:
+            v = pending.pop()
+            if v in variables or v not in self.variables:
+                continue
+            variables[v] = self.variables[v]
+            if v != self.target and v in self.definitions:
+                i = self.definitions[v]
+                reached.append(i)
+                pending.extend(free_variables(self.equations[i].rhs))
+        definitions = [
+            FlattenedEquation(eq.lhs, eq.rhs, "")
+            for eq in (self.equations[i] for i in sorted(reached))
+        ]
+        variables[name] = dataclasses.replace(like, shape=None if axes is None else list(axes))
         flat = FlattenedSystem(
             observed_variables=variables,
-            equations=[*self.definitions, FlattenedEquation(name, value, "")],
+            equations=[*definitions, FlattenedEquation(name, value, "")],
             index_sets=self.index_sets,
         )
         return refuse_whole_arrays(flat).equations[-1].rhs
 
-    def at_cells(self, value, axes):
+    def at_cells(self, value, faq):
         """``value`` lifted, over the index names the band calculus gives a cell."""
-        faq = self.lifted(value, axes)
         if faq is value:
             raise BandError(
                 f"array_shape_mismatch: equation of `{self.target}`: an operator application over "
@@ -278,15 +289,18 @@ class _Lift:
                 return map_children(e, walk)
             e = self.cells_of(e, None)
             try:
-                if self.lifted(e, None) is e:
+                inferred = self.lifted(e, None)
+                if inferred is e:
                     return e  # a number, the same in every cell
             except BandError:  # before EarthSciAST 0.23, operands that share no index set
                 if axes is None:
                     raise
             if axes is None:
-                return self.at_cells(e, None)
-            full = extents(axes) == shape
-            over = spanned(full)
+                over = [inferred.ranges[i]["from"] for i in inferred.output_idx]
+                full = len(over) == len(shape)
+            else:
+                full = extents(axes) == shape
+                over = spanned(full)
             if extents(over) != [n for n in shape if full or n > 1]:
                 raise BandError(
                     f"array_shape_mismatch: equation of `{self.target}`: an operator application "
@@ -294,7 +308,7 @@ class _Lift:
                     f"is the value of a `makearray` region of {' x '.join(map(str, shape))} cells "
                     "(esm-spec §4.3.2)"
                 )
-            return self.at_cells(e, over)
+            return self.at_cells(e, inferred if axes is None else self.lifted(e, over))
 
         return walk(value)
 

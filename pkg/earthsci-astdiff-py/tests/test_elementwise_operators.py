@@ -140,7 +140,8 @@ def test_operator_cells_against_differences_of_the_written_out_model(valid_dir):
     assert _bands(ea.flatten(src)).replace("Box.", "") == _bands(src)
 
 
-def test_a_region_has_its_values_extents(valid_dir):
+@pytest.mark.parametrize("anonymous", [False, True])
+def test_a_region_has_its_values_extents(valid_dir, anonymous):
     d = json.loads((valid_dir / "elementwise_operators.esm").read_text())
     app = {
         "op": "apply_operator",
@@ -148,11 +149,47 @@ def test_a_region_has_its_values_extents(valid_dir):
         "name": "twice",
         "bindings": {"f": "u", "by": "b"},
     }
-    d["models"]["Box"]["equations"][2]["rhs"] = {
+    eqs = d["models"]["Box"]["equations"]
+    eqs[4 if anonymous else 2]["rhs"] = {
         "op": "makearray",
         "args": [],
         "regions": [[[1, 3]], [[1, 2]]],
         "values": [1.5, app],
     }
+    if anonymous:
+        # Isolate D(z) so other applications do not read the anonymous array.
+        eqs[:] = [eqs[4]]
+    file = ea.load_string(json.dumps(d))
+    if anonymous:
+        file.models["Box"].variables["z"].shape[:] = [3]
     with pytest.raises(BandError, match=r"of extents 3, is the value of a .* region of 2 cells"):
-        jacobian_bands(ea.load_string(json.dumps(d)), "Box")
+        jacobian_bands(file, "Box")
+
+
+def test_indexed_lift_work_scales_with_equations(valid_dir, monkeypatch):
+    from earthsci_astdiff import elementwise
+
+    lift = elementwise.refuse_whole_arrays
+    sizes = []
+
+    def count(flat):
+        sizes.append(len(flat.observed_variables) + len(flat.equations))
+        return lift(flat)
+
+    monkeypatch.setattr(elementwise, "refuse_whole_arrays", count)
+    for n in (8, 32):
+        d = json.loads((valid_dir / "elementwise_operators.esm").read_text())
+        box = d["models"]["Box"]
+        app = box["equations"][1]["rhs"]
+        box["equations"] = []
+        for i in range(n):
+            name = f"s{i}"
+            box["variables"][name] = box["variables"]["s"]
+            box["equations"].append({
+                "lhs": {"op": "D", "args": [name], "wrt": "t"},
+                "rhs": {"op": "index", "args": [app, 1]},
+            })
+        sizes.clear()
+        sysview(ea.load_string(json.dumps(d)))
+        # Each lift needs u, b, the synthetic target and its equation.
+        assert sizes == [4] * n

@@ -327,6 +327,10 @@ pub(crate) fn view_at_cells(mut sv: SysView) -> R<SysView> {
     Ok(sv)
 }
 
+pub(crate) fn argument_cells(b: &Expr, ctx: &Ctx, name: &str) -> R<Expr> {
+    Cells::new(ctx, name)?.argument(b.clone())
+}
+
 /// The body of definition `name` with every application read per cell.
 pub(crate) fn cells_of_body(body: &Expr, ctx: &Ctx, name: &str) -> R<Expr> {
     match current_layer() {
@@ -467,17 +471,37 @@ impl<'c> Cells<'c> {
         if holds_makearray(&e) || !holds_application(&e, &self.layer)? {
             return Ok(e);
         }
-        let Some(axes) = self.axes(&e)?.filter(|a| !a.is_empty()) else {
+        let axes = self.axes(&e)?;
+        let shape = if let Some(a) = &axes {
+            a.iter()
+                .map(|axis| {
+                    self.ctx.index_sets.get(axis).copied().ok_or_else(|| {
+                        BandError(format!("range over undeclared index set `{axis}`"))
+                    })
+                })
+                .collect::<R<Vec<_>>>()?
+        } else {
+            // Specialized definition parameters have extents but no axis names.
+            let mut operands = Vec::new();
+            self.operands(&e, &mut operands)?;
+            let shape = self.layer.expr_shape(operands[0], self.ctx)?;
+            for x in &operands[1..] {
+                if self.layer.expr_shape(x, self.ctx)? != shape {
+                    return Ok(e);
+                }
+            }
+            shape
+        };
+        if shape.is_empty() {
             return Ok(e);
-        };
-        let size = |a: &String| {
-            let n = self.ctx.index_sets.get(a).copied();
-            n.ok_or_else(|| BandError(format!("range over undeclared index set `{a}`")))
-        };
-        let shape = axes.iter().map(size).collect::<R<Vec<_>>>()?;
+        }
         let names = cell_names(&e, &shape, &[]);
         let idx: Vec<Expr> = names.iter().cloned().map(Expr::Variable).collect();
-        Ok(cell_faq(self.read(&e, &idx, Some(&axes))?, &names, &shape))
+        Ok(cell_faq(
+            self.read(&e, &idx, axes.as_deref())?,
+            &names,
+            &shape,
+        ))
     }
 
     // The value `e` of a region of extents `shape`, whose dimensions are over
