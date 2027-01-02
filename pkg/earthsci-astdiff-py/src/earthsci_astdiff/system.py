@@ -288,10 +288,8 @@ def _undeclared_axes(shapes: dict, axes: dict, sv, isets: dict) -> None:
             return r
         if isinstance(e, ExprNode):
             if e.op == "index":
-                b = e.args[0]
-                if not isinstance(b, str):
-                    return None
-                bx = ax(b, seen)
+                # A fully indexed expression contributes no axes to the union.
+                bx = ax(e.args[0], seen)
                 if bx is None:
                     return None
                 return [] if len(e.args) - 1 == len(bx) else None

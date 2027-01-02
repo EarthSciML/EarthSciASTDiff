@@ -212,3 +212,21 @@ def test_indexed_lift_work_scales_with_equations(valid_dir, monkeypatch, shared)
         assert visits <= 1
         # Each lift needs u, b, the synthetic target and its equation.
         assert sizes == [4] * n
+
+
+def test_indexed_application_preserves_unshaped_observed_axes(valid_dir):
+    d = json.loads((valid_dir / "elementwise_operators.esm").read_text())
+    box = d["models"]["Box"]
+    app = box["equations"][1]["rhs"]
+    downstream = {**app, "bindings": {"f": "o", "by": "b"}}
+    box["equations"] = [
+        {"lhs": "o", "rhs": {"op": "+", "args": ["u", {"op": "index", "args": [app, 1]}]}},
+        {
+            "lhs": {"op": "D", "args": ["s"], "wrt": "t"},
+            "rhs": {"op": "index", "args": [downstream, 1]},
+        },
+    ]
+    view = sysview(ea.load_string(json.dumps(d)))
+    lifted = view.equations[1].rhs.args[0]
+    assert lifted.op == "faq"
+    assert lifted.ranges == {lifted.output_idx[0]: {"from": "x"}}
