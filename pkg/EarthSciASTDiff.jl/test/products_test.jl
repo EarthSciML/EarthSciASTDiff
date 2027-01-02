@@ -96,6 +96,9 @@ end
         isfile(path) || continue
         g = EarthSciASTDiff.JSON3.read(read(path, String))
         file = fixture("$name.esm")
+        # the interpreter of EarthSciAST 0.21 reads no sum over an index set in
+        # a definition that a definition refers to
+        compiler = name == "operator_cells" ? :native : :interpreter
         rows = _rowcells(g)
         cols = _colcells(file, name, wrt, rows)
         J = zeros(length(rows), length(cols))
@@ -109,7 +112,7 @@ end
         doc, io = jvp_document(file; wrt = wrt)
         jv = _eval_product(
             doc, io.model, g.u, Dict(_doc_cell(io.v, c) => v[k] for (k, c) in enumerate(cols)),
-            Float64(g.t); params = g.params
+            Float64(g.t); params = g.params, compiler
         )
         want = J * v
         for (k, r) in enumerate(rows)
@@ -118,7 +121,7 @@ end
         doc, io = vjp_document(file; wrt = wrt)
         vj = _eval_product(
             doc, io.model, g.u, Dict(_doc_cell(io.lam, r) => λ[k] for (k, r) in enumerate(rows)),
-            Float64(g.t); params = g.params
+            Float64(g.t); params = g.params, compiler
         )
         want = J' * λ
         for (k, c) in enumerate(cols)
