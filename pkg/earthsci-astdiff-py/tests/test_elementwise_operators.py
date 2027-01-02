@@ -193,16 +193,21 @@ def test_indexed_lift_work_scales_with_equations(valid_dir, monkeypatch, shared)
         if shared:
             # An unshaped scalar observed with one contribution per cell.
             d["index_sets"]["x"]["size"] = n
+            for variable in box["variables"].values():
+                if variable.get("shape") == ["x"] and isinstance(variable.get("default"), list):
+                    variable["default"] = [variable["default"][0]] * n
             box["variables"]["b"] = {"type": "unknown"}
             terms = [{"op": "index", "args": ["u", i]} for i in range(1, n + 1)]
             box["equations"].append({"lhs": "b", "rhs": {"op": "+", "args": terms}})
         for i in range(n):
             name = f"s{i}"
             box["variables"][name] = box["variables"]["s"]
-            box["equations"].append({
-                "lhs": {"op": "D", "args": [name], "wrt": "t"},
-                "rhs": {"op": "index", "args": [app, 1]},
-            })
+            box["equations"].append(
+                {
+                    "lhs": {"op": "D", "args": [name], "wrt": "t"},
+                    "rhs": {"op": "index", "args": [app, 1]},
+                }
+            )
         sizes.clear()
         file = ea.load_string(json.dumps(d))
         definition = file.models["Box"].equations[0].rhs if shared else None
