@@ -14,6 +14,8 @@ if !isempty(get(ENV, "EARTHSCI_AST_VERSION", ""))
     got == want || error("the tests loaded EarthSciAST $got, but CI pinned $want")
 end
 
+include("depot_digest_test.jl")
+
 const FIXTURES = joinpath(@__DIR__, "fixtures")
 fixture(name) = EarthSciAST.load_path(joinpath(FIXTURES, name))
 

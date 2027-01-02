@@ -92,6 +92,7 @@ jobs:
       - name: Test
         env:
           EARTHSCI_AST_VERSION: ${{ matrix.version }}
+          ASTDIFF_DEPOT_DIGEST: ${{ runner.temp }}/astdiff-depot-digest
         run: |
           set -euo pipefail
           if [ -n "$EARTHSCI_AST_REF" ]; then
@@ -115,15 +116,15 @@ jobs:
 
       # Cache entries are immutable. A dependency update can invalidate
       # EarthSciAST even on a weekly cache hit, so save the rebuilt depot
-      # under the resolved manifest and reuse it on subsequent runs.
+      # under the resolved package and test manifests and reuse it on subsequent runs.
       - name: Resolved Julia cache key
         id: julia-resolved
         if: ${{ !inputs.upstream }}
         env:
           BASE: ${{ steps.julia-key.outputs.base }}
         run: |
-          digest=$(sha256sum EarthSciASTDiff/pkg/EarthSciASTDiff.jl/Manifest.toml)
-          echo "key=$BASE-${digest%% *}" >> "$GITHUB_OUTPUT"
+          digest=$(cat "$RUNNER_TEMP/astdiff-depot-digest")
+          echo "key=$BASE-$digest" >> "$GITHUB_OUTPUT"
 
       - name: Save published Julia depot
         if: ${{ !inputs.upstream && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && steps.julia-depot.outputs.cache-matched-key != steps.julia-resolved.outputs.key }}
